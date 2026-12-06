@@ -1,0 +1,192 @@
+// fintrv2 database schema for dbdiagram.io.
+// All timestamps are UTC Unix epoch milliseconds stored as INTEGER.
+// Every tenant table carries user_id; cross-tenant references are rejected in services.
+
+Table users {
+  id text [pk]
+  google_sub text [not null, note: 'Google OAuth subject']
+  email text [not null]
+  auth_provider text [not null, default: 'google']
+  name text
+  picture_url text
+  status text [not null, default: 'active', note: 'active | disabled']
+  created_at integer [not null]
+  last_login_at integer [not null]
+
+  indexes {
+    (google_sub) [unique]
+    (email) [unique]
+  }
+}
+
+Table sessions {
+  token_hash text [pk, note: 'Hash of the opaque session token']
+  user_id text [not null]
+  created_at integer [not null]
+  expires_at integer [not null]
+
+  indexes {
+    (user_id)
+    (expires_at)
+  }
+}
+
+Table gmail_credentials {
+  user_id text [pk, note: 'One Gmail connection per user']
+  gmail_address text [not null]
+  refresh_token_enc text [not null]
+  scopes text [not null, note: 'Space-delimited OAuth scopes']
+  status text [not null, default: 'active', note: 'active | revoked | error']
+  last_sync_at integer
+  created_at integer [not null]
+  updated_at integer [not null]
+
+  indexes {
+    (status)
+  }
+}
+
+Table raw_events {
+  id text [pk]
+  user_id text [not null]
+  source text [not null, note: 'bca | shopeepay']
+  external_id text [not null, note: 'Gmail API message ID; scoped by user_id + source']
+  received_at integer [not null]
+  raw_email text [note: 'Nullable when over the size cap; re-fetch via external_id']
+  status text [not null, default: 'received', note: 'received | parsed | quarantined']
+  parser_version text
+  error_reason text
+  processed_at integer
+
+  indexes {
+    (user_id, source, external_id) [unique]
+    (user_id, status)
+    (user_id, received_at)
+  }
+}
+
+Table sync_state {
+  user_id text [not null]
+  source text [not null, note: 'bca | shopeepay']
+  history_id text [not null, note: 'Gmail historyId cursor']
+  updated_at integer [not null]
+
+  indexes {
+    (user_id, source) [pk]
+  }
+}
+
+Table accounts {
+  id text [pk]
+  user_id text [not null]
+  name text [not null, note: 'e.g. BCA, ShopeePay, Cash']
+  kind text [not null, note: 'bank | wallet | cash']
+  currency text [not null, default: 'IDR']
+  masked_number text [note: 'Masked suffix used to match BCA Source of Fund']
+  created_at integer [not null]
+  updated_at integer [not null]
+
+  indexes {
+    (user_id, name) [unique]
+  }
+}
+
+Table balances {
+  user_id text [not null]
+  account_id text [not null]
+  as_of integer [not null]
+  amount_idr integer [not null, note: 'Reconciliation snapshot in whole rupiah']
+  source text [not null, note: 'manual | statement']
+  created_at integer [not null]
+
+  indexes {
+    (account_id, as_of) [pk]
+    (user_id)
+  }
+}
+
+Table categories {
+  id text [pk]
+  user_id text [not null]
+  name text [not null]
+  kind text [not null, note: 'income | expense']
+  created_at integer [not null]
+
+  indexes {
+    (user_id, name) [unique]
+  }
+}
+
+Table rules {
+  id text [pk]
+  user_id text [not null]
+  matcher text [not null, note: 'Pattern matched against merchant/description']
+  category_id text [not null]
+  priority integer [not null, default: 0]
+  created_at integer [not null]
+
+  indexes {
+    (user_id, priority)
+  }
+}
+
+Table transfer_groups {
+  id text [pk]
+  user_id text [not null]
+  created_at integer [not null]
+
+  indexes {
+    (user_id)
+  }
+}
+
+Table transactions {
+  id text [pk]
+  user_id text [not null]
+  account_id text [not null]
+  posted_at integer [not null, note: 'UTC']
+  amount_idr integer [not null, note: 'Signed whole rupiah from the account perspective']
+  currency text [not null, default: 'IDR']
+  description text [not null]
+  merchant text
+  category_id text
+  transfer_group_id text
+  raw_event_id text
+  external_ref text [note: 'BCA Reference No. or ShopeePay No. Pesanan']
+  parser_version text
+  origin text [not null, note: 'auto | manual | imported']
+  status text [not null, default: 'parsed', note: 'parsed | needs_review | confirmed | quarantined']
+  created_at integer [not null]
+  updated_at integer [not null]
+
+  indexes {
+    // SQLite unique indexes treat NULLs as distinct: many manual rows may have NULL external_ref.
+    (user_id, external_ref) [unique]
+    // One parsed transaction per raw event; manual rows have NULL raw_event_id.
+    (raw_event_id) [unique]
+    (user_id, posted_at)
+    (user_id, account_id, posted_at)
+    (user_id, status)
+    (user_id, category_id)
+    (account_id)
+    (category_id)
+    (transfer_group_id)
+  }
+}
+
+Ref: sessions.user_id > users.id [delete: cascade]
+Ref: gmail_credentials.user_id - users.id [delete: cascade]
+Ref: raw_events.user_id > users.id [delete: cascade]
+Ref: sync_state.user_id > users.id [delete: cascade]
+Ref: accounts.user_id > users.id [delete: cascade]
+Ref: balances.user_id > users.id [delete: cascade]
+Ref: balances.account_id > accounts.id [delete: cascade]
+Ref: categories.user_id > users.id [delete: cascade]
+Ref: rules.user_id > users.id [delete: cascade]
+Ref: rules.category_id > categories.id [delete: cascade]
+Ref: transfer_groups.user_id > users.id [delete: cascade]
+Ref: transactions.user_id > users.id [delete: cascade]
+Ref: transactions.account_id > accounts.id
+Ref: transactions.category_id ?>? categories.id [delete: set null]
+Ref: transactions.transfer_group_id ?>? transfer_groups.id [delete: set null]
+Ref: raw_events.id ?-? transactions.raw_event_id [delete: set null]
