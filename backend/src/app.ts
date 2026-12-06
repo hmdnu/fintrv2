@@ -35,18 +35,6 @@ export function createApp(options: AppOptions = {}): Hono<AppEnv> {
     const config = loadConfig(c.env);
     c.set("config", config);
 
-    if (
-      c.req.path === "/auth/google" ||
-      c.req.path === "/auth/google/callback"
-    ) {
-      console.log("[auth-env]", {
-        GOOGLE_CLIENT_ID: config.google.clientId,
-        GOOGLE_CLIENT_SECRET: Boolean(config.google.clientSecret),
-        WEB_APP_URL: config.webAppUrl,
-        DB: Boolean(config.db),
-      });
-    }
-
     await next();
   });
 
@@ -111,11 +99,7 @@ export function createApp(options: AppOptions = {}): Hono<AppEnv> {
   new AuthModule((config) => {
     const db = createDatabase(config.db);
     const google = options.google ?? new GoogleOAuthService(config.google);
-    return new AuthService(
-      google,
-      new UserService(db),
-      new SessionService(db),
-    );
+    return new AuthService(google, new UserService(db), new SessionService(db));
   }).register(app);
 
   return app;
