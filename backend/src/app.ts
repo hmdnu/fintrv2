@@ -1,10 +1,14 @@
 import { Hono } from "hono";
 import { StatusCodes } from "http-status-codes";
 import { Scalar } from "@scalar/hono-api-reference";
-import { ConfigError, loadConfig } from "./config";
+import { ConfigError, type AppConfig } from "./config";
 import { createDatabase } from "./database/client";
-import { OPENAPI_DOCUMENT } from "./constants/openapi.constants";
+import { OPENAPI_DOCUMENT } from "./docs";
 import { apiResponse } from "./lib/response";
+import { createAuthMiddleware } from "./middleware/auth.middleware";
+import { configMiddleware } from "./middleware/config.middleware";
+import { corsMiddleware } from "./middleware/cors.middleware";
+import { docsCorsMiddleware } from "./middleware/docs-cors.middleware";
 import type { AppEnv } from "./module";
 import {
   AuthModule,
@@ -14,6 +18,12 @@ import {
   UserService,
 } from "./modules/auth";
 import type { GoogleOAuthClient } from "./modules/auth";
+import { AccountsModule, AccountsService } from "./modules/accounts";
+import { CategoriesModule, CategoriesService } from "./modules/categories";
+import {
+  TransactionsModule,
+  TransactionsService,
+} from "./modules/transactions";
 
 export interface AppOptions {
   readonly google?: GoogleOAuthClient;
@@ -22,41 +32,11 @@ export interface AppOptions {
 export function createApp(options: AppOptions = {}): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
 
-  app.use("*", async (c, next) => {
-    const path = c.req.path;
-    if (path === "/docs" || path.startsWith("/docs/")) {
-      // Scalar's web client imports the public document from another origin.
-      c.header("Access-Control-Allow-Origin", "*");
-    }
-    await next();
-  });
+  app.use("*", docsCorsMiddleware);
 
-  app.use("*", async (c, next) => {
-    const config = loadConfig(c.env);
-    c.set("config", config);
+  app.use("*", configMiddleware);
 
-    await next();
-  });
-
-  app.use("*", async (c, next) => {
-    const origin = c.req.header("Origin");
-    const allowedOrigin = c.get("config").webAppUrl;
-    c.header("Vary", "Origin");
-
-    if (origin === allowedOrigin) {
-      c.header("Access-Control-Allow-Origin", allowedOrigin);
-      c.header("Access-Control-Allow-Credentials", "true");
-    }
-
-    if (c.req.method === "OPTIONS") {
-      c.header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-      c.header("Access-Control-Allow-Headers", "Content-Type");
-      c.header("Access-Control-Max-Age", "600");
-      return c.body(null, StatusCodes.NO_CONTENT);
-    }
-
-    await next();
-  });
+  app.use("*", corsMiddleware);
 
   app.onError((err, c) => {
     if (err instanceof ConfigError) {
@@ -96,10 +76,36 @@ export function createApp(options: AppOptions = {}): Hono<AppEnv> {
     }),
   );
 
-  new AuthModule((config) => {
+  const createAuthService = (config: AppConfig): AuthService =>
+    new AuthService(
+      options.google ?? new GoogleOAuthService(config.google),
+      new UserService(createDatabase(config.db)),
+      new SessionService(createDatabase(config.db)),
+    );
+
+  const requireAuthentication = createAuthMiddleware(createAuthService);
+
+  app.use("/transactions", requireAuthentication);
+  app.use("/transactions/*", requireAuthentication);
+  app.use("/accounts", requireAuthentication);
+  app.use("/accounts/*", requireAuthentication);
+  app.use("/categories", requireAuthentication);
+  app.use("/categories/*", requireAuthentication);
+
+  new AuthModule(createAuthService).register(app);
+  new TransactionsModule((config) => {
     const db = createDatabase(config.db);
-    const google = options.google ?? new GoogleOAuthService(config.google);
-    return new AuthService(google, new UserService(db), new SessionService(db));
+    return new TransactionsService(db, new AccountsService(db));
+  }).register(app);
+  new AccountsModule(
+    (config) => new AccountsService(createDatabase(config.db)),
+  ).register(app);
+  new CategoriesModule((config) => {
+    const db = createDatabase(config.db);
+    return new CategoriesService(
+      db,
+      new TransactionsService(db, new AccountsService(db)),
+    );
   }).register(app);
 
   return app;

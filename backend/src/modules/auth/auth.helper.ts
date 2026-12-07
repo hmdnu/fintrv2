@@ -29,15 +29,6 @@ export class AuthHelper {
     return oauthCookie.slice(separator + 1);
   }
 
-  static readBearerToken(header: string | undefined): string | undefined {
-    if (!header) {
-      return undefined;
-    }
-
-    const match = /^Bearer\s+(\S+)$/i.exec(header.trim());
-    return match?.[1];
-  }
-
   static toAuthenticatedUser(user: UserRow): AuthenticatedUser {
     return {
       id: user.id,

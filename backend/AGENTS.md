@@ -36,13 +36,13 @@ The backend is a modular monolith: one Worker, one Hono app, one D1 database, an
 
 - Prefer the smallest structure that works. Do not add a layer, interface, or base class until it removes real duplication or isolates a real boundary.
 - `src/index.ts` stays the Worker entrypoint. It calls `createApp()` from `src/app.ts` once and default-exports the app.
-- `src/app.ts` is the composition root. It creates infrastructure and modules, registers each module, and installs global middleware/error handling. List modules explicitly; no auto-discovery or DI container.
+- `src/app.ts` is the composition root. It creates infrastructure and modules, registers each module, registers middleware imported from `src/middleware/`, and installs global error handling. List modules explicitly; no auto-discovery or DI container.
 - `src/module.ts` defines the small `FeatureModule` contract and, once needed, the Hono `AppEnv` type. Do not add a `core/` layer.
 - `src/modules/<feature>/` is one feature. Examples: `accounts`, `transactions`, `gmail`, `bca`, `shopeepay`, `review`.
 - `src/modules/<feature>/index.ts` is the only public entrypoint. `src/app.ts` and other modules import only that file; do not import another module's internals.
 - A module's tables are defined in `src/database/schema/<feature>.schema.ts`; a module queries only its own tables. Cross-module reads/writes go through the owning module's public methods in `index.ts`, never another module's tables or direct SQL.
 - Cross-module dependencies are interfaces exported from the owning module's `index.ts` and passed through constructors. No global registry, static singleton, or direct sibling import.
-- Modules register only their own routes. Global middleware/error handling belongs in `src/app.ts`.
+- Modules register only their own routes. All `app.use` middleware lives in `src/middleware/` as `<context>.middleware.ts` and is registered by `src/app.ts`; error hooks (`onError`, `notFound`) stay in `src/app.ts`.
 - `register(app)` is the HTTP plugin point. When `scheduled` or `queue` handlers are introduced, add optional methods to `FeatureModule` and wire them in `src/app.ts`; do not add feature-specific branches there.
 - Put module-private function helpers in a `<Feature>Helper` class in `<feature>.helper.ts` at the module root; helper methods are static and the class is not instantiated. Move a helper to `src/lib/` only when a second module needs it; do not create `shared/` upfront. Keep module-private adapters inside the service that uses them.
 - Define `AppEnv` in `src/module.ts` when the first binding or authenticated `userId` is added; include only what is used. Do not use `any`.
@@ -54,6 +54,14 @@ src/
   index.ts                    # Worker entrypoint
   app.ts                      # composition root
   module.ts                   # FeatureModule contract + AppEnv
+  middleware/
+    <context>.middleware.ts   # Hono app.use middleware, one per concern
+  docs/
+    index.ts                  # composes the OpenAPI 3.1 document
+    shared/
+      schemas.ts              # shared OpenAPI response schemas
+    <feature>/
+      index.ts                # per-feature OpenAPI tag, paths, schemas
   config/                     # typed runtime configuration
   constants/
     <context>.constants.ts    # constant variables for one context
@@ -87,6 +95,7 @@ Database and constants rules:
 - Construct the Drizzle client from the request's D1 binding in `src/app.ts` and inject it into services through constructors. Do not use a module-level mutable database singleton.
 - A module may import only its own `src/database/schema/<feature>.schema.ts` and query only its own tables. Cross-module reads/writes go through the owning module's `index.ts` contract, never another module's tables.
 - Seeders are explicit scripts under `src/database/seeders/`; do not run seeders from Worker startup or request handlers.
+- Never hard-delete domain rows. `accounts`, `transactions`, and `categories` carry nullable `deleted_at` (Unix ms); `DELETE` handlers set it, and every read/filter includes `deleted_at IS NULL`. User-visible unique indexes are partial (`WHERE deleted_at IS NULL`) so names can be reused. Hard deletes are limited to ephemeral auth rows (`sessions`) and test fixture cleanup.
 - No repository classes or `<feature>.repository.ts` files. Services receive the Drizzle database (or a database interface exported from `src/database/client.ts`) through constructor injection and keep queries for their own tables in the service.
 - Constant variables live in `src/constants/<context>.constants.ts`; the filename names the owning context (`auth.constants.ts`, `database.constants.ts`). Use `SCREAMING_SNAKE_CASE` and include the context in the name when it could be ambiguous (`AUTH_SESSION_COOKIE`, `AUTH_SESSION_TTL_SECONDS`). Import the context file directly; do not create a catch-all `src/constants/index.ts` or a single `src/constants/constants.ts`.
 
@@ -107,9 +116,10 @@ Response rules:
 API documentation rules:
 
 - Scalar API Reference is mounted at `/docs` in `src/app.ts` as global infrastructure, not a feature module.
-- `OPENAPI_DOCUMENT` in `src/constants/openapi.constants.ts` is the OpenAPI 3.1 source of truth; `Scalar.serve` exposes it at `/docs/openapi.json`.
+- `OPENAPI_DOCUMENT` in `src/docs/index.ts` is the OpenAPI 3.1 source of truth; it composes `src/docs/<feature>/index.ts` (`{ tag, paths, schemas }`) with shared schemas from `src/docs/shared/schemas.ts`. `Scalar.serve` exposes it at `/docs/openapi.json`.
 - `/docs` HTML and `/docs/openapi.json` raw document responses are not JSON API responses; they are exempt from `apiResponse`.
 - `/docs` and `/docs/openapi.json` set `Access-Control-Allow-Origin: *` so Scalar's web client can import the public document; do not add credentials to that wildcard response.
+- Feature OpenAPI paths and schemas live under `src/docs/<feature>/index.ts`; do not add feature docs to `src/docs/index.ts` or `src/constants/`.
 - OAuth endpoints are visible in Scalar; document the manual flow: call `GET /auth/google`, open the returned authorization URL in the same browser, copy `data.token` from the callback response, then use Scalar's HTTP Bearer authentication. Do not hide the endpoints with `x-internal` or add a sign-in redirect link.
 - Keep `OPENAPI_DOCUMENT` in sync with routes, request parameters, response envelopes, auth cookies, and status codes whenever those change.
 
@@ -199,6 +209,8 @@ The current single-file `GET /` is the exception. Do not add new feature routes 
 | `src/module.ts` (planned) | `FeatureModule` contract and `AppEnv` type. |
 | `src/config/` | Typed runtime configuration (`Bindings`/`AppConfig`). |
 | `src/constants/` | Constant variables grouped by context in `<context>.constants.ts`. |
+| `src/middleware/` | Hono `app.use` middleware; one `<context>.middleware.ts` per concern. |
+| `src/docs/` | OpenAPI 3.1 document: `index.ts` composition, `<feature>/index.ts`, and `shared/schemas.ts`. |
 | `src/database/` | Drizzle client/config, schema files, seeders, and generated migrations. |
 | `src/modules/<feature>/` | One feature module; top-level files are limited to `index.ts`, `<feature>.module.ts`, `<feature>.service.ts`, optional `<feature>.dto.ts`, optional `<feature>.helper.ts` (static `<Feature>Helper`), optional `<feature>.types.ts`, and `services/`. |
 | `src/lib/` | Shared helpers; `response.ts` provides the global JSON API response envelope. |
@@ -208,7 +220,7 @@ The current single-file `GET /` is the exception. Do not add new feature routes 
 | `../TODO.md` | Ordered MVP checklist. |
 | `../bca-expense.eml`, `../shopeepay-expense.eml`, `../shopeepay-expense-pdf.pdf` | Real, unredacted parser samples. Do not copy into the repo or tests until redacted. |
 
-`src/database/` and `src/constants/` are the required homes for database code and constant variables; do not create root-level `db/`, `migrations/`, or `constants/` directories. `src/lib/` appears only when two or more modules need a shared helper. No `core/`, `shared/`, `routes/`, `middleware/`, or `fixtures/` directories.
+`src/database/`, `src/constants/`, `src/middleware/`, and `src/docs/` are the required homes for database code, constant variables, Hono `app.use` middleware, and the OpenAPI document respectively; do not create root-level `db/`, `migrations/`, or `constants/` directories. `src/lib/` appears only when two or more modules need a shared helper; `src/docs/shared/` is only for OpenAPI schemas. No `core/`, `routes/`, or `fixtures/` directories, and no top-level `shared/`.
 
 ## Development Commands
 
@@ -238,7 +250,7 @@ bun run deploy       # wrangler deploy; requires Cloudflare auth
 - `src/index.ts` is the only Worker entrypoint: call `createApp()` once and default-export the Hono app. Do not add feature routes or business logic there.
 - `src/app.ts` is the only composition root: construct dependencies and modules with `new`, inject them through constructors, and call each module's `register(app)`. No DI container or service locator.
 - Follow the module contract in `src/module.ts`; a feature lives in `src/modules/<feature>/` and exposes only its `index.ts`.
-- File naming: lower-case feature folders; `<feature>.module.ts` and `<feature>.service.ts` are required; `<feature>.dto.ts` is optional when the module accepts structured input; `<feature>.helper.ts` is optional and exports the static `<Feature>Helper` class for module-private function helpers; `<feature>.types.ts` is optional; additional business flows are `services/<flow>.service.ts`; `index.ts` is the only public barrel. No `<feature>.repository.ts`. Database files: `src/database/schema/<feature>.schema.ts`, `src/database/seeders/<feature>.seeder.ts`, `src/database/migrations/*.sql`, config `src/database/drizzle.config.ts`. Constants: `src/constants/<context>.constants.ts`. Classes/interfaces PascalCase; methods camelCase; route paths plural kebab-case.
+- File naming: lower-case feature folders; `<feature>.module.ts` and `<feature>.service.ts` are required; `<feature>.dto.ts` is optional when the module accepts structured input; `<feature>.helper.ts` is optional and exports the static `<Feature>Helper` class for module-private function helpers; `<feature>.types.ts` is optional; additional business flows are `services/<flow>.service.ts`; `index.ts` is the only public barrel. No `<feature>.repository.ts`. Database files: `src/database/schema/<feature>.schema.ts`, `src/database/seeders/<feature>.seeder.ts`, `src/database/migrations/*.sql`, config `src/database/drizzle.config.ts`. Constants: `src/constants/<context>.constants.ts`. Middleware: `src/middleware/<context>.middleware.ts`. OpenAPI docs: `src/docs/index.ts` (composition), `src/docs/<feature>/index.ts` (feature tag, paths, schemas), and `src/docs/shared/schemas.ts` (shared schemas). Classes/interfaces PascalCase; methods camelCase; route paths plural kebab-case.
 - Modules may import `src/module.ts`, `src/config/`, `src/database/`, `src/constants/`, `src/lib/`, and their own files. Cross-module imports go only through the other module's `index.ts`; never import another module's internals or query its tables directly.
 - No module-level mutable state, static singletons, or unbound methods passed to Hono. Request-scoped values use Hono context; D1 is the source of truth.
 - Type Hono as `Hono<AppEnv>` once `AppEnv` exists; do not use `any`.
@@ -253,7 +265,7 @@ bun run deploy       # wrangler deploy; requires Cloudflare auth
 | `src/index.ts` | Worker entrypoint; currently the hello-world app, target is a thin `createApp()` delegate. |
 | `src/app.ts` (planned) | Composition root; constructs and registers feature modules. |
 | `src/module.ts` (planned) | `FeatureModule` plugin contract and Hono `AppEnv` type. |
-| `src/constants/openapi.constants.ts` | OpenAPI 3.1 document served by Scalar at `/docs`. |
+| `src/docs/index.ts` | OpenAPI 3.1 document composition served by Scalar at `/docs`. |
 | `wrangler.jsonc` | Worker name, entrypoint, compatibility date, observability. No bindings yet. |
 | `package.json` | Scripts and dependencies. |
 | `tsconfig.json` | Strict ESM TypeScript with Workers types. |

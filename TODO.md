@@ -7,14 +7,13 @@ Build the MVP from `system-design.md`. Check items in order.
 - [ ] Create one Cloudflare Worker that serves the web page, runs the email check, and handles queued jobs.
 - [ ] Create the D1 database and queue.
 - [ ] Create the tables: users, Gmail connections, raw emails, accounts, transactions, transfers, categories, and sync state.
-- [ ] Add database migrations.
+- [x] Add database migrations.
 - [ ] Deploy the app to Cloudflare.
 
 ## 2. Users and login
 
-- [ ] Put the app behind Cloudflare Access.
-- [ ] Allow only invited email addresses.
-- [ ] Create a user record on first login.
+- [x] Use Google OAuth for login instead of Cloudflare Access.
+- [x] Create a user record on first login.
 - [ ] Add a user ID to every table that holds user data.
 - [ ] Make every database read filter by the logged-in user.
 - [ ] Test that one user cannot see another user's data.

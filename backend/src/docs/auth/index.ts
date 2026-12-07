@@ -1,42 +1,10 @@
-export const OPENAPI_DOCUMENT = {
-  openapi: "3.1.0",
-  info: {
-    title: "fintrv2 API",
-    version: "0.1.0",
+export const authDocs = {
+  tag: {
+    name: "auth",
     description:
-      "HTTP API for fintrv2. JSON responses use the `{ code, message, data }` envelope; `code` is the HTTP reason phrase.\n\n**Authentication**\n\n1. Call `GET /auth/google` to get the Google authorization URL.\n2. Open `data.authorizationUrl` in the same browser.\n3. Copy `data.token` from the callback JSON response.\n4. In Scalar, open Authentication, choose HTTP Bearer (`Authorization: Bearer`), and paste the token.",
+      "Google OAuth login and session lifecycle. Use the manual Bearer token flow in the introduction.",
   },
-  tags: [
-    { name: "system", description: "Service health and metadata." },
-    {
-      name: "auth",
-      description:
-        "Google OAuth login and session lifecycle. Use the manual Bearer token flow in the introduction.",
-    },
-  ],
   paths: {
-    "/": {
-      get: {
-        tags: ["system"],
-        operationId: "getHealth",
-        summary: "Health check",
-        responses: {
-          "200": {
-            description: "Service is running.",
-            content: {
-              "application/json": {
-                schema: { $ref: "#/components/schemas/HealthResponse" },
-                example: {
-                  code: "OK",
-                  message: "Service is healthy",
-                  data: { name: "fintrv2-backend", status: "ok" },
-                },
-              },
-            },
-          },
-        },
-      },
-    },
     "/auth/google": {
       get: {
         tags: ["auth"],
@@ -302,166 +270,79 @@ export const OPENAPI_DOCUMENT = {
       },
     },
   },
-  components: {
-    securitySchemes: {
-      bearerAuth: {
-        type: "http",
-        scheme: "bearer",
-        bearerFormat: "opaque",
-        description:
-          "Opaque session token returned by the Google OAuth callback.",
-      },
-      sessionCookie: {
-        type: "apiKey",
-        in: "cookie",
-        name: "fin_session",
-        description:
-          "Opaque session cookie created by the Google OAuth callback.",
+  schemas: {
+    AuthorizationUrlData: {
+      type: "object",
+      required: ["authorizationUrl"],
+      properties: {
+        authorizationUrl: { type: "string", format: "uri" },
       },
     },
-    schemas: {
-      ApiResponse: {
-        type: "object",
-        required: ["code", "message", "data"],
-        properties: {
-          code: {
-            type: "string",
-            description: "HTTP status reason phrase.",
-          },
-          message: {
-            type: "string",
-            description: "Primary success message or error cause.",
-          },
-          data: {
-            description: "Response payload or error details; null when absent.",
+    AuthorizationUrlResponse: {
+      allOf: [
+        { $ref: "#/components/schemas/ApiResponse" },
+        {
+          type: "object",
+          properties: {
+            data: { $ref: "#/components/schemas/AuthorizationUrlData" },
           },
         },
+      ],
+    },
+    User: {
+      type: "object",
+      required: ["id", "email", "name", "pictureUrl"],
+      properties: {
+        id: { type: "string", format: "uuid" },
+        email: { type: "string", format: "email" },
+        name: { type: ["string", "null"] },
+        pictureUrl: { type: ["string", "null"], format: "uri" },
       },
-      HealthData: {
-        type: "object",
-        required: ["name", "status"],
-        properties: {
-          name: { type: "string", example: "fintrv2-backend" },
-          status: { type: "string", example: "ok" },
+    },
+    TokenData: {
+      type: "object",
+      required: ["token", "tokenType", "expiresIn", "user"],
+      properties: {
+        token: {
+          type: "string",
+          description: "Opaque session token.",
         },
-      },
-      HealthResponse: {
-        allOf: [
-          { $ref: "#/components/schemas/ApiResponse" },
-          {
-            type: "object",
-            properties: {
-              data: { $ref: "#/components/schemas/HealthData" },
-            },
-          },
-        ],
-      },
-      AuthorizationUrlData: {
-        type: "object",
-        required: ["authorizationUrl"],
-        properties: {
-          authorizationUrl: { type: "string", format: "uri" },
+        tokenType: { type: "string", enum: ["Bearer"] },
+        expiresIn: {
+          type: "integer",
+          description: "Token lifetime in seconds.",
         },
+        user: { $ref: "#/components/schemas/User" },
       },
-      AuthorizationUrlResponse: {
-        allOf: [
-          { $ref: "#/components/schemas/ApiResponse" },
-          {
-            type: "object",
-            properties: {
-              data: { $ref: "#/components/schemas/AuthorizationUrlData" },
-            },
-          },
-        ],
-      },
-      User: {
-        type: "object",
-        required: ["id", "email", "name", "pictureUrl"],
-        properties: {
-          id: { type: "string", format: "uuid" },
-          email: { type: "string", format: "email" },
-          name: { type: ["string", "null"] },
-          pictureUrl: { type: ["string", "null"], format: "uri" },
-        },
-      },
-      TokenData: {
-        type: "object",
-        required: ["token", "tokenType", "expiresIn", "user"],
-        properties: {
-          token: {
-            type: "string",
-            description: "Opaque session token.",
-          },
-          tokenType: { type: "string", enum: ["Bearer"] },
-          expiresIn: {
-            type: "integer",
-            description: "Token lifetime in seconds.",
-          },
-          user: { $ref: "#/components/schemas/User" },
-        },
-      },
-      TokenResponse: {
-        allOf: [
-          { $ref: "#/components/schemas/ApiResponse" },
-          {
-            type: "object",
-            properties: {
-              data: { $ref: "#/components/schemas/TokenData" },
-            },
-          },
-        ],
-      },
-      CurrentUserData: {
-        type: "object",
-        required: ["user"],
-        properties: {
-          user: { $ref: "#/components/schemas/User" },
-        },
-      },
-      CurrentUserResponse: {
-        allOf: [
-          { $ref: "#/components/schemas/ApiResponse" },
-          {
-            type: "object",
-            properties: {
-              data: { $ref: "#/components/schemas/CurrentUserData" },
-            },
-          },
-        ],
-      },
-      ValidationIssue: {
-        type: "object",
-        required: ["path", "code", "message"],
-        properties: {
-          path: {
-            type: "array",
-            items: { oneOf: [{ type: "string" }, { type: "integer" }] },
-          },
-          code: { type: "string" },
-          message: { type: "string" },
-        },
-      },
-      ValidationErrorData: {
-        type: "object",
-        required: ["issues"],
-        properties: {
-          issues: {
-            type: "array",
-            items: { $ref: "#/components/schemas/ValidationIssue" },
+    },
+    TokenResponse: {
+      allOf: [
+        { $ref: "#/components/schemas/ApiResponse" },
+        {
+          type: "object",
+          properties: {
+            data: { $ref: "#/components/schemas/TokenData" },
           },
         },
+      ],
+    },
+    CurrentUserData: {
+      type: "object",
+      required: ["user"],
+      properties: {
+        user: { $ref: "#/components/schemas/User" },
       },
-      ValidationErrorResponse: {
-        allOf: [
-          { $ref: "#/components/schemas/ApiResponse" },
-          {
-            type: "object",
-            properties: {
-              data: { $ref: "#/components/schemas/ValidationErrorData" },
-            },
+    },
+    CurrentUserResponse: {
+      allOf: [
+        { $ref: "#/components/schemas/ApiResponse" },
+        {
+          type: "object",
+          properties: {
+            data: { $ref: "#/components/schemas/CurrentUserData" },
           },
-        ],
-      },
+        },
+      ],
     },
   },
 };
