@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   integer,
   sqliteTable,
@@ -17,11 +18,13 @@ export const accounts = sqliteTable(
     name: text("name").notNull(),
     kind: text("kind", { enum: ["bank", "wallet", "cash"] }).notNull(),
     currency: text("currency").notNull().default("IDR"),
-    maskedNumber: text("masked_number"),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+    deletedAt: integer("deleted_at", { mode: "timestamp_ms" }),
   },
   (table) => [
-    uniqueIndex("accounts_user_name_unique").on(table.userId, table.name),
+    uniqueIndex("accounts_user_name_unique")
+      .on(table.userId, table.name)
+      .where(sql`${table.deletedAt} is null`),
   ],
 );

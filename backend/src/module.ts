@@ -5,6 +5,7 @@ export interface AppEnv {
   Bindings: Bindings;
   Variables: {
     config: AppConfig;
+    userId: string;
   };
 }
 

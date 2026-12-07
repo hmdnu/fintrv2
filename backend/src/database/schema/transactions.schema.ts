@@ -58,6 +58,7 @@ export const transactions = sqliteTable(
       .default("parsed"),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+    deletedAt: integer("deleted_at", { mode: "timestamp_ms" }),
   },
   (table) => [
     uniqueIndex("transactions_user_external_ref_unique").on(

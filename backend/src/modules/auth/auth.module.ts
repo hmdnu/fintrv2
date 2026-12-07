@@ -12,6 +12,7 @@ import {
   AUTH_SESSION_TTL_SECONDS,
 } from "../../constants/auth.constants";
 import type { AppConfig } from "../../config";
+import { readBearerToken } from "../../lib/auth";
 import { apiResponse } from "../../lib/response";
 import type { AppEnv, FeatureModule } from "../../module";
 import { authCallbackQuerySchema } from "./auth.dto";
@@ -118,7 +119,7 @@ export class AuthModule implements FeatureModule<AppEnv> {
   private async handleMe(c: Context<AppEnv>): Promise<Response> {
     const service = this.createService(c.get("config"));
     c.header("Cache-Control", "no-store");
-    const bearerToken = AuthHelper.readBearerToken(
+    const bearerToken = readBearerToken(
       c.req.header("Authorization"),
     );
     const cookieToken = getCookie(c, AUTH_SESSION_COOKIE);
@@ -143,7 +144,7 @@ export class AuthModule implements FeatureModule<AppEnv> {
 
   private async handleLogout(c: Context<AppEnv>): Promise<Response> {
     const service = this.createService(c.get("config"));
-    const bearerToken = AuthHelper.readBearerToken(
+    const bearerToken = readBearerToken(
       c.req.header("Authorization"),
     );
     const cookieToken = getCookie(c, AUTH_SESSION_COOKIE);

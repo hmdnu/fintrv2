@@ -15,6 +15,27 @@
       "when": 1796554168861,
       "tag": "0001_solid_frank_castle",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1796611806214,
+      "tag": "0002_conscious_paibok",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1796613852963,
+      "tag": "0003_gray_martin_li",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1796615454267,
+      "tag": "0004_petite_flatman",
+      "breakpoints": true
     }
   ]
 }

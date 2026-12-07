@@ -82,11 +82,12 @@ Table accounts {
   name text [not null, note: 'e.g. BCA, ShopeePay, Cash']
   kind text [not null, note: 'bank | wallet | cash']
   currency text [not null, default: 'IDR']
-  masked_number text [note: 'Masked suffix used to match BCA Source of Fund']
   created_at integer [not null]
   updated_at integer [not null]
+  deleted_at integer [note: 'Unix ms; NULL while active (soft delete)']
 
   indexes {
+    // Partial unique index: WHERE deleted_at IS NULL.
     (user_id, name) [unique]
   }
 }
@@ -111,8 +112,10 @@ Table categories {
   name text [not null]
   kind text [not null, note: 'income | expense']
   created_at integer [not null]
+  deleted_at integer [note: 'Unix ms; NULL while active (soft delete)']
 
   indexes {
+    // Partial unique index: WHERE deleted_at IS NULL.
     (user_id, name) [unique]
   }
 }
@@ -158,6 +161,7 @@ Table transactions {
   status text [not null, default: 'parsed', note: 'parsed | needs_review | confirmed | quarantined']
   created_at integer [not null]
   updated_at integer [not null]
+  deleted_at integer [note: 'Unix ms; NULL while active (soft delete)']
 
   indexes {
     // SQLite unique indexes treat NULLs as distinct: many manual rows may have NULL external_ref.

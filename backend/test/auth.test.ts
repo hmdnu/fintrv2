@@ -570,9 +570,11 @@ describe("CORS", () => {
     expect(response.headers.get("Access-Control-Allow-Origin")).toBe(WEB_APP_URL);
     expect(response.headers.get("Access-Control-Allow-Credentials")).toBe("true");
     expect(response.headers.get("Access-Control-Allow-Methods")).toBe(
-      "GET, POST, OPTIONS",
+      "GET, POST, PATCH, DELETE, OPTIONS",
     );
-    expect(response.headers.get("Access-Control-Allow-Headers")).toBe("Content-Type");
+    expect(response.headers.get("Access-Control-Allow-Headers")).toBe(
+      "Content-Type, Authorization",
+    );
     expect(response.headers.get("Access-Control-Max-Age")).toBe("600");
     expect(response.headers.get("Vary")).toBe("Origin");
   });
