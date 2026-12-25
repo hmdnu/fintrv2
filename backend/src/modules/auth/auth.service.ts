@@ -1,57 +1,86 @@
-import { AuthFlowError } from "./auth.types";
-import type {
-  AuthenticatedUser,
-  GoogleOAuthClient,
-  LoginResult,
-  OAuthStart,
-} from "./auth.types";
-import { AuthHelper } from "./auth.helper";
-import type { SessionService } from "./services/session.service";
-import type { UserService } from "./services/user.service";
+import { StatusCodes } from "http-status-codes";
+import type { AuthBindings } from "../../libs/app-env";
+import {
+  AuthError,
+  randomBase64Url,
+  sha256Hex,
+  type PublicUser,
+} from "../../libs/auth.lib";
+import { GoogleOAuthService } from "./services/google-oauth.service";
+import { OAuthFlowService } from "./services/oauth-flow.service";
+import { SessionService } from "./services/session.service";
+import { UserService } from "./services/user.service";
 
 export class AuthService {
   constructor(
-    private readonly google: GoogleOAuthClient,
-    private readonly users: UserService,
+    private readonly google: GoogleOAuthService,
+    private readonly flows: OAuthFlowService,
     private readonly sessions: SessionService,
+    private readonly users: UserService,
   ) {}
 
-  begin(origin: string): Promise<OAuthStart> {
-    return this.google.start(origin);
-  }
-
-  async complete(input: {
-    code: string;
-    state: string;
-    oauthCookie: string | undefined;
-    origin: string;
-  }): Promise<LoginResult> {
-    const codeVerifier = AuthHelper.readCodeVerifier(input.oauthCookie, input.state);
-    const identity = await this.google.exchangeCode({
-      code: input.code,
-      redirectUri: `${input.origin}/auth/google/callback`,
-      codeVerifier,
+  async start(
+    bindings: AuthBindings,
+  ): Promise<{ authorizationUrl: string; browserToken: string }> {
+    const request = await this.google.createAuthorizationRequest(bindings);
+    const browserToken = randomBase64Url();
+    const browserHash = await sha256Hex(browserToken);
+    await this.flows.deleteExpired(bindings);
+    await this.sessions.deleteExpired(bindings);
+    await this.flows.create(bindings, {
+      stateHash: request.stateHash,
+      browserHash,
+      nonce: request.nonce,
+      codeVerifier: request.codeVerifier,
+      expiresAt: request.expiresAt,
     });
 
-    if (identity.emailVerified !== true) {
-      throw new AuthFlowError("email_unverified");
-    }
-
-    const now = new Date();
-    const user = await this.users.findOrCreate(identity, now);
-    const sessionToken = await this.sessions.create(user.id, now);
-
     return {
-      user: AuthHelper.toAuthenticatedUser(user),
-      sessionToken,
+      authorizationUrl: request.authorizationUrl,
+      browserToken,
     };
   }
 
-  resolve(token: string | undefined): Promise<AuthenticatedUser | null> {
-    return this.sessions.resolve(token);
+  async callback(
+    bindings: AuthBindings,
+    input: {
+      code: string;
+      state: string;
+      browserToken: string | undefined;
+    },
+  ): Promise<{ user: PublicUser; sessionToken: string }> {
+    const flow = await this.flows.consume(
+      bindings,
+      input.state,
+      input.browserToken,
+    );
+    if (!flow) {
+      throw new AuthError(StatusCodes.BAD_REQUEST, "Invalid OAuth state");
+    }
+
+    const profile = await this.google.authenticateCallback(bindings, {
+      code: input.code,
+      state: input.state,
+      codeVerifier: flow.codeVerifier,
+      expectedNonce: flow.nonce,
+    });
+    const user = await this.users.upsertGoogleUser(bindings, profile);
+    const { token } = await this.sessions.create(bindings, user.id);
+
+    return {
+      user: { id: user.id, email: user.email },
+      sessionToken: token,
+    };
   }
 
-  logout(token: string | undefined): Promise<void> {
-    return this.sessions.logout(token);
+  async authenticate(
+    bindings: AuthBindings,
+    token: string,
+  ): Promise<PublicUser | null> {
+    return this.sessions.authenticate(bindings, token);
+  }
+
+  async logout(bindings: AuthBindings, token: string): Promise<void> {
+    await this.sessions.revoke(bindings, token);
   }
 }

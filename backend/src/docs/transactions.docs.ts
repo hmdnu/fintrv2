@@ -1,0 +1,335 @@
+import type {
+  ParameterObject,
+  SchemaObject,
+} from "@scalar/types/openapi/3.1";
+import type { DocsModule } from "./docs.types";
+import {
+  errorDataSchema,
+  responseEnvelopeSchema,
+} from "./response.docs";
+
+const transactionKindSchema = {
+  type: "string",
+  enum: ["income", "expense"],
+} satisfies SchemaObject;
+
+const currencySchema = {
+  type: "string",
+  pattern: "^[A-Z]{3}$",
+} satisfies SchemaObject;
+
+const descriptionSchema = {
+  type: "string",
+  minLength: 1,
+  maxLength: 500,
+} satisfies SchemaObject;
+
+const merchantSchema = {
+  type: ["string", "null"],
+  minLength: 1,
+  maxLength: 500,
+} satisfies SchemaObject;
+
+const categoryIdSchema = {
+  type: ["string", "null"],
+  minLength: 1,
+  maxLength: 128,
+} satisfies SchemaObject;
+
+const dateTimeSchema = {
+  type: "string",
+  format: "date-time",
+} satisfies SchemaObject;
+
+const amountSchema = {
+  type: "integer",
+  minimum: 1,
+} satisfies SchemaObject;
+
+const transactionSchema = {
+  type: "object",
+  required: [
+    "id",
+    "categoryId",
+    "kind",
+    "amount",
+    "currency",
+    "description",
+    "merchant",
+    "postedAt",
+    "origin",
+    "createdAt",
+    "updatedAt",
+  ],
+  properties: {
+    id: { type: "string", format: "uuid" },
+    categoryId: categoryIdSchema,
+    kind: transactionKindSchema,
+    amount: amountSchema,
+    currency: currencySchema,
+    description: descriptionSchema,
+    merchant: merchantSchema,
+    postedAt: dateTimeSchema,
+    origin: { type: "string", enum: ["manual"] },
+    createdAt: dateTimeSchema,
+    updatedAt: dateTimeSchema,
+  },
+} satisfies SchemaObject;
+
+const createTransactionRequestSchema = {
+  type: "object",
+  required: ["kind", "amount", "description", "postedAt"],
+  properties: {
+    categoryId: categoryIdSchema,
+    kind: transactionKindSchema,
+    amount: amountSchema,
+    currency: { ...currencySchema, default: "IDR" },
+    description: descriptionSchema,
+    merchant: merchantSchema,
+    postedAt: dateTimeSchema,
+  },
+} satisfies SchemaObject;
+
+const updateTransactionRequestSchema = {
+  type: "object",
+  minProperties: 1,
+  properties: {
+    categoryId: categoryIdSchema,
+    kind: transactionKindSchema,
+    amount: amountSchema,
+    currency: currencySchema,
+    description: descriptionSchema,
+    merchant: merchantSchema,
+    postedAt: dateTimeSchema,
+  },
+} satisfies SchemaObject;
+
+const transactionDataSchema = {
+  type: "object",
+  required: ["transaction"],
+  properties: {
+    transaction: transactionSchema,
+  },
+} satisfies SchemaObject;
+
+const transactionListDataSchema = {
+  type: "object",
+  required: ["transactions", "limit", "offset"],
+  properties: {
+    transactions: {
+      type: "array",
+      items: transactionSchema,
+    },
+    limit: { type: "integer", minimum: 1, maximum: 100, default: 50 },
+    offset: { type: "integer", minimum: 0, default: 0 },
+  },
+} satisfies SchemaObject;
+
+const transactionErrorDataSchema = {
+  ...errorDataSchema,
+  properties: {
+    issues: {
+      type: "array",
+      items: { type: "object" },
+    },
+    reason: {
+      type: "string",
+      enum: [
+        "transaction_not_found",
+        "invalid_category",
+        "category_kind_mismatch",
+      ],
+    },
+  },
+} satisfies SchemaObject;
+
+const transactionResponseSchema = responseEnvelopeSchema(transactionDataSchema);
+const transactionListResponseSchema = responseEnvelopeSchema(
+  transactionListDataSchema,
+);
+const deleteTransactionResponseSchema = responseEnvelopeSchema({
+  type: "null",
+});
+const errorResponseSchema = responseEnvelopeSchema(transactionErrorDataSchema);
+
+const json = (schema: SchemaObject) => ({
+  "application/json": { schema },
+});
+
+const transactionIdParameter = {
+  in: "path",
+  name: "id",
+  required: true,
+  schema: { type: "string", minLength: 1 },
+} satisfies ParameterObject;
+
+const limitParameter = {
+  in: "query",
+  name: "limit",
+  required: false,
+  schema: { type: "integer", minimum: 1, maximum: 100, default: 50 },
+} satisfies ParameterObject;
+
+const offsetParameter = {
+  in: "query",
+  name: "offset",
+  required: false,
+  schema: { type: "integer", minimum: 0, default: 0 },
+} satisfies ParameterObject;
+
+export const transactionsDocs = {
+  tag: {
+    name: "transactions",
+    description: "Manual income and expense entries.",
+  },
+  paths: {
+    "/transactions": {
+      post: {
+        tags: ["transactions"],
+        operationId: "createTransaction",
+        summary: "Create a manual transaction",
+        security: [{ cookieAuth: [] }],
+        requestBody: {
+          required: true,
+          content: json(createTransactionRequestSchema),
+        },
+        responses: {
+          "201": {
+            description: "Transaction created.",
+            content: json(transactionResponseSchema),
+          },
+          "400": {
+            description: "Invalid body or category.",
+            content: json(errorResponseSchema),
+          },
+          "401": {
+            description: "Missing, invalid, or expired session.",
+            content: json(errorResponseSchema),
+          },
+          "500": {
+            description: "Unexpected error.",
+            content: json(errorResponseSchema),
+          },
+        },
+      },
+      get: {
+        tags: ["transactions"],
+        operationId: "listTransactions",
+        summary: "List manual transactions",
+        security: [{ cookieAuth: [] }],
+        parameters: [limitParameter, offsetParameter],
+        responses: {
+          "200": {
+            description: "Paginated manual transactions.",
+            content: json(transactionListResponseSchema),
+          },
+          "400": {
+            description: "Invalid query parameters.",
+            content: json(errorResponseSchema),
+          },
+          "401": {
+            description: "Missing, invalid, or expired session.",
+            content: json(errorResponseSchema),
+          },
+          "500": {
+            description: "Unexpected error.",
+            content: json(errorResponseSchema),
+          },
+        },
+      },
+    },
+    "/transactions/{id}": {
+      get: {
+        tags: ["transactions"],
+        operationId: "getTransaction",
+        summary: "Get a manual transaction",
+        security: [{ cookieAuth: [] }],
+        parameters: [transactionIdParameter],
+        responses: {
+          "200": {
+            description: "Transaction found.",
+            content: json(transactionResponseSchema),
+          },
+          "400": {
+            description: "Invalid transaction ID.",
+            content: json(errorResponseSchema),
+          },
+          "401": {
+            description: "Missing, invalid, or expired session.",
+            content: json(errorResponseSchema),
+          },
+          "404": {
+            description: "Transaction not found.",
+            content: json(errorResponseSchema),
+          },
+          "500": {
+            description: "Unexpected error.",
+            content: json(errorResponseSchema),
+          },
+        },
+      },
+      patch: {
+        tags: ["transactions"],
+        operationId: "updateTransaction",
+        summary: "Update a manual transaction",
+        security: [{ cookieAuth: [] }],
+        parameters: [transactionIdParameter],
+        requestBody: {
+          required: true,
+          content: json(updateTransactionRequestSchema),
+        },
+        responses: {
+          "200": {
+            description: "Transaction updated.",
+            content: json(transactionResponseSchema),
+          },
+          "400": {
+            description: "Invalid transaction ID, body, or category.",
+            content: json(errorResponseSchema),
+          },
+          "401": {
+            description: "Missing, invalid, or expired session.",
+            content: json(errorResponseSchema),
+          },
+          "404": {
+            description: "Transaction not found.",
+            content: json(errorResponseSchema),
+          },
+          "500": {
+            description: "Unexpected error.",
+            content: json(errorResponseSchema),
+          },
+        },
+      },
+      delete: {
+        tags: ["transactions"],
+        operationId: "deleteTransaction",
+        summary: "Soft-delete a manual transaction",
+        security: [{ cookieAuth: [] }],
+        parameters: [transactionIdParameter],
+        responses: {
+          "200": {
+            description: "Transaction deleted.",
+            content: json(deleteTransactionResponseSchema),
+          },
+          "400": {
+            description: "Invalid transaction ID.",
+            content: json(errorResponseSchema),
+          },
+          "401": {
+            description: "Missing, invalid, or expired session.",
+            content: json(errorResponseSchema),
+          },
+          "404": {
+            description: "Transaction not found.",
+            content: json(errorResponseSchema),
+          },
+          "500": {
+            description: "Unexpected error.",
+            content: json(errorResponseSchema),
+          },
+        },
+      },
+    },
+  },
+} satisfies DocsModule;

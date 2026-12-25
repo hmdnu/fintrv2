@@ -1,65 +1,75 @@
+import { Scalar } from "@scalar/hono-api-reference";
 import { Hono } from "hono";
 import { StatusCodes } from "http-status-codes";
-import { Scalar } from "@scalar/hono-api-reference";
-import { ConfigError, type AppConfig } from "./config";
-import { createDatabase } from "./database/client";
+import { createDatabase } from "../database/client";
 import { OPENAPI_DOCUMENT } from "./docs";
-import { apiResponse } from "./lib/response";
-import { createAuthMiddleware } from "./middleware/auth.middleware";
-import { configMiddleware } from "./middleware/config.middleware";
-import { corsMiddleware } from "./middleware/cors.middleware";
-import { docsCorsMiddleware } from "./middleware/docs-cors.middleware";
-import type { AppEnv } from "./module";
-import {
-  AuthModule,
-  AuthService,
-  GoogleOAuthService,
-  SessionService,
-  UserService,
-} from "./modules/auth";
-import type { GoogleOAuthClient } from "./modules/auth";
-import { AccountsModule, AccountsService } from "./modules/accounts";
-import { CategoriesModule, CategoriesService } from "./modules/categories";
-import {
-  TransactionsModule,
-  TransactionsService,
-} from "./modules/transactions";
+import { AuthController } from "./modules/auth/auth.controller";
+import { AuthModule } from "./modules/auth/auth.module";
+import { AuthService } from "./modules/auth/auth.service";
+import { GoogleOAuthService } from "./modules/auth/services/google-oauth.service";
+import { CategoriesController } from "./modules/categories/categories.controller";
+import { CategoriesModule } from "./modules/categories/categories.module";
+import { CategoriesService } from "./modules/categories/categories.service";
+import { TransactionsController } from "./modules/transactions/transactions.controller";
+import { TransactionsModule } from "./modules/transactions/transactions.module";
+import { TransactionsService } from "./modules/transactions/transactions.service";
+import type { GoogleEndpoints } from "./constants/auth.constants";
+import { OAuthFlowService } from "./modules/auth/services/oauth-flow.service";
+import { SessionService } from "./modules/auth/services/session.service";
+import { UserService } from "./modules/auth/services/user.service";
+import { createAuthMiddleware } from "./middlewares/auth.middleware";
+import type { AppEnv } from "./libs/app-env";
+import { apiResponse } from "./libs/response.lib";
 
 export interface AppOptions {
-  readonly google?: GoogleOAuthClient;
+  googleEndpoints?: GoogleEndpoints;
 }
 
 export function createApp(options: AppOptions = {}): Hono<AppEnv> {
+  const googleOAuthService = new GoogleOAuthService(options.googleEndpoints);
+  const oauthFlowService = new OAuthFlowService(createDatabase);
+  const sessionService = new SessionService(createDatabase);
+  const userService = new UserService(createDatabase);
+  const authService = new AuthService(
+    googleOAuthService,
+    oauthFlowService,
+    sessionService,
+    userService,
+  );
+  const authController = new AuthController(authService);
+  const authModule = new AuthModule(authController);
+  const categoriesService = new CategoriesService(createDatabase);
+  const categoriesController = new CategoriesController(categoriesService);
+  const categoriesModule = new CategoriesModule(categoriesController);
+  const transactionsService = new TransactionsService(createDatabase);
+  const transactionsController = new TransactionsController(transactionsService);
+  const transactionsModule = new TransactionsModule(transactionsController);
+  const authMiddleware = createAuthMiddleware(authService);
   const app = new Hono<AppEnv>();
 
-  app.use("*", docsCorsMiddleware);
-
-  app.use("*", configMiddleware);
-
-  app.use("*", corsMiddleware);
-
-  app.onError((err, c) => {
-    if (err instanceof ConfigError) {
-      return apiResponse(
-        c,
-        StatusCodes.INTERNAL_SERVER_ERROR,
-        "Server misconfigured",
-        null,
-      );
-    }
-
-    console.error(err.name);
-    return apiResponse(
+  app.onError((_error, c) =>
+    apiResponse(
       c,
       StatusCodes.INTERNAL_SERVER_ERROR,
-      "Internal server error",
+      "Internal Server Error",
       null,
-    );
-  });
-
+    ),
+  );
   app.notFound((c) =>
     apiResponse(c, StatusCodes.NOT_FOUND, "Route not found", null),
   );
+
+  app.use("/auth/*", async (c, next) => {
+    c.header("Cache-Control", "no-store");
+    await next();
+  });
+  app.use("/auth/me", authMiddleware);
+  app.use("/auth/logout", authMiddleware);
+  app.use("/categories/*", authMiddleware);
+  app.use("/transactions/*", authMiddleware);
+  authModule.register(app);
+  categoriesModule.register(app);
+  transactionsModule.register(app);
 
   app.get("/", (c) =>
     apiResponse(c, StatusCodes.OK, "Service is healthy", {
@@ -72,41 +82,9 @@ export function createApp(options: AppOptions = {}): Hono<AppEnv> {
     "/docs",
     Scalar.serve<AppEnv>({
       document: OPENAPI_DOCUMENT,
-      pageTitle: "fintrv2 API",
+      pageTitle: "FINTR V2 API",
     }),
   );
-
-  const createAuthService = (config: AppConfig): AuthService =>
-    new AuthService(
-      options.google ?? new GoogleOAuthService(config.google),
-      new UserService(createDatabase(config.db)),
-      new SessionService(createDatabase(config.db)),
-    );
-
-  const requireAuthentication = createAuthMiddleware(createAuthService);
-
-  app.use("/transactions", requireAuthentication);
-  app.use("/transactions/*", requireAuthentication);
-  app.use("/accounts", requireAuthentication);
-  app.use("/accounts/*", requireAuthentication);
-  app.use("/categories", requireAuthentication);
-  app.use("/categories/*", requireAuthentication);
-
-  new AuthModule(createAuthService).register(app);
-  new TransactionsModule((config) => {
-    const db = createDatabase(config.db);
-    return new TransactionsService(db, new AccountsService(db));
-  }).register(app);
-  new AccountsModule(
-    (config) => new AccountsService(createDatabase(config.db)),
-  ).register(app);
-  new CategoriesModule((config) => {
-    const db = createDatabase(config.db);
-    return new CategoriesService(
-      db,
-      new TransactionsService(db, new AccountsService(db)),
-    );
-  }).register(app);
 
   return app;
 }

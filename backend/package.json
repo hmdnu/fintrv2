@@ -7,24 +7,24 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
-    "db:generate": "drizzle-kit generate --config=src/database/drizzle.config.ts",
+    "db:generate": "drizzle-kit generate --config=database/database-config.ts",
     "db:migrate:local": "wrangler d1 migrations apply DB --local -y",
     "db:migrate:remote": "wrangler d1 migrations apply DB --remote"
   },
   "dependencies": {
-    "@scalar/hono-api-reference": "^0.12.30",
-    "drizzle-orm": "^0.45.4",
-    "hono": "^4.13.23",
-    "http-status-codes": "^2.3.0",
-    "zod": "^4.6.6"
+    "@scalar/hono-api-reference": "0.12.30",
+    "drizzle-orm": "0.45.4",
+    "hono": "4.13.23",
+    "http-status-codes": "2.3.0",
+    "openid-client": "^6.9.1",
+    "zod": "4.6.6"
   },
   "devDependencies": {
-    "@cloudflare/vitest-plugin": "^1.10.3",
-    "@cloudflare/workers-types": "^5.20261203.1",
-    "drizzle-kit": "^0.31.11",
-    "typescript": "^7.0.2",
-    "vitest": "^5.1.2",
-    "wrangler": "^4.171.0"
+    "@cloudflare/workers-types": "5.20261203.1",
+    "@scalar/types": "0.35.0",
+    "@types/bun": "1.5.0",
+    "drizzle-kit": "0.31.11",
+    "typescript": "7.0.2",
+    "wrangler": "4.171.0"
   }
 }

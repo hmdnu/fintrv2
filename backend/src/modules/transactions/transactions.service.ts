@@ -1,107 +1,89 @@
 import { and, desc, eq, isNull } from "drizzle-orm";
-
-import type { Database } from "../../database/client";
-import { categories } from "../../database/schema/categories.schema";
-import { transactions } from "../../database/schema/transactions.schema";
-import type { AccountsService } from "../accounts";
+import { createDatabase } from "../../../database/client";
+import { categories } from "../../../database/schema/categories.schema";
+import { transactions } from "../../../database/schema/transactions.schema";
+import type { AuthBindings } from "../../libs/app-env";
+import {
+  categoryKindSchema,
+  type CategoryKind,
+} from "../categories/categories.dto";
 import type {
   CreateTransactionInput,
   ListTransactionsQuery,
   UpdateTransactionInput,
 } from "./transactions.dto";
-import { TransactionsHelper } from "./transactions.helper";
-import { TransactionFlowError } from "./transactions.types";
-import type { TransactionKind, TransactionView } from "./transactions.types";
+
+type TransactionRow = typeof transactions.$inferSelect;
+type TransactionChanges = Partial<
+  Pick<
+    typeof transactions.$inferInsert,
+    | "categoryId"
+    | "kind"
+    | "amount"
+    | "currency"
+    | "description"
+    | "merchant"
+    | "postedAt"
+    | "updatedAt"
+  >
+>;
+
+export interface Transaction {
+  readonly id: string;
+  readonly categoryId: string | null;
+  readonly kind: CategoryKind;
+  readonly amount: number;
+  readonly currency: string;
+  readonly description: string;
+  readonly merchant: string | null;
+  readonly postedAt: string;
+  readonly origin: "manual";
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export type TransactionErrorCode =
+  | "transaction_not_found"
+  | "invalid_category"
+  | "category_kind_mismatch";
+
+export class TransactionError extends Error {
+  readonly name = "TransactionError";
+
+  constructor(readonly code: TransactionErrorCode) {
+    super(code);
+  }
+}
 
 export class TransactionsService {
-  constructor(
-    private readonly db: Database,
-    private readonly accounts: AccountsService,
-  ) {}
+  constructor(private readonly createDb: typeof createDatabase) {}
 
-  async create(
-    userId: string,
-    input: CreateTransactionInput,
-  ): Promise<TransactionView> {
-    await this.assertAccountOwned(userId, input.accountId);
-    await this.assertCategoryMatches(userId, input.categoryId, input.kind);
-
-    const now = new Date();
-    const rows = await this.db
-      .insert(transactions)
-      .values({
-        id: crypto.randomUUID(),
-        userId,
-        accountId: input.accountId,
-        postedAt: now,
-        amountIdr: TransactionsHelper.signedAmount(input.amountIdr, input.kind),
-        description: input.description,
-        merchant: null,
-        categoryId: input.categoryId,
-        origin: "manual",
-        status: "confirmed",
-        createdAt: now,
-        updatedAt: now,
-      })
-      .returning();
-
-    const row = rows.at(0);
-    if (!row) {
-      throw new Error("transaction insert returned no row");
-    }
-
-    return TransactionsHelper.toView(row);
+  private db(bindings: AuthBindings) {
+    return this.createDb(bindings.DB);
   }
 
-  async list(
-    userId: string,
-    query: ListTransactionsQuery,
-  ): Promise<TransactionView[]> {
-    const conditions = [
-      eq(transactions.userId, userId),
-      isNull(transactions.deletedAt),
-    ];
-    if (query.accountId !== undefined) {
-      conditions.push(eq(transactions.accountId, query.accountId));
-    }
-    if (query.categoryId !== undefined) {
-      conditions.push(eq(transactions.categoryId, query.categoryId));
-    }
-
-    const rows = await this.db
-      .select()
-      .from(transactions)
-      .where(and(...conditions))
-      .orderBy(desc(transactions.postedAt), desc(transactions.id))
-      .limit(query.limit)
-      .offset(query.offset);
-
-    return rows.map((row) => TransactionsHelper.toView(row));
+  private toTransaction(row: TransactionRow): Transaction {
+    return {
+      id: row.id,
+      categoryId: row.categoryId,
+      kind: categoryKindSchema.parse(row.kind),
+      amount: row.amount,
+      currency: row.currency,
+      description: row.description,
+      merchant: row.merchant,
+      postedAt: new Date(row.postedAt).toISOString(),
+      origin: "manual",
+      createdAt: new Date(row.createdAt).toISOString(),
+      updatedAt: new Date(row.updatedAt).toISOString(),
+    };
   }
 
-  async findOne(userId: string, id: string): Promise<TransactionView | null> {
-    const rows = await this.db
-      .select()
-      .from(transactions)
-      .where(
-        and(
-          eq(transactions.userId, userId),
-          eq(transactions.id, id),
-          isNull(transactions.deletedAt),
-        ),
-      )
-      .limit(1);
-
-    const row = rows.at(0);
-    return row ? TransactionsHelper.toView(row) : null;
-  }
-
-  async update(
+  private async findActiveRow(
+    bindings: AuthBindings,
     userId: string,
     id: string,
-    input: UpdateTransactionInput,
-  ): Promise<TransactionView> {
-    const existingRows = await this.db
+  ): Promise<TransactionRow | null> {
+    const rows = await this.db(bindings)
       .select()
       .from(transactions)
       .where(
@@ -113,53 +95,164 @@ export class TransactionsService {
         ),
       )
       .limit(1);
+    return rows[0] ?? null;
+  }
 
-    const existing = existingRows.at(0);
+  private async assertCategoryMatches(
+    bindings: AuthBindings,
+    userId: string,
+    categoryId: string,
+    kind: CategoryKind,
+  ): Promise<void> {
+    const rows = await this.db(bindings)
+      .select({ kind: categories.kind })
+      .from(categories)
+      .where(
+        and(
+          eq(categories.id, categoryId),
+          eq(categories.userId, userId),
+          isNull(categories.deletedAt),
+        ),
+      )
+      .limit(1);
+    const category = rows[0];
+    if (!category) {
+      throw new TransactionError("invalid_category");
+    }
+    if (categoryKindSchema.parse(category.kind) !== kind) {
+      throw new TransactionError("category_kind_mismatch");
+    }
+  }
+
+  async create(
+    bindings: AuthBindings,
+    userId: string,
+    input: CreateTransactionInput,
+  ): Promise<Transaction> {
+    if (input.categoryId != null) {
+      await this.assertCategoryMatches(
+        bindings,
+        userId,
+        input.categoryId,
+        input.kind,
+      );
+    }
+
+    const now = Date.now();
+    const rows = await this.db(bindings)
+      .insert(transactions)
+      .values({
+        id: crypto.randomUUID(),
+        userId,
+        categoryId: input.categoryId ?? null,
+        kind: input.kind,
+        amount: input.amount,
+        currency: input.currency,
+        description: input.description,
+        merchant: input.merchant ?? null,
+        postedAt: input.postedAt,
+        origin: "manual",
+        rawEventId: null,
+        incomeScheduleId: null,
+        externalRef: null,
+        scheduledFor: null,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      })
+      .returning();
+    const row = rows[0];
+    if (!row) {
+      throw new Error("Transaction insert returned no row");
+    }
+    return this.toTransaction(row);
+  }
+
+  async list(
+    bindings: AuthBindings,
+    userId: string,
+    query: ListTransactionsQuery,
+  ): Promise<Transaction[]> {
+    const rows = await this.db(bindings)
+      .select()
+      .from(transactions)
+      .where(
+        and(
+          eq(transactions.userId, userId),
+          eq(transactions.origin, "manual"),
+          isNull(transactions.deletedAt),
+        ),
+      )
+      .orderBy(desc(transactions.postedAt), desc(transactions.id))
+      .limit(query.limit)
+      .offset(query.offset);
+    return rows.map((row) => this.toTransaction(row));
+  }
+
+  async findOne(
+    bindings: AuthBindings,
+    userId: string,
+    id: string,
+  ): Promise<Transaction | null> {
+    const row = await this.findActiveRow(bindings, userId, id);
+    return row ? this.toTransaction(row) : null;
+  }
+
+  async update(
+    bindings: AuthBindings,
+    userId: string,
+    id: string,
+    input: UpdateTransactionInput,
+  ): Promise<Transaction> {
+    const existing = await this.findActiveRow(bindings, userId, id);
     if (!existing) {
-      throw new TransactionFlowError("transaction_not_found");
+      throw new TransactionError("transaction_not_found");
     }
 
-    if (input.accountId !== undefined) {
-      await this.assertAccountOwned(userId, input.accountId);
-    }
-
-    const effectiveKind =
-      input.kind ?? TransactionsHelper.kindOf(existing.amountIdr);
-    const effectiveMagnitude =
-      input.amountIdr ?? Math.abs(existing.amountIdr);
-    const effectiveCategoryId = input.categoryId ?? existing.categoryId;
-
+    const existingKind = categoryKindSchema.parse(existing.kind);
+    const effectiveKind = input.kind ?? existingKind;
+    const effectiveCategoryId =
+      input.categoryId !== undefined
+        ? input.categoryId
+        : existing.categoryId;
     if (
-      effectiveCategoryId !== null &&
-      (input.categoryId !== undefined || input.kind !== undefined)
+      (input.kind !== undefined || input.categoryId !== undefined) &&
+      effectiveCategoryId !== null
     ) {
       await this.assertCategoryMatches(
+        bindings,
         userId,
         effectiveCategoryId,
         effectiveKind,
       );
     }
 
-    const values: Partial<typeof transactions.$inferInsert> = {
-      amountIdr: TransactionsHelper.signedAmount(
-        effectiveMagnitude,
-        effectiveKind,
-      ),
-      updatedAt: new Date(),
-    };
-    if (input.accountId !== undefined) {
-      values.accountId = input.accountId;
-    }
+    const changes: TransactionChanges = { updatedAt: Date.now() };
     if (input.categoryId !== undefined) {
-      values.categoryId = input.categoryId;
+      changes.categoryId = input.categoryId;
+    }
+    if (input.kind !== undefined) {
+      changes.kind = input.kind;
+    }
+    if (input.amount !== undefined) {
+      changes.amount = input.amount;
+    }
+    if (input.currency !== undefined) {
+      changes.currency = input.currency;
     }
     if (input.description !== undefined) {
-      values.description = input.description;
+      changes.description = input.description;
+    }
+    if (input.merchant !== undefined) {
+      changes.merchant = input.merchant;
+    }
+    if (input.postedAt !== undefined) {
+      changes.postedAt = input.postedAt;
     }
 
-    const rows = await this.db
+    const rows = await this.db(bindings)
       .update(transactions)
-      .set(values)
+      .set(changes)
       .where(
         and(
           eq(transactions.userId, userId),
@@ -169,18 +262,25 @@ export class TransactionsService {
         ),
       )
       .returning();
-
-    const row = rows.at(0);
+    const row = rows[0];
     if (!row) {
-      throw new TransactionFlowError("transaction_not_found");
+      throw new TransactionError("transaction_not_found");
     }
-
-    return TransactionsHelper.toView(row);
+    return this.toTransaction(row);
   }
 
-  async remove(userId: string, id: string): Promise<void> {
-    const now = new Date();
-    const rows = await this.db
+  async remove(
+    bindings: AuthBindings,
+    userId: string,
+    id: string,
+  ): Promise<void> {
+    const existing = await this.findActiveRow(bindings, userId, id);
+    if (!existing) {
+      throw new TransactionError("transaction_not_found");
+    }
+
+    const now = Date.now();
+    const rows = await this.db(bindings)
       .update(transactions)
       .set({ deletedAt: now, updatedAt: now })
       .where(
@@ -192,65 +292,8 @@ export class TransactionsService {
         ),
       )
       .returning({ id: transactions.id });
-
-    if (rows.length === 0) {
-      throw new TransactionFlowError("transaction_not_found");
-    }
-  }
-
-  async hasActiveTransactionsForCategory(
-    userId: string,
-    categoryId: string,
-  ): Promise<boolean> {
-    const rows = await this.db
-      .select({ id: transactions.id })
-      .from(transactions)
-      .where(
-        and(
-          eq(transactions.userId, userId),
-          eq(transactions.categoryId, categoryId),
-          isNull(transactions.deletedAt),
-        ),
-      )
-      .limit(1);
-
-    return rows.length > 0;
-  }
-
-  private async assertAccountOwned(
-    userId: string,
-    accountId: string,
-  ): Promise<void> {
-    const account = await this.accounts.findOwned(userId, accountId);
-    if (!account) {
-      throw new TransactionFlowError("invalid_account");
-    }
-  }
-
-  private async assertCategoryMatches(
-    userId: string,
-    categoryId: string,
-    kind: TransactionKind,
-  ): Promise<void> {
-    const rows = await this.db
-      .select({ id: categories.id, kind: categories.kind })
-      .from(categories)
-      .where(
-        and(
-          eq(categories.id, categoryId),
-          eq(categories.userId, userId),
-          isNull(categories.deletedAt),
-        ),
-      )
-      .limit(1);
-
-    const category = rows.at(0);
-    if (!category) {
-      throw new TransactionFlowError("invalid_category");
-    }
-
-    if (category.kind !== kind) {
-      throw new TransactionFlowError("category_kind_mismatch");
+    if (!rows[0]) {
+      throw new TransactionError("transaction_not_found");
     }
   }
 }
