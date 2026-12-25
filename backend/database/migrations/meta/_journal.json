@@ -29,6 +29,13 @@
       "when": 1798175734312,
       "tag": "0003_special_iron_patriot",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1798201371989,
+      "tag": "0004_early_nightcrawler",
+      "breakpoints": true
     }
   ]
 }

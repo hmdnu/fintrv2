@@ -2,6 +2,7 @@ import { SESSION_COOKIE_NAME } from "../constants/auth.constants";
 import type { ScalarDocument } from "./docs.types";
 import { authDocs } from "./auth.docs";
 import { categoriesDocs } from "./categories.docs";
+import { gmailDocs } from "./gmail.docs";
 import { systemDocs } from "./system.docs";
 import { transactionsDocs } from "./transactions.docs";
 
@@ -11,10 +12,17 @@ export const OPENAPI_DOCUMENT = {
     title: "FINTR V2 Backend API",
     version: "0.1.0",
   },
-  tags: [systemDocs.tag, authDocs.tag, categoriesDocs.tag, transactionsDocs.tag],
+  tags: [
+    systemDocs.tag,
+    authDocs.tag,
+    gmailDocs.tag,
+    categoriesDocs.tag,
+    transactionsDocs.tag,
+  ],
   paths: {
     ...systemDocs.paths,
     ...authDocs.paths,
+    ...gmailDocs.paths,
     ...categoriesDocs.paths,
     ...transactionsDocs.paths,
   },

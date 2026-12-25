@@ -8,14 +8,19 @@ This document defines the backend REST API.
 
 ## How It Works
 
-The initial mobile banking integration reads myBCA transaction notifications from Gmail. After a user completes a transaction, myBCA sends an email to the user's Gmail inbox. The backend reads and parses the email, then saves the transaction as an expense.
+The initial mobile banking integration reads myBCA transaction notifications from Gmail. After a user completes a transaction, myBCA sends an email to the user's Gmail inbox.
+
+The user authorizes read-only Gmail API access through Google OAuth. A scheduled Cloudflare Workers Cron Trigger incrementally fetches new messages. The backend stores raw events, parses BCA notifications, and saves transactions as expenses.
 
 E-wallet support will follow the initial mobile banking implementation.
 
 ## Features
 
 - **Authentication:** Google SSO.
-- **BCA expense imports:** Read Gmail inboxes for BCA transaction emails. Collect each user's Google App Password manually and store it in the database. Use the stored credentials to read and parse emails, then save the transactions as expenses.
+- **BCA expense imports:** Read myBCA transaction notifications through Gmail API using read-only Google OAuth. Store encrypted refresh tokens and save parsed notifications as expenses.
+- **Scheduled Gmail fetching:** Use Cloudflare Workers Cron Triggers for scheduled fetching. Perform initial full synchronization, then incremental `history.list` polling. Store `historyId` cursors and deduplicate Gmail message IDs.
+- **Gmail synchronization reliability:** Advance cursors only after raw events are stored. Retry failed parsing without blocking later messages. Fall back to full synchronization when incremental history is unavailable.
+- **Gmail data protection:** Store only relevant bank emails. Encrypt raw email content, define retention, and never log email contents.
 - **Manual transactions:** Create income and expense entries manually.
 - **Scheduled income:** Create income entries automatically through scheduled jobs, such as a salary received on a specific day each month.
 - **Categories:** CRUD operations for categories.

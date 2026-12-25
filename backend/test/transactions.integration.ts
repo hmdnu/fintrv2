@@ -377,6 +377,10 @@ async function main(): Promise<void> {
       env.DB,
       "database/migrations/0003_special_iron_patriot.sql",
     );
+    await applyMigration(
+      env.DB,
+      "database/migrations/0004_early_nightcrawler.sql",
+    );
 
     stage = "fixtures";
     const db = createDatabase(env.DB);

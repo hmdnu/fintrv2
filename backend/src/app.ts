@@ -14,6 +14,12 @@ import { TransactionsController } from "./modules/transactions/transactions.cont
 import { TransactionsModule } from "./modules/transactions/transactions.module";
 import { TransactionsService } from "./modules/transactions/transactions.service";
 import type { GoogleEndpoints } from "./constants/auth.constants";
+import type { GmailEndpoints } from "./constants/gmail.constants";
+import { GmailController } from "./modules/gmail/gmail.controller";
+import { GmailModule } from "./modules/gmail/gmail.module";
+import { GmailService } from "./modules/gmail/gmail.service";
+import { GmailOAuthFlowService } from "./modules/gmail/services/gmail-oauth-flow.service";
+import { GmailOAuthService } from "./modules/gmail/services/gmail-oauth.service";
 import { OAuthFlowService } from "./modules/auth/services/oauth-flow.service";
 import { SessionService } from "./modules/auth/services/session.service";
 import { UserService } from "./modules/auth/services/user.service";
@@ -23,6 +29,7 @@ import { apiResponse } from "./libs/response.lib";
 
 export interface AppOptions {
   googleEndpoints?: GoogleEndpoints;
+  gmailEndpoints?: GmailEndpoints;
 }
 
 export function createApp(options: AppOptions = {}): Hono<AppEnv> {
@@ -38,6 +45,15 @@ export function createApp(options: AppOptions = {}): Hono<AppEnv> {
   );
   const authController = new AuthController(authService);
   const authModule = new AuthModule(authController);
+  const gmailOAuthService = new GmailOAuthService(options.gmailEndpoints);
+  const gmailOAuthFlowService = new GmailOAuthFlowService(createDatabase);
+  const gmailService = new GmailService(
+    createDatabase,
+    gmailOAuthFlowService,
+    gmailOAuthService,
+  );
+  const gmailController = new GmailController(gmailService);
+  const gmailModule = new GmailModule(gmailController);
   const categoriesService = new CategoriesService(createDatabase);
   const categoriesController = new CategoriesController(categoriesService);
   const categoriesModule = new CategoriesModule(categoriesController);
@@ -63,11 +79,17 @@ export function createApp(options: AppOptions = {}): Hono<AppEnv> {
     c.header("Cache-Control", "no-store");
     await next();
   });
+  app.use("/gmail/*", async (c, next) => {
+    c.header("Cache-Control", "no-store");
+    await next();
+  });
   app.use("/auth/me", authMiddleware);
   app.use("/auth/logout", authMiddleware);
   app.use("/categories/*", authMiddleware);
   app.use("/transactions/*", authMiddleware);
+  app.use("/gmail/accounts/*", authMiddleware);
   authModule.register(app);
+  gmailModule.register(app);
   categoriesModule.register(app);
   transactionsModule.register(app);
 

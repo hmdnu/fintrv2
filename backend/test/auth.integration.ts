@@ -180,6 +180,14 @@ async function main(): Promise<void> {
       remainingLegacyFlows.results.length === 0,
       "Legacy OAuth flows were not invalidated",
     );
+    await applyMigration(
+      env.DB,
+      "database/migrations/0003_special_iron_patriot.sql",
+    );
+    await applyMigration(
+      env.DB,
+      "database/migrations/0004_early_nightcrawler.sql",
+    );
 
     stage = "key-generation";
     const { publicKey, privateKey } = await crypto.subtle.generateKey(
