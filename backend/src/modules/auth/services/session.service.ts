@@ -1,60 +1,68 @@
-import { eq } from "drizzle-orm";
-
-import { AUTH_SESSION_TTL_SECONDS } from "../../../constants/auth.constants";
-import type { Database } from "../../../database/client";
-import { sessions, users } from "../../../database/schema/auth.schema";
-import { AuthHelper } from "../auth.helper";
-import type { AuthenticatedUser } from "../auth.types";
+import { and, eq, gt, lte } from "drizzle-orm";
+import { createDatabase } from "../../../../database/client";
+import { sessions } from "../../../../database/schema/sessions.schema";
+import { users } from "../../../../database/schema/users.schema";
+import type { AuthBindings } from "../../../libs/app-env";
+import { SESSION_TTL_MS } from "../../../constants/auth.constants";
+import {
+  randomBase64Url,
+  sha256Hex,
+  type PublicUser,
+} from "../../../libs/auth.lib";
 
 export class SessionService {
-  constructor(private readonly db: Database) {}
+  constructor(private readonly createDb: typeof createDatabase) {}
 
-  async create(userId: string, now: Date): Promise<string> {
-    const token = AuthHelper.randomToken();
-    await this.db.insert(sessions).values({
-      tokenHash: await AuthHelper.sha256Hex(token),
-      userId,
-      createdAt: now,
-      expiresAt: new Date(now.getTime() + AUTH_SESSION_TTL_SECONDS * 1000),
-    });
-
-    return token;
+  private db(bindings: AuthBindings) {
+    return this.createDb(bindings.DB);
   }
 
-  async resolve(token: string | undefined): Promise<AuthenticatedUser | null> {
-    if (!token) {
-      return null;
-    }
+  async deleteExpired(bindings: AuthBindings): Promise<void> {
+    await this.db(bindings)
+      .delete(sessions)
+      .where(lte(sessions.expiresAt, Date.now()));
+  }
 
-    const tokenHash = await AuthHelper.sha256Hex(token);
-    const rows = await this.db
-      .select({ session: sessions, user: users })
+  async create(
+    bindings: AuthBindings,
+    userId: string,
+  ): Promise<{ token: string }> {
+    const token = randomBase64Url();
+    const tokenHash = await sha256Hex(token);
+    const now = Date.now();
+    await this.db(bindings).insert(sessions).values({
+      tokenHash,
+      userId,
+      expiresAt: now + SESSION_TTL_MS,
+      createdAt: now,
+    });
+    return { token };
+  }
+
+  async authenticate(
+    bindings: AuthBindings,
+    token: string,
+  ): Promise<PublicUser | null> {
+    const tokenHash = await sha256Hex(token);
+    const rows = await this.db(bindings)
+      .select({ id: users.id, email: users.email })
       .from(sessions)
       .innerJoin(users, eq(sessions.userId, users.id))
-      .where(eq(sessions.tokenHash, tokenHash))
+      .where(
+        and(
+          eq(sessions.tokenHash, tokenHash),
+          gt(sessions.expiresAt, Date.now()),
+        ),
+      )
       .limit(1);
 
-    const found = rows.at(0);
-    if (!found) {
-      return null;
-    }
-
-    const { session, user } = found;
-    if (session.expiresAt.getTime() <= Date.now() || user.status !== "active") {
-      await this.db.delete(sessions).where(eq(sessions.tokenHash, session.tokenHash));
-      return null;
-    }
-
-    return AuthHelper.toAuthenticatedUser(user);
+    return rows[0] ?? null;
   }
 
-  async logout(token: string | undefined): Promise<void> {
-    if (!token) {
-      return;
-    }
-
-    await this.db
+  async revoke(bindings: AuthBindings, token: string): Promise<void> {
+    const tokenHash = await sha256Hex(token);
+    await this.db(bindings)
       .delete(sessions)
-      .where(eq(sessions.tokenHash, await AuthHelper.sha256Hex(token)));
+      .where(eq(sessions.tokenHash, tokenHash));
   }
 }

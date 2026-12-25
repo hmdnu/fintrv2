@@ -1,17 +1,20 @@
-export const AUTH_OAUTH_COOKIE = "fin_oauth";
-export const AUTH_OAUTH_COOKIE_PATH = "/auth";
-export const AUTH_OAUTH_COOKIE_MAX_AGE_SECONDS = 600;
+export interface GoogleEndpoints {
+  authorizationEndpoint: string;
+  tokenEndpoint: string;
+  jwksUri: string;
+  issuer: string;
+}
 
-export const AUTH_SESSION_COOKIE = "fin_session";
-export const AUTH_SESSION_COOKIE_PATH = "/";
-export const AUTH_SESSION_TTL_SECONDS = 60 * 60 * 24 * 30;
-export const AUTH_SESSION_COOKIE_MAX_AGE_SECONDS = AUTH_SESSION_TTL_SECONDS;
+export const GOOGLE_ENDPOINTS: GoogleEndpoints = {
+  authorizationEndpoint: "https://accounts.google.com/o/oauth2/v2/auth",
+  tokenEndpoint: "https://oauth2.googleapis.com/token",
+  jwksUri: "https://www.googleapis.com/oauth2/v3/certs",
+  issuer: "https://accounts.google.com",
+};
 
-export const AUTH_RANDOM_BYTES = 32;
-
-export const GOOGLE_AUTHORIZATION_URL = "https://accounts.google.com/o/oauth2/v2/auth";
-export const GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
-export const GOOGLE_USERINFO_ENDPOINT = "https://openidconnect.googleapis.com/v1/userinfo";
-export const GOOGLE_OAUTH_SCOPE = "openid email profile";
-export const GOOGLE_OAUTH_PROMPT = "select_account";
-export const GOOGLE_OAUTH_TOKEN_CONTENT_TYPE = "application/x-www-form-urlencoded";
+export const SESSION_COOKIE_NAME = "fintr_session";
+export const OAUTH_BROWSER_COOKIE_NAME = "fintr_oauth_browser";
+export const SESSION_TTL_SECONDS = 3600;
+export const SESSION_TTL_MS = 3_600_000;
+export const OAUTH_FLOW_TTL_MS = 600_000;
+export const OAUTH_BROWSER_TTL_SECONDS = 600;

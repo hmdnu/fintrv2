@@ -1,0 +1,2099 @@
+import { readFileSync } from "node:fs";
+import { Hono } from "hono";
+import { getPlatformProxy } from "wrangler";
+import { createDatabase } from "../database/client";
+import { incomeSchedules } from "../database/schema/income-schedules.schema";
+import { rawEvents } from "../database/schema/raw-events.schema";
+import { sessions } from "../database/schema/sessions.schema";
+import { transactions } from "../database/schema/transactions.schema";
+import { users } from "../database/schema/users.schema";
+import { createApp } from "../src/app";
+import { SESSION_COOKIE_NAME } from "../src/constants/auth.constants";
+import type { AppEnv } from "../src/libs/app-env";
+import { sha256Hex } from "../src/libs/auth.lib";
+import type { CategoryKind } from "../src/modules/categories/categories.dto";
+import { TransactionsController } from "../src/modules/transactions/transactions.controller";
+import { TransactionsService } from "../src/modules/transactions/transactions.service";
+
+type TransactionJson = {
+  id: string;
+  categoryId: string | null;
+  kind: CategoryKind;
+  amount: number;
+  currency: string;
+  description: string;
+  merchant: string | null;
+  postedAt: string;
+  origin: "manual";
+  createdAt: string;
+  updatedAt: string;
+};
+
+type TransactionData = { transaction: TransactionJson };
+type TransactionListData = {
+  transactions: TransactionJson[];
+  limit: number;
+  offset: number;
+};
+type ErrorData = { issues?: unknown[]; reason?: string } | null;
+
+type ApiEnvelope<T> = {
+  code: number;
+  message: string;
+  data: T;
+};
+
+type ApiResult<T> = {
+  response: Response;
+  body: ApiEnvelope<T>;
+};
+
+type TransactionRow = {
+  id: string;
+  user_id: string;
+  category_id: string | null;
+  kind: string;
+  amount: number;
+  currency: string;
+  description: string;
+  merchant: string | null;
+  posted_at: number;
+  origin: string;
+  raw_event_id: string | null;
+  income_schedule_id: string | null;
+  external_ref: string | null;
+  scheduled_for: string | null;
+  created_at: number;
+  updated_at: number;
+  deleted_at: number | null;
+};
+
+type Schema = {
+  type?: string | string[];
+  required?: string[];
+  properties?: Record<string, Schema>;
+  items?: Schema;
+  format?: string;
+  pattern?: string;
+  enum?: string[];
+  minLength?: number;
+  maxLength?: number;
+  minimum?: number;
+  maximum?: number;
+  default?: unknown;
+  minProperties?: number;
+  additionalProperties?: unknown;
+};
+
+type ParameterDetail = {
+  in?: string;
+  name?: string;
+  required?: boolean;
+  schema?: Schema;
+};
+
+type OperationDetail = {
+  operationId?: string;
+  security?: unknown;
+  parameters?: ParameterDetail[];
+  requestBody?: {
+    content?: Record<string, { schema?: Schema }>;
+  };
+  responses?: Record<
+    string,
+    { content?: Record<string, { schema?: Schema }> }
+  >;
+};
+
+type OpenApiDocument = {
+  tags?: { name?: string; description?: string }[];
+  paths?: Record<
+    string,
+    Record<string, OperationDetail | undefined> | undefined
+  >;
+  components?: {
+    securitySchemes?: Record<
+      string,
+      { type?: string; in?: string; name?: string }
+    >;
+  };
+};
+
+const TRANSACTION_KEYS = [
+  "amount",
+  "categoryId",
+  "createdAt",
+  "currency",
+  "description",
+  "id",
+  "kind",
+  "merchant",
+  "origin",
+  "postedAt",
+  "updatedAt",
+];
+
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) {
+    throw new Error(`Assertion: ${message}`);
+  }
+}
+
+function expectEqual(
+  actual: unknown,
+  expected: unknown,
+  message: string,
+): void {
+  if (!Object.is(actual, expected)) {
+    throw new Error(
+      `Assertion: ${message}; expected ${String(expected)}, received ${String(actual)}`,
+    );
+  }
+}
+
+function expectJsonEqual(
+  actual: unknown,
+  expected: unknown,
+  message: string,
+): void {
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+    throw new Error(
+      `Assertion: ${message}; expected ${JSON.stringify(expected)}, received ${JSON.stringify(actual)}`,
+    );
+  }
+}
+
+function schemaIncludesType(schema: Schema | undefined, type: string): boolean {
+  const schemaType = schema?.type;
+  return (
+    schemaType === type ||
+    (Array.isArray(schemaType) && schemaType.includes(type))
+  );
+}
+
+async function parseApiEnvelope<T>(
+  response: Response,
+  label: string,
+): Promise<ApiEnvelope<T>> {
+  const parsed: unknown = await response.json();
+  assert(
+    typeof parsed === "object" && parsed !== null && !Array.isArray(parsed),
+    `${label} returned a non-object JSON body`,
+  );
+  const body = parsed as ApiEnvelope<T>;
+  expectEqual(
+    Object.keys(body).sort().join(","),
+    "code,data,message",
+    `${label} envelope keys mismatch`,
+  );
+  expectEqual(typeof body.code, "number", `${label} envelope code type`);
+  expectEqual(typeof body.message, "string", `${label} envelope message type`);
+  expectEqual(body.code, response.status, `${label} envelope status mismatch`);
+  return body;
+}
+
+function expectTransactionJson(
+  transaction: TransactionJson,
+  label: string,
+): void {
+  expectJsonEqual(
+    Object.keys(transaction).sort(),
+    [...TRANSACTION_KEYS].sort(),
+    `${label} runtime transaction keys mismatch`,
+  );
+  assert(
+    UUID_PATTERN.test(transaction.id),
+    `${label} transaction ID is not a UUID`,
+  );
+  expectEqual(transaction.origin, "manual", `${label} origin mismatch`);
+  assert(
+    transaction.kind === "income" || transaction.kind === "expense",
+    `${label} kind mismatch`,
+  );
+  expectEqual(typeof transaction.amount, "number", `${label} amount type`);
+  assert(
+    Number.isInteger(transaction.amount) && transaction.amount > 0,
+    `${label} amount is not a positive integer`,
+  );
+  for (const field of ["postedAt", "createdAt", "updatedAt"] as const) {
+    expectEqual(
+      new Date(transaction[field]).toISOString(),
+      transaction[field],
+      `${label} ${field} is not ISO 8601`,
+    );
+  }
+  assert(
+    transaction.categoryId === null ||
+      typeof transaction.categoryId === "string",
+    `${label} categoryId type`,
+  );
+  assert(
+    transaction.merchant === null || typeof transaction.merchant === "string",
+    `${label} merchant type`,
+  );
+}
+
+function expectTransactionSchema(
+  schema: Schema | undefined,
+  label: string,
+): void {
+  assert(schema, `${label} missing transaction schema`);
+  const expectedKeys = [...TRANSACTION_KEYS].sort();
+  assert(schema.required, `${label} missing required list`);
+  expectJsonEqual(
+    [...schema.required].sort(),
+    expectedKeys,
+    `${label} required keys mismatch`,
+  );
+  assert(schema.properties, `${label} missing properties`);
+  expectJsonEqual(
+    Object.keys(schema.properties).sort(),
+    expectedKeys,
+    `${label} property keys mismatch`,
+  );
+  expectEqual(schema.properties.id?.format, "uuid", `${label} ID format`);
+  assert(
+    schemaIncludesType(schema.properties.categoryId, "null"),
+    `${label} categoryId is not nullable`,
+  );
+  expectEqual(
+    schema.properties.categoryId?.maxLength,
+    128,
+    `${label} categoryId maxLength`,
+  );
+  expectEqual(
+    schema.properties.categoryId?.minLength,
+    1,
+    `${label} categoryId minLength`,
+  );
+  expectJsonEqual(
+    schema.properties.kind?.enum,
+    ["income", "expense"],
+    `${label} kind enum mismatch`,
+  );
+  expectEqual(
+    schema.properties.amount?.type,
+    "integer",
+    `${label} amount type`,
+  );
+  expectEqual(schema.properties.amount?.minimum, 1, `${label} amount minimum`);
+  expectEqual(
+    schema.properties.currency?.pattern,
+    "^[A-Z]{3}$",
+    `${label} currency pattern`,
+  );
+  expectEqual(
+    schema.properties.description?.minLength,
+    1,
+    `${label} description minLength`,
+  );
+  expectEqual(
+    schema.properties.description?.maxLength,
+    500,
+    `${label} description maxLength`,
+  );
+  assert(
+    schemaIncludesType(schema.properties.merchant, "null"),
+    `${label} merchant is not nullable`,
+  );
+  expectEqual(
+    schema.properties.merchant?.minLength,
+    1,
+    `${label} merchant minLength`,
+  );
+  expectEqual(
+    schema.properties.merchant?.maxLength,
+    500,
+    `${label} merchant maxLength`,
+  );
+  for (const field of ["postedAt", "createdAt", "updatedAt"] as const) {
+    expectEqual(
+      schema.properties[field]?.format,
+      "date-time",
+      `${label} ${field} format`,
+    );
+  }
+  expectJsonEqual(
+    schema.properties.origin?.enum,
+    ["manual"],
+    `${label} origin enum mismatch`,
+  );
+}
+
+let stage = "setup";
+
+async function applyMigration(db: D1Database, path: string): Promise<void> {
+  const sql = readFileSync(path, "utf8");
+  for (const part of sql.split("--> statement-breakpoint")) {
+    const statement = part.trim();
+    if (statement) {
+      await db.prepare(statement).run();
+    }
+  }
+}
+
+type SeedTransaction = {
+  id: string;
+  userId: string;
+  kind: CategoryKind;
+  postedAt: number;
+  origin: "manual" | "gmail" | "scheduled";
+  amount?: number;
+  categoryId?: string | null;
+  rawEventId?: string | null;
+  incomeScheduleId?: string | null;
+  externalRef?: string | null;
+  scheduledFor?: string | null;
+  deletedAt?: number | null;
+  description?: string;
+};
+
+async function main(): Promise<void> {
+  const proxy = await getPlatformProxy<AppEnv["Bindings"]>({
+    configPath: "test/wrangler.jsonc",
+    persist: false,
+    remoteBindings: false,
+    envFiles: ["empty.env"],
+  });
+  const env = proxy.env;
+
+  try {
+    stage = "migrations";
+    Object.assign(env, {
+      GOOGLE_CLIENT_ID: "test-client-id",
+      GOOGLE_CLIENT_SECRET: "test-client-secret",
+      GOOGLE_REDIRECT_URI: "http://localhost/auth/google/callback",
+    });
+    await applyMigration(env.DB, "database/migrations/0000_initial_schema.sql");
+    await applyMigration(env.DB, "database/migrations/0001_google_oauth.sql");
+    await applyMigration(
+      env.DB,
+      "database/migrations/0002_openid_client_nonce.sql",
+    );
+    await applyMigration(
+      env.DB,
+      "database/migrations/0003_special_iron_patriot.sql",
+    );
+
+    stage = "fixtures";
+    const db = createDatabase(env.DB);
+    const app = createApp();
+    const now = Date.now();
+    const userA = {
+      id: crypto.randomUUID(),
+      googleSub: "transaction-integration-user-a",
+      email: "transaction-a@example.com",
+      createdAt: now,
+      updatedAt: now,
+    };
+    const userB = {
+      id: crypto.randomUUID(),
+      googleSub: "transaction-integration-user-b",
+      email: "transaction-b@example.com",
+      createdAt: now,
+      updatedAt: now,
+    };
+    await db.insert(users).values([userA, userB]);
+
+    const tokenA = "transaction-integration-token-a";
+    const tokenB = "transaction-integration-token-b";
+    await db.insert(sessions).values([
+      {
+        tokenHash: await sha256Hex(tokenA),
+        userId: userA.id,
+        expiresAt: now + 3_600_000,
+        createdAt: now,
+      },
+      {
+        tokenHash: await sha256Hex(tokenB),
+        userId: userB.id,
+        expiresAt: now + 3_600_000,
+        createdAt: now,
+      },
+    ]);
+
+    const request = async <T = unknown>(
+      method: string,
+      path: string,
+      token?: string,
+      requestBody?: unknown,
+    ): Promise<ApiResult<T>> => {
+      stage = `${method} ${path}`;
+      const headers: Record<string, string> = {};
+      if (token !== undefined) {
+        headers.Cookie = `${SESSION_COOKIE_NAME}=${token}`;
+      }
+      let body: string | undefined;
+      if (requestBody !== undefined) {
+        headers["Content-Type"] = "application/json";
+        body =
+          typeof requestBody === "string"
+            ? requestBody
+            : JSON.stringify(requestBody);
+      }
+      const response = await app.fetch(
+        new Request(`http://localhost${path}`, { method, headers, body }),
+        env,
+        proxy.ctx,
+      );
+      return { response, body: await parseApiEnvelope<T>(response, stage) };
+    };
+
+    const transactionRow = async (id: string): Promise<TransactionRow> => {
+      const row = await env.DB.prepare(
+        "SELECT id, user_id, category_id, kind, amount, currency, description, merchant, posted_at, origin, raw_event_id, income_schedule_id, external_ref, scheduled_for, created_at, updated_at, deleted_at FROM transactions WHERE id = ?",
+      )
+        .bind(id)
+        .first<TransactionRow>();
+      assert(row, `Missing persisted transaction ${id}`);
+      return row;
+    };
+
+    const transactionCount = async (): Promise<number> => {
+      const row = await env.DB.prepare(
+        "SELECT COUNT(*) AS count FROM transactions",
+      ).first<{ count: number }>();
+      assert(row, "Missing transaction count");
+      return row.count;
+    };
+
+    const createCategory = async (
+      token: string,
+      name: string,
+      kind: CategoryKind,
+    ): Promise<string> => {
+      const { response, body } = await request<{ category: { id: string } }>(
+        "POST",
+        "/categories",
+        token,
+        { name, kind },
+      );
+      expectEqual(response.status, 201, `${stage} status mismatch`);
+      assert(body.data?.category?.id, `${stage} missing category id`);
+      return body.data.category.id;
+    };
+
+    const createTransaction = async (
+      token: string,
+      input: Record<string, unknown>,
+    ): Promise<TransactionJson> => {
+      const { response, body } = await request<TransactionData>(
+        "POST",
+        "/transactions",
+        token,
+        input,
+      );
+      expectEqual(response.status, 201, `${stage} status mismatch`);
+      expectEqual(
+        body.message,
+        "Transaction created",
+        `${stage} message mismatch`,
+      );
+      assert(body.data?.transaction, `${stage} missing transaction`);
+      expectTransactionJson(body.data.transaction, stage);
+      return body.data.transaction;
+    };
+
+    const expectTransactionError = async (
+      method: string,
+      path: string,
+      token: string,
+      requestBody: unknown,
+      status: number,
+      message: string,
+      reason: string,
+    ): Promise<void> => {
+      const { response, body } = await request<ErrorData>(
+        method,
+        path,
+        token,
+        requestBody,
+      );
+      expectEqual(response.status, status, `${stage} status mismatch`);
+      expectEqual(body.message, message, `${stage} message mismatch`);
+      expectEqual(body.data?.reason, reason, `${stage} reason mismatch`);
+    };
+
+    const expectValidation = async (
+      method: string,
+      path: string,
+      requestBody?: unknown,
+      expectedIssue?: string,
+    ): Promise<void> => {
+      const { response, body } = await request<{ issues: { message?: string }[] }>(
+        method,
+        path,
+        tokenA,
+        requestBody,
+      );
+      expectEqual(response.status, 400, `${stage} status mismatch`);
+      expectEqual(body.message, "Invalid request", `${stage} message mismatch`);
+      assert(
+        Array.isArray(body.data?.issues) && body.data.issues.length > 0,
+        `${stage} missing validation issues`,
+      );
+      if (expectedIssue !== undefined) {
+        assert(
+          body.data.issues.some((issue) => issue.message === expectedIssue),
+          `${stage} missing issue message ${expectedIssue}`,
+        );
+      }
+    };
+
+    const seedTransactions = async (rows: SeedTransaction[]): Promise<void> => {
+      const values = rows.map((row) => ({
+        id: row.id,
+        userId: row.userId,
+        categoryId: row.categoryId ?? null,
+        rawEventId: row.rawEventId ?? null,
+        incomeScheduleId: row.incomeScheduleId ?? null,
+        kind: row.kind,
+        amount: row.amount ?? 1_000,
+        currency: "IDR",
+        description: row.description ?? "Fixture transaction",
+        merchant: null,
+        postedAt: row.postedAt,
+        origin: row.origin,
+        externalRef: row.externalRef ?? null,
+        scheduledFor: row.scheduledFor ?? null,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: row.deletedAt ?? null,
+      }));
+      for (let index = 0; index < values.length; index += 3) {
+        await db.insert(transactions).values(values.slice(index, index + 3));
+      }
+    };
+
+    stage = "unauthorized routes";
+    const unauthorizedRoutes: { method: string; path: string; body?: unknown }[] =
+      [
+        {
+          method: "POST",
+          path: "/transactions",
+          body: {
+            kind: "expense",
+            amount: 1_000,
+            description: "Unauthorized",
+            postedAt: "2026-12-25T10:30:00+07:00",
+          },
+        },
+        { method: "GET", path: "/transactions" },
+        { method: "GET", path: "/transactions/missing" },
+        {
+          method: "PATCH",
+          path: "/transactions/missing",
+          body: { description: "Unauthorized" },
+        },
+        { method: "DELETE", path: "/transactions/missing" },
+      ];
+    for (const route of unauthorizedRoutes) {
+      for (const token of [undefined, "invalid-session"]) {
+        const { response, body } = await request<null>(
+          route.method,
+          route.path,
+          token,
+          route.body,
+        );
+        expectEqual(response.status, 401, `${stage} status mismatch`);
+        expectEqual(body.message, "Unauthorized", `${stage} message mismatch`);
+        expectEqual(body.data, null, `${stage} data mismatch`);
+      }
+    }
+    expectEqual(await transactionCount(), 0, "Unauthorized requests wrote rows");
+
+    stage = "create minimal";
+    const beforeCreate = Date.now();
+    const minimal = await createTransaction(tokenA, {
+      kind: "expense",
+      amount: 15000,
+      description: "  Lunch  ",
+      postedAt: "2026-12-25T10:30:00+07:00",
+    });
+    expectEqual(minimal.description, "Lunch", "Create did not trim description");
+    expectEqual(minimal.merchant, null, "Default merchant mismatch");
+    expectEqual(minimal.categoryId, null, "Default categoryId mismatch");
+    expectEqual(minimal.currency, "IDR", "Default currency mismatch");
+    expectEqual(
+      minimal.postedAt,
+      "2026-12-25T03:30:00.000Z",
+      "Create did not normalize postedAt",
+    );
+    expectEqual(minimal.kind, "expense", "Create kind mismatch");
+    expectEqual(minimal.amount, 15000, "Create amount mismatch");
+    expectEqual(minimal.createdAt, minimal.updatedAt, "Create timestamps differ");
+    const persistedMinimal = await transactionRow(minimal.id);
+    expectEqual(persistedMinimal.user_id, userA.id, "Persisted tenant mismatch");
+    expectEqual(persistedMinimal.category_id, null, "Persisted categoryId");
+    expectEqual(persistedMinimal.merchant, null, "Persisted merchant");
+    expectEqual(persistedMinimal.amount, 15000, "Persisted amount mismatch");
+    expectEqual(persistedMinimal.currency, "IDR", "Persisted currency mismatch");
+    expectEqual(persistedMinimal.origin, "manual", "Persisted origin mismatch");
+    expectEqual(
+      persistedMinimal.posted_at,
+      Date.parse("2026-12-25T03:30:00.000Z"),
+      "Persisted posted_at mismatch",
+    );
+    expectEqual(
+      typeof persistedMinimal.created_at,
+      "number",
+      "created_at is not numeric",
+    );
+    expectEqual(
+      typeof persistedMinimal.updated_at,
+      "number",
+      "updated_at is not numeric",
+    );
+    assert(
+      persistedMinimal.created_at >= beforeCreate &&
+        persistedMinimal.created_at <= Date.now(),
+      "created_at is outside the request interval",
+    );
+    expectEqual(
+      persistedMinimal.updated_at,
+      persistedMinimal.created_at,
+      "Create timestamps differ in D1",
+    );
+    expectEqual(persistedMinimal.raw_event_id, null, "raw_event_id not null");
+    expectEqual(
+      persistedMinimal.income_schedule_id,
+      null,
+      "income_schedule_id not null",
+    );
+    expectEqual(persistedMinimal.external_ref, null, "external_ref not null");
+    expectEqual(persistedMinimal.scheduled_for, null, "scheduled_for not null");
+    expectEqual(persistedMinimal.deleted_at, null, "New transaction is deleted");
+
+    stage = "category fixtures";
+    const expenseCategory = await createCategory(tokenA, "Expense A", "expense");
+    const incomeCategory = await createCategory(tokenA, "Income A", "income");
+    const otherUserCategory = await createCategory(
+      tokenB,
+      "Expense B",
+      "expense",
+    );
+
+    stage = "create with category";
+    const detailed = await createTransaction(tokenA, {
+      categoryId: expenseCategory,
+      kind: "expense",
+      amount: 25000,
+      currency: "USD",
+      description: "  Dinner  ",
+      merchant: "  Warung  ",
+      postedAt: "2026-12-24T20:15:00Z",
+    });
+    expectEqual(detailed.description, "Dinner", "Detailed description trim");
+    expectEqual(detailed.merchant, "Warung", "Detailed merchant trim");
+    expectEqual(detailed.currency, "USD", "Detailed currency mismatch");
+    expectEqual(detailed.categoryId, expenseCategory, "Detailed categoryId");
+    expectEqual(
+      detailed.postedAt,
+      "2026-12-24T20:15:00.000Z",
+      "Detailed postedAt mismatch",
+    );
+    const persistedDetailed = await transactionRow(detailed.id);
+    expectEqual(
+      persistedDetailed.description,
+      "Dinner",
+      "Persisted detailed description",
+    );
+    expectEqual(
+      persistedDetailed.merchant,
+      "Warung",
+      "Persisted detailed merchant",
+    );
+    expectEqual(
+      persistedDetailed.currency,
+      "USD",
+      "Persisted detailed currency",
+    );
+    expectEqual(
+      persistedDetailed.category_id,
+      expenseCategory,
+      "Persisted detailed category",
+    );
+    expectEqual(
+      persistedDetailed.user_id,
+      userA.id,
+      "Persisted detailed tenant",
+    );
+
+    stage = "forbidden create keys";
+    const forgedParams = {
+      id: crypto.randomUUID(),
+      userId: userB.id,
+      origin: "gmail",
+      deletedAt: 1_234,
+      rawEventId: crypto.randomUUID(),
+      createdAt: 1,
+      updatedAt: 2,
+    };
+    const stripped = await createTransaction(tokenA, {
+      ...forgedParams,
+      kind: "expense",
+      amount: 5_000,
+      description: "Forged",
+      postedAt: "2026-12-20T00:00:00Z",
+    });
+    assert(stripped.id !== forgedParams.id, "Client supplied ID was persisted");
+    expectEqual(stripped.origin, "manual", "Client supplied origin survived");
+    expectJsonEqual(
+      Object.keys(stripped).sort(),
+      [...TRANSACTION_KEYS].sort(),
+      "Forged create runtime keys mismatch",
+    );
+    const persistedStripped = await transactionRow(stripped.id);
+    expectEqual(persistedStripped.user_id, userA.id, "Forged userId accepted");
+    expectEqual(persistedStripped.origin, "manual", "Forged origin accepted");
+    expectEqual(persistedStripped.deleted_at, null, "Forged deletedAt accepted");
+    expectEqual(
+      persistedStripped.raw_event_id,
+      null,
+      "Forged rawEventId accepted",
+    );
+    assert(
+      persistedStripped.created_at > 2,
+      "Forged createdAt accepted",
+    );
+
+    stage = "validation";
+    const countBeforeValidation = await transactionCount();
+    const minimalBeforeValidation = await transactionRow(minimal.id);
+    const validCreate = {
+      kind: "expense",
+      amount: 1_000,
+      description: "Valid",
+      postedAt: "2026-12-25T10:30:00+07:00",
+    };
+    await expectValidation("POST", "/transactions", {
+      ...validCreate,
+      description: "   ",
+    });
+    await expectValidation("POST", "/transactions", {
+      ...validCreate,
+      description: "x".repeat(501),
+    });
+    await expectValidation("POST", "/transactions", {
+      ...validCreate,
+      merchant: "   ",
+    });
+    await expectValidation("POST", "/transactions", {
+      ...validCreate,
+      merchant: "",
+    });
+    await expectValidation("POST", "/transactions", {
+      ...validCreate,
+      merchant: "x".repeat(501),
+    });
+    await expectValidation("POST", "/transactions", {
+      ...validCreate,
+      kind: "transfer",
+    });
+    await expectValidation("POST", "/transactions", {
+      ...validCreate,
+      amount: 0,
+    });
+    await expectValidation("POST", "/transactions", {
+      ...validCreate,
+      amount: -100,
+    });
+    await expectValidation("POST", "/transactions", {
+      ...validCreate,
+      amount: 1.5,
+    });
+    await expectValidation("POST", "/transactions", {
+      ...validCreate,
+      amount: "1000",
+    });
+    await expectValidation("POST", "/transactions", {
+      ...validCreate,
+      currency: "idr",
+    });
+    await expectValidation("POST", "/transactions", {
+      ...validCreate,
+      currency: "ID",
+    });
+    await expectValidation("POST", "/transactions", {
+      ...validCreate,
+      currency: "IDRX",
+    });
+    await expectValidation("POST", "/transactions", {
+      ...validCreate,
+      postedAt: "not-a-date",
+    });
+    await expectValidation("POST", "/transactions", {
+      ...validCreate,
+      postedAt: "2026-12-25",
+    });
+    await expectValidation("POST", "/transactions", {
+      ...validCreate,
+      postedAt: "2026-12-25T10:30:00",
+    });
+    await expectValidation("POST", "/transactions", {
+      ...validCreate,
+      categoryId: "",
+    });
+    await expectValidation("POST", "/transactions", {
+      ...validCreate,
+      categoryId: "c".repeat(129),
+    });
+    await expectValidation("POST", "/transactions", {});
+    await expectValidation("POST", "/transactions", "{");
+    await expectValidation(
+      "PATCH",
+      `/transactions/${minimal.id}`,
+      {},
+      "At least one field is required",
+    );
+    await expectValidation(
+      "PATCH",
+      `/transactions/${minimal.id}`,
+      { origin: "gmail" },
+      "At least one field is required",
+    );
+    await expectValidation(
+      "PATCH",
+      `/transactions/${minimal.id}`,
+      {
+        id: crypto.randomUUID(),
+        userId: userB.id,
+        origin: "gmail",
+        createdAt: 1,
+        updatedAt: 2,
+        deletedAt: 3,
+        rawEventId: crypto.randomUUID(),
+        incomeScheduleId: crypto.randomUUID(),
+        externalRef: "forbidden",
+        scheduledFor: "2026-01-01",
+      },
+      "At least one field is required",
+    );
+    await expectValidation("PATCH", `/transactions/${minimal.id}`, {
+      currency: "idr",
+    });
+    await expectValidation("PATCH", `/transactions/${minimal.id}`, {
+      merchant: "   ",
+    });
+    await expectValidation("PATCH", `/transactions/${minimal.id}`, {
+      postedAt: "bogus",
+    });
+    await expectValidation("PATCH", `/transactions/${minimal.id}`, {
+      amount: 0,
+    });
+    await expectValidation("PATCH", `/transactions/${minimal.id}`, "{");
+    for (const query of [
+      "limit=0",
+      "limit=101",
+      "limit=abc",
+      "limit=1.5",
+      "offset=-1",
+      "offset=abc",
+    ]) {
+      await expectValidation("GET", `/transactions?${query}`);
+    }
+
+    stage = "invalid transaction params";
+    const validationApp = new Hono<AppEnv>();
+    const transactionsController = new TransactionsController(
+      new TransactionsService(createDatabase),
+    );
+    validationApp.get("/invalid-transaction", (c) =>
+      transactionsController.findOne(c),
+    );
+    validationApp.patch("/invalid-transaction", (c) =>
+      transactionsController.update(c),
+    );
+    validationApp.delete("/invalid-transaction", (c) =>
+      transactionsController.remove(c),
+    );
+    for (const method of ["GET", "PATCH", "DELETE"]) {
+      stage = `invalid params ${method}`;
+      const headers: Record<string, string> = {
+        Cookie: `${SESSION_COOKIE_NAME}=${tokenA}`,
+      };
+      if (method === "PATCH") {
+        headers["Content-Type"] = "application/json";
+      }
+      const response = await validationApp.fetch(
+        new Request("http://localhost/invalid-transaction", {
+          method,
+          headers,
+          body: method === "PATCH" ? JSON.stringify({ amount: 1 }) : undefined,
+        }),
+        env,
+        proxy.ctx,
+      );
+      const body = await parseApiEnvelope<{ issues: unknown[] }>(
+        response,
+        stage,
+      );
+      expectEqual(response.status, 400, `${stage} status mismatch`);
+      expectEqual(body.message, "Invalid request", `${stage} message mismatch`);
+      assert(body.data.issues.length > 0, `${stage} missing issues`);
+    }
+    expectEqual(
+      await transactionCount(),
+      countBeforeValidation,
+      "Validation failures wrote rows",
+    );
+    expectJsonEqual(
+      await transactionRow(minimal.id),
+      minimalBeforeValidation,
+      "Validation failures changed a row",
+    );
+
+    stage = "category rules";
+    const deletedCategory = await createCategory(tokenA, "Deleted A", "expense");
+    const deleteCategoryResult = await request<null>(
+      "DELETE",
+      `/categories/${deletedCategory}`,
+      tokenA,
+    );
+    expectEqual(
+      deleteCategoryResult.response.status,
+      200,
+      `${stage} category delete failed`,
+    );
+    await expectTransactionError(
+      "POST",
+      "/transactions",
+      tokenA,
+      {
+        categoryId: crypto.randomUUID(),
+        kind: "expense",
+        amount: 1_000,
+        description: "Missing category",
+        postedAt: "2026-12-25T10:30:00Z",
+      },
+      400,
+      "Invalid category",
+      "invalid_category",
+    );
+    await expectTransactionError(
+      "POST",
+      "/transactions",
+      tokenA,
+      {
+        categoryId: otherUserCategory,
+        kind: "expense",
+        amount: 1_000,
+        description: "Cross tenant category",
+        postedAt: "2026-12-25T10:30:00Z",
+      },
+      400,
+      "Invalid category",
+      "invalid_category",
+    );
+    await expectTransactionError(
+      "POST",
+      "/transactions",
+      tokenA,
+      {
+        categoryId: deletedCategory,
+        kind: "expense",
+        amount: 1_000,
+        description: "Deleted category",
+        postedAt: "2026-12-25T10:30:00Z",
+      },
+      400,
+      "Invalid category",
+      "invalid_category",
+    );
+    await expectTransactionError(
+      "POST",
+      "/transactions",
+      tokenA,
+      {
+        categoryId: incomeCategory,
+        kind: "expense",
+        amount: 1_000,
+        description: "Kind mismatch",
+        postedAt: "2026-12-25T10:30:00Z",
+      },
+      400,
+      "Category kind does not match transaction kind",
+      "category_kind_mismatch",
+    );
+    const incomeTransaction = await createTransaction(tokenA, {
+      categoryId: incomeCategory,
+      kind: "income",
+      amount: 100_000,
+      description: "Salary",
+      postedAt: "2026-12-23T09:00:00+07:00",
+    });
+    expectEqual(
+      incomeTransaction.categoryId,
+      incomeCategory,
+      "Matching category was not persisted",
+    );
+
+    stage = "automatic fixtures";
+    const activeRawEventId = crypto.randomUUID();
+    const deletedRawEventId = crypto.randomUUID();
+    const activeScheduleId = crypto.randomUUID();
+    const deletedScheduleId = crypto.randomUUID();
+    await db.insert(rawEvents).values([
+      {
+        id: activeRawEventId,
+        userId: userA.id,
+        source: "bca",
+        externalId: "gmail-active",
+        receivedAt: now,
+        rawEmail: "raw gmail active",
+        createdAt: now,
+      },
+      {
+        id: deletedRawEventId,
+        userId: userA.id,
+        source: "bca",
+        externalId: "gmail-deleted",
+        receivedAt: now,
+        rawEmail: "raw gmail deleted",
+        createdAt: now,
+      },
+    ]);
+    await db.insert(incomeSchedules).values([
+      {
+        id: activeScheduleId,
+        userId: userA.id,
+        amount: 100_000,
+        currency: "IDR",
+        description: "Active schedule",
+        dayOfMonth: 1,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: deletedScheduleId,
+        userId: userA.id,
+        amount: 100_000,
+        currency: "IDR",
+        description: "Deleted schedule",
+        dayOfMonth: 2,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ]);
+    const gmailActiveId = crypto.randomUUID();
+    const gmailDeletedId = crypto.randomUUID();
+    const scheduledActiveId = crypto.randomUUID();
+    const scheduledDeletedId = crypto.randomUUID();
+    await seedTransactions([
+      {
+        id: gmailActiveId,
+        userId: userA.id,
+        kind: "expense",
+        postedAt: now - 10,
+        origin: "gmail",
+        rawEventId: activeRawEventId,
+        description: "Gmail active",
+      },
+      {
+        id: gmailDeletedId,
+        userId: userA.id,
+        kind: "expense",
+        postedAt: now - 20,
+        origin: "gmail",
+        rawEventId: deletedRawEventId,
+        description: "Gmail deleted",
+        deletedAt: now,
+      },
+      {
+        id: scheduledActiveId,
+        userId: userA.id,
+        kind: "income",
+        postedAt: now - 30,
+        origin: "scheduled",
+        incomeScheduleId: activeScheduleId,
+        scheduledFor: "2026-12-01",
+        description: "Scheduled active",
+      },
+      {
+        id: scheduledDeletedId,
+        userId: userA.id,
+        kind: "income",
+        postedAt: now - 40,
+        origin: "scheduled",
+        incomeScheduleId: deletedScheduleId,
+        scheduledFor: "2026-12-02",
+        description: "Scheduled deleted",
+        deletedAt: now,
+      },
+    ]);
+
+    stage = "get";
+    const getResult = await request<TransactionData>(
+      "GET",
+      `/transactions/${minimal.id}`,
+      tokenA,
+    );
+    expectEqual(getResult.response.status, 200, "Get status mismatch");
+    expectEqual(getResult.body.message, "Transaction", "Get message mismatch");
+    expectJsonEqual(
+      getResult.body.data.transaction,
+      minimal,
+      "Get returned a different transaction",
+    );
+    await expectTransactionError(
+      "GET",
+      `/transactions/${minimal.id}`,
+      tokenB,
+      undefined,
+      404,
+      "Transaction not found",
+      "transaction_not_found",
+    );
+    await expectTransactionError(
+      "GET",
+      `/transactions/${crypto.randomUUID()}`,
+      tokenA,
+      undefined,
+      404,
+      "Transaction not found",
+      "transaction_not_found",
+    );
+    for (const automaticId of [
+      gmailActiveId,
+      gmailDeletedId,
+      scheduledActiveId,
+      scheduledDeletedId,
+    ]) {
+      const { response, body } = await request<ErrorData>(
+        "GET",
+        `/transactions/${automaticId}`,
+        tokenA,
+      );
+      expectEqual(response.status, 404, `${stage} status mismatch`);
+      expectEqual(body.message, "Transaction not found", `${stage} message`);
+      expectJsonEqual(
+        body.data,
+        { reason: "transaction_not_found" },
+        `${stage} data mismatch`,
+      );
+    }
+
+    stage = "get soft-deleted manual";
+    const temporaryTransaction = await createTransaction(tokenA, {
+      kind: "expense",
+      amount: 3_000,
+      description: "Temporary",
+      postedAt: "2026-12-22T00:00:00Z",
+    });
+    const temporaryDelete = await request<null>(
+      "DELETE",
+      `/transactions/${temporaryTransaction.id}`,
+      tokenA,
+    );
+    expectEqual(
+      temporaryDelete.response.status,
+      200,
+      `${stage} delete status mismatch`,
+    );
+    await expectTransactionError(
+      "GET",
+      `/transactions/${temporaryTransaction.id}`,
+      tokenA,
+      undefined,
+      404,
+      "Transaction not found",
+      "transaction_not_found",
+    );
+
+    stage = "list fixtures";
+    const listBase = now - 1_000_000;
+    const seededListIds: string[] = [];
+    const seededManualRows: SeedTransaction[] = [];
+    for (let index = 0; index < 49; index += 1) {
+      const id = crypto.randomUUID();
+      seededListIds.push(id);
+      seededManualRows.push({
+        id,
+        userId: userB.id,
+        kind: "expense",
+        postedAt: listBase - index * 1_000,
+        origin: "manual",
+        amount: 1_000 + index,
+        description: `Seeded ${index}`,
+      });
+    }
+    const tieHigherId = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+    const tieLowerId = "00000000-0000-4000-8000-000000000001";
+    seededListIds.push(tieHigherId, tieLowerId);
+    seededManualRows.push(
+      {
+        id: tieHigherId,
+        userId: userB.id,
+        kind: "expense",
+        postedAt: listBase - 49 * 1_000,
+        origin: "manual",
+        description: "Tie higher",
+      },
+      {
+        id: tieLowerId,
+        userId: userB.id,
+        kind: "expense",
+        postedAt: listBase - 49 * 1_000,
+        origin: "manual",
+        description: "Tie lower",
+      },
+    );
+    await seedTransactions(seededManualRows);
+
+    const listRawEventId = crypto.randomUUID();
+    const listDeletedRawEventId = crypto.randomUUID();
+    const listScheduleId = crypto.randomUUID();
+    const listDeletedScheduleId = crypto.randomUUID();
+    await db.insert(rawEvents).values([
+      {
+        id: listRawEventId,
+        userId: userB.id,
+        source: "bca",
+        externalId: "list-gmail",
+        receivedAt: now,
+        rawEmail: "raw list gmail",
+        createdAt: now,
+      },
+      {
+        id: listDeletedRawEventId,
+        userId: userB.id,
+        source: "bca",
+        externalId: "list-gmail-deleted",
+        receivedAt: now,
+        rawEmail: "raw list gmail deleted",
+        createdAt: now,
+      },
+    ]);
+    await db.insert(incomeSchedules).values([
+      {
+        id: listScheduleId,
+        userId: userB.id,
+        amount: 100_000,
+        currency: "IDR",
+        description: "List schedule",
+        dayOfMonth: 3,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: listDeletedScheduleId,
+        userId: userB.id,
+        amount: 100_000,
+        currency: "IDR",
+        description: "List deleted schedule",
+        dayOfMonth: 4,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ]);
+    const excludedIds = {
+      gmailActive: crypto.randomUUID(),
+      gmailDeleted: crypto.randomUUID(),
+      scheduledActive: crypto.randomUUID(),
+      scheduledDeleted: crypto.randomUUID(),
+      manualDeleted: crypto.randomUUID(),
+      otherUser: crypto.randomUUID(),
+    };
+    await seedTransactions([
+      {
+        id: excludedIds.gmailActive,
+        userId: userB.id,
+        kind: "expense",
+        postedAt: now + 500_000,
+        origin: "gmail",
+        rawEventId: listRawEventId,
+      },
+      {
+        id: excludedIds.gmailDeleted,
+        userId: userB.id,
+        kind: "expense",
+        postedAt: now + 400_000,
+        origin: "gmail",
+        rawEventId: listDeletedRawEventId,
+        deletedAt: now,
+      },
+      {
+        id: excludedIds.scheduledActive,
+        userId: userB.id,
+        kind: "income",
+        postedAt: now + 300_000,
+        origin: "scheduled",
+        incomeScheduleId: listScheduleId,
+        scheduledFor: "2026-12-03",
+      },
+      {
+        id: excludedIds.scheduledDeleted,
+        userId: userB.id,
+        kind: "income",
+        postedAt: now + 200_000,
+        origin: "scheduled",
+        incomeScheduleId: listDeletedScheduleId,
+        scheduledFor: "2026-12-04",
+        deletedAt: now,
+      },
+      {
+        id: excludedIds.manualDeleted,
+        userId: userB.id,
+        kind: "expense",
+        postedAt: now + 100_000,
+        origin: "manual",
+        deletedAt: now,
+      },
+      {
+        id: excludedIds.otherUser,
+        userId: userA.id,
+        kind: "expense",
+        postedAt: now + 600_000,
+        origin: "manual",
+      },
+    ]);
+
+    stage = "list";
+    const expectedOrder = [...seededManualRows]
+      .sort((left, right) => {
+        if (left.postedAt !== right.postedAt) {
+          return right.postedAt - left.postedAt;
+        }
+        if (left.id === right.id) {
+          return 0;
+        }
+        return left.id < right.id ? 1 : -1;
+      })
+      .map((row) => row.id);
+    expectEqual(expectedOrder.length, 51, "Seed count mismatch");
+
+    const defaultList = await request<TransactionListData>(
+      "GET",
+      "/transactions",
+      tokenB,
+    );
+    expectEqual(defaultList.response.status, 200, `${stage} status mismatch`);
+    expectEqual(defaultList.body.message, "Transactions", `${stage} message`);
+    expectEqual(defaultList.body.data.limit, 50, `${stage} default limit`);
+    expectEqual(defaultList.body.data.offset, 0, `${stage} default offset`);
+    expectEqual(
+      defaultList.body.data.transactions.length,
+      50,
+      `${stage} default page size`,
+    );
+    expectJsonEqual(
+      defaultList.body.data.transactions.map((transaction) => transaction.id),
+      expectedOrder.slice(0, 50),
+      `${stage} ordering mismatch`,
+    );
+    for (const transaction of defaultList.body.data.transactions) {
+      expectTransactionJson(transaction, `${stage} item`);
+      expectEqual(transaction.origin, "manual", `${stage} item origin`);
+    }
+    const returnedIds = defaultList.body.data.transactions.map(
+      (transaction) => transaction.id,
+    );
+    for (const excludedId of Object.values(excludedIds)) {
+      assert(
+        !returnedIds.includes(excludedId),
+        `${stage} leaked transaction ${excludedId}`,
+      );
+    }
+    expectEqual(
+      returnedIds[49],
+      tieHigherId,
+      `${stage} tie-break did not prefer the larger ID`,
+    );
+    assert(
+      !returnedIds.includes(tieLowerId),
+      `${stage} page included the tie-break loser`,
+    );
+
+    const secondPage = await request<TransactionListData>(
+      "GET",
+      "/transactions?limit=1&offset=1",
+      tokenB,
+    );
+    expectEqual(secondPage.response.status, 200, `${stage} page status`);
+    expectEqual(secondPage.body.data.limit, 1, `${stage} page limit metadata`);
+    expectEqual(secondPage.body.data.offset, 1, `${stage} page offset metadata`);
+    expectEqual(
+      secondPage.body.data.transactions.length,
+      1,
+      `${stage} page size mismatch`,
+    );
+    expectEqual(
+      secondPage.body.data.transactions[0]?.id,
+      expectedOrder[1],
+      `${stage} second page ordering mismatch`,
+    );
+
+    const tailPage = await request<TransactionListData>(
+      "GET",
+      "/transactions?limit=100&offset=50",
+      tokenB,
+    );
+    expectEqual(tailPage.response.status, 200, `${stage} tail status`);
+    expectEqual(tailPage.body.data.limit, 100, `${stage} tail limit metadata`);
+    expectEqual(tailPage.body.data.offset, 50, `${stage} tail offset metadata`);
+    expectJsonEqual(
+      tailPage.body.data.transactions.map((transaction) => transaction.id),
+      expectedOrder.slice(50),
+      `${stage} tail ordering mismatch`,
+    );
+
+    stage = "update";
+    const detailedBeforeUpdate = await transactionRow(detailed.id);
+    await Bun.sleep(5);
+    const updateResult = await request<TransactionData>(
+      "PATCH",
+      `/transactions/${detailed.id}`,
+      tokenA,
+      {
+        description: "  Updated  ",
+        amount: 20_000,
+        currency: "SGD",
+        postedAt: "2026-11-01T08:00:00+07:00",
+      },
+    );
+    expectEqual(updateResult.response.status, 200, "Update status mismatch");
+    expectEqual(
+      updateResult.body.message,
+      "Transaction updated",
+      "Update message mismatch",
+    );
+    const updated = updateResult.body.data.transaction;
+    expectTransactionJson(updated, "Update");
+    expectEqual(updated.description, "Updated", "Update description trim");
+    expectEqual(updated.amount, 20_000, "Update amount mismatch");
+    expectEqual(updated.currency, "SGD", "Update currency mismatch");
+    expectEqual(
+      updated.postedAt,
+      "2026-11-01T01:00:00.000Z",
+      "Update postedAt normalization",
+    );
+    expectEqual(updated.merchant, "Warung", "Update dropped merchant");
+    expectEqual(updated.categoryId, expenseCategory, "Update dropped category");
+    expectEqual(updated.kind, "expense", "Update changed kind");
+    expectEqual(
+      updated.createdAt,
+      detailed.createdAt,
+      "Update changed createdAt",
+    );
+    assert(
+      Date.parse(updated.updatedAt) > Date.parse(detailed.updatedAt),
+      "Update did not change updatedAt",
+    );
+    const persistedUpdated = await transactionRow(detailed.id);
+    expectEqual(
+      persistedUpdated.created_at,
+      detailedBeforeUpdate.created_at,
+      "Update changed created_at in D1",
+    );
+    assert(
+      persistedUpdated.updated_at > detailedBeforeUpdate.updated_at,
+      "Update did not change updated_at in D1",
+    );
+    expectEqual(
+      persistedUpdated.updated_at,
+      Date.parse(updated.updatedAt),
+      "Update timestamp JSON mismatch",
+    );
+    expectEqual(
+      persistedUpdated.origin,
+      "manual",
+      "Update changed origin",
+    );
+
+    stage = "update clearing";
+    const clearResult = await request<TransactionData>(
+      "PATCH",
+      `/transactions/${detailed.id}`,
+      tokenA,
+      { merchant: null, categoryId: null },
+    );
+    expectEqual(clearResult.response.status, 200, "Clear status mismatch");
+    expectEqual(
+      clearResult.body.data.transaction.merchant,
+      null,
+      "Merchant was not cleared",
+    );
+    expectEqual(
+      clearResult.body.data.transaction.categoryId,
+      null,
+      "Category was not cleared",
+    );
+    expectEqual(
+      clearResult.body.data.transaction.description,
+      "Updated",
+      "Clear changed description",
+    );
+    const persistedCleared = await transactionRow(detailed.id);
+    expectEqual(persistedCleared.merchant, null, "D1 merchant not cleared");
+    expectEqual(persistedCleared.category_id, null, "D1 category not cleared");
+
+    stage = "update category rules";
+    await expectTransactionError(
+      "PATCH",
+      `/transactions/${incomeTransaction.id}`,
+      tokenA,
+      { categoryId: expenseCategory },
+      400,
+      "Category kind does not match transaction kind",
+      "category_kind_mismatch",
+    );
+    const kindSwap = await request<TransactionData>(
+      "PATCH",
+      `/transactions/${incomeTransaction.id}`,
+      tokenA,
+      { kind: "expense", categoryId: expenseCategory },
+    );
+    expectEqual(kindSwap.response.status, 200, "Kind swap status mismatch");
+    expectEqual(kindSwap.body.data.transaction.kind, "expense", "Kind swap kind");
+    expectEqual(
+      kindSwap.body.data.transaction.categoryId,
+      expenseCategory,
+      "Kind swap category",
+    );
+    await expectTransactionError(
+      "PATCH",
+      `/transactions/${incomeTransaction.id}`,
+      tokenA,
+      { kind: "income" },
+      400,
+      "Category kind does not match transaction kind",
+      "category_kind_mismatch",
+    );
+    const unrelatedAmount = await request<TransactionData>(
+      "PATCH",
+      `/transactions/${incomeTransaction.id}`,
+      tokenA,
+      { amount: 55_000 },
+    );
+    expectEqual(
+      unrelatedAmount.response.status,
+      200,
+      "Unrelated update status mismatch",
+    );
+    expectEqual(
+      unrelatedAmount.body.data.transaction.categoryId,
+      expenseCategory,
+      "Unrelated update changed category",
+    );
+
+    stage = "update stale category";
+    const staleCategory = await createCategory(tokenA, "Stale A", "expense");
+    const staleTransaction = await createTransaction(tokenA, {
+      categoryId: staleCategory,
+      kind: "expense",
+      amount: 4_000,
+      description: "Stale",
+      postedAt: "2026-12-21T00:00:00Z",
+    });
+    const staleDelete = await request<null>(
+      "DELETE",
+      `/categories/${staleCategory}`,
+      tokenA,
+    );
+    expectEqual(staleDelete.response.status, 200, "Stale category delete");
+    const staleAmount = await request<TransactionData>(
+      "PATCH",
+      `/transactions/${staleTransaction.id}`,
+      tokenA,
+      { description: "Stale updated" },
+    );
+    expectEqual(
+      staleAmount.response.status,
+      200,
+      "Unrelated update revalidated the category",
+    );
+    expectEqual(
+      staleAmount.body.data.transaction.categoryId,
+      staleCategory,
+      "Stale update changed category",
+    );
+    await expectTransactionError(
+      "PATCH",
+      `/transactions/${staleTransaction.id}`,
+      tokenA,
+      { kind: "income" },
+      400,
+      "Invalid category",
+      "invalid_category",
+    );
+
+    stage = "update without category";
+    const uncategorizedKind = await request<TransactionData>(
+      "PATCH",
+      `/transactions/${minimal.id}`,
+      tokenA,
+      { kind: "income" },
+    );
+    expectEqual(
+      uncategorizedKind.response.status,
+      200,
+      "Kind change without a category failed",
+    );
+    expectEqual(
+      uncategorizedKind.body.data.transaction.kind,
+      "income",
+      "Kind change without a category did not apply",
+    );
+    expectEqual(
+      uncategorizedKind.body.data.transaction.categoryId,
+      null,
+      "Kind change without a category added one",
+    );
+
+    stage = "update isolation";
+    const minimalBeforeIsolation = await transactionRow(minimal.id);
+    await expectTransactionError(
+      "PATCH",
+      `/transactions/${minimal.id}`,
+      tokenB,
+      { amount: 1 },
+      404,
+      "Transaction not found",
+      "transaction_not_found",
+    );
+    expectJsonEqual(
+      await transactionRow(minimal.id),
+      minimalBeforeIsolation,
+      "Cross-tenant update changed a row",
+    );
+    await expectTransactionError(
+      "PATCH",
+      `/transactions/${crypto.randomUUID()}`,
+      tokenA,
+      { amount: 1_000 },
+      404,
+      "Transaction not found",
+      "transaction_not_found",
+    );
+    const automaticSnapshots = new Map<string, TransactionRow>();
+    for (const automaticId of [
+      gmailActiveId,
+      gmailDeletedId,
+      scheduledActiveId,
+      scheduledDeletedId,
+    ]) {
+      automaticSnapshots.set(automaticId, await transactionRow(automaticId));
+    }
+    for (const [automaticId, snapshot] of automaticSnapshots) {
+      await expectTransactionError(
+        "PATCH",
+        `/transactions/${automaticId}`,
+        tokenA,
+        { amount: 2_000 },
+        404,
+        "Transaction not found",
+        "transaction_not_found",
+      );
+      expectJsonEqual(
+        await transactionRow(automaticId),
+        snapshot,
+        `Update changed automatic transaction ${automaticId}`,
+      );
+    }
+
+    stage = "delete";
+    const guardedCategory = await createCategory(tokenA, "Guarded A", "expense");
+    const guardedTransaction = await createTransaction(tokenA, {
+      categoryId: guardedCategory,
+      kind: "expense",
+      amount: 6_000,
+      description: "Guarded",
+      postedAt: "2026-12-19T00:00:00Z",
+    });
+    const beforeDelete = await transactionRow(guardedTransaction.id);
+    await Bun.sleep(5);
+    const deleteResult = await request<null>(
+      "DELETE",
+      `/transactions/${guardedTransaction.id}`,
+      tokenA,
+    );
+    expectEqual(deleteResult.response.status, 200, "Delete status mismatch");
+    expectEqual(
+      deleteResult.body.message,
+      "Transaction deleted",
+      "Delete message mismatch",
+    );
+    expectEqual(deleteResult.body.data, null, "Delete data mismatch");
+    const deletedRow = await transactionRow(guardedTransaction.id);
+    expectEqual(typeof deletedRow.deleted_at, "number", "Delete was not soft");
+    assert(
+      (deletedRow.deleted_at ?? 0) > beforeDelete.updated_at,
+      "Delete did not change deleted_at",
+    );
+    expectEqual(
+      deletedRow.deleted_at,
+      deletedRow.updated_at,
+      "Delete timestamps differ",
+    );
+    expectEqual(
+      deletedRow.category_id,
+      guardedCategory,
+      "Delete dropped the category reference",
+    );
+    expectEqual(deletedRow.origin, "manual", "Delete changed origin");
+    await expectTransactionError(
+      "GET",
+      `/transactions/${guardedTransaction.id}`,
+      tokenA,
+      undefined,
+      404,
+      "Transaction not found",
+      "transaction_not_found",
+    );
+    const listAfterDelete = await request<TransactionListData>(
+      "GET",
+      "/transactions?limit=100",
+      tokenA,
+    );
+    expectEqual(listAfterDelete.response.status, 200, "Post-delete list status");
+    assert(
+      !listAfterDelete.body.data.transactions.some(
+        (transaction) => transaction.id === guardedTransaction.id,
+      ),
+      "Deleted transaction remains in list",
+    );
+    await expectTransactionError(
+      "DELETE",
+      `/transactions/${guardedTransaction.id}`,
+      tokenA,
+      undefined,
+      404,
+      "Transaction not found",
+      "transaction_not_found",
+    );
+
+    stage = "category guard release";
+    const categoryKindChange = await request<{
+      category: { id: string; kind: string };
+    }>("PATCH", `/categories/${guardedCategory}`, tokenA, { kind: "income" });
+    expectEqual(
+      categoryKindChange.response.status,
+      200,
+      "Soft-deleted transaction still blocks category kind change",
+    );
+    expectEqual(
+      categoryKindChange.body.data.category.kind,
+      "income",
+      "Category kind did not change",
+    );
+
+    stage = "delete isolation";
+    const minimalBeforeDelete = await transactionRow(minimal.id);
+    await expectTransactionError(
+      "DELETE",
+      `/transactions/${minimal.id}`,
+      tokenB,
+      undefined,
+      404,
+      "Transaction not found",
+      "transaction_not_found",
+    );
+    expectJsonEqual(
+      await transactionRow(minimal.id),
+      minimalBeforeDelete,
+      "Cross-tenant delete changed a row",
+    );
+    await expectTransactionError(
+      "DELETE",
+      `/transactions/${crypto.randomUUID()}`,
+      tokenA,
+      undefined,
+      404,
+      "Transaction not found",
+      "transaction_not_found",
+    );
+    for (const [automaticId, snapshot] of automaticSnapshots) {
+      await expectTransactionError(
+        "DELETE",
+        `/transactions/${automaticId}`,
+        tokenA,
+        undefined,
+        404,
+        "Transaction not found",
+        "transaction_not_found",
+      );
+      expectJsonEqual(
+        await transactionRow(automaticId),
+        snapshot,
+        `Delete changed automatic transaction ${automaticId}`,
+      );
+    }
+
+    stage = "docs";
+    const docsResponse = await app.fetch(
+      new Request("http://localhost/docs/openapi.json"),
+      env,
+      proxy.ctx,
+    );
+    expectEqual(docsResponse.status, 200, "Docs status mismatch");
+    const document = (await docsResponse.json()) as OpenApiDocument;
+    const documentOperations = [
+      {
+        id: "createTransaction",
+        path: "/transactions",
+        method: "post",
+        success: "201",
+        statuses: ["201", "400", "401", "500"],
+      },
+      {
+        id: "listTransactions",
+        path: "/transactions",
+        method: "get",
+        success: "200",
+        statuses: ["200", "400", "401", "500"],
+      },
+      {
+        id: "getTransaction",
+        path: "/transactions/{id}",
+        method: "get",
+        success: "200",
+        statuses: ["200", "400", "401", "404", "500"],
+      },
+      {
+        id: "updateTransaction",
+        path: "/transactions/{id}",
+        method: "patch",
+        success: "200",
+        statuses: ["200", "400", "401", "404", "500"],
+      },
+      {
+        id: "deleteTransaction",
+        path: "/transactions/{id}",
+        method: "delete",
+        success: "200",
+        statuses: ["200", "400", "401", "404", "500"],
+      },
+    ] as const;
+
+    for (const item of documentOperations) {
+      const operation = document.paths?.[item.path]?.[item.method];
+      assert(operation, `${item.id} operation missing`);
+      expectEqual(operation.operationId, item.id, `${item.id} ID mismatch`);
+      expectJsonEqual(
+        operation.security,
+        [{ cookieAuth: [] }],
+        `${item.id} security mismatch`,
+      );
+      expectJsonEqual(
+        Object.keys(operation.responses ?? {}).sort(),
+        [...item.statuses].sort(),
+        `${item.id} response statuses mismatch`,
+      );
+
+      for (const status of item.statuses) {
+        const schema =
+          operation.responses?.[status]?.content?.["application/json"]?.schema;
+        assert(schema, `${item.id} missing schema for ${status}`);
+        for (const key of ["code", "message", "data"]) {
+          assert(
+            schema.required?.includes(key),
+            `${item.id} ${status} envelope missing ${key}`,
+          );
+        }
+        if (status !== item.success) {
+          const dataSchema = schema.properties?.data;
+          assert(
+            schemaIncludesType(dataSchema, "object"),
+            `${item.id} ${status} error data excludes objects`,
+          );
+          assert(
+            schemaIncludesType(dataSchema, "null"),
+            `${item.id} ${status} error data excludes null`,
+          );
+          assert(
+            dataSchema?.properties?.issues,
+            `${item.id} ${status} missing issues schema`,
+          );
+          expectJsonEqual(
+            dataSchema?.properties?.reason?.enum,
+            [
+              "transaction_not_found",
+              "invalid_category",
+              "category_kind_mismatch",
+            ],
+            `${item.id} ${status} reason enum mismatch`,
+          );
+        }
+      }
+
+      const successSchema =
+        operation.responses?.[item.success]?.content?.["application/json"]
+          ?.schema;
+      const successData = successSchema?.properties?.data;
+      if (item.id === "listTransactions") {
+        assert(
+          successData?.required?.includes("transactions") &&
+            successData.required.includes("limit") &&
+            successData.required.includes("offset"),
+          "List docs data shape mismatch",
+        );
+        expectTransactionSchema(
+          successData?.properties?.transactions?.items,
+          "List docs",
+        );
+        expectEqual(
+          successData?.properties?.limit?.type,
+          "integer",
+          "List docs limit type",
+        );
+        expectEqual(
+          successData?.properties?.limit?.minimum,
+          1,
+          "List docs limit minimum",
+        );
+        expectEqual(
+          successData?.properties?.limit?.maximum,
+          100,
+          "List docs limit maximum",
+        );
+        expectEqual(
+          successData?.properties?.limit?.default,
+          50,
+          "List docs limit default",
+        );
+        expectEqual(
+          successData?.properties?.offset?.type,
+          "integer",
+          "List docs offset type",
+        );
+        expectEqual(
+          successData?.properties?.offset?.minimum,
+          0,
+          "List docs offset minimum",
+        );
+        expectEqual(
+          successData?.properties?.offset?.default,
+          0,
+          "List docs offset default",
+        );
+        const parameters = operation.parameters ?? [];
+        const limitParameter = parameters.find(
+          (parameter) => parameter.name === "limit",
+        );
+        const offsetParameter = parameters.find(
+          (parameter) => parameter.name === "offset",
+        );
+        assert(limitParameter, "List docs missing limit parameter");
+        assert(offsetParameter, "List docs missing offset parameter");
+        expectEqual(limitParameter.in, "query", "Limit parameter location");
+        expectEqual(limitParameter.schema?.default, 50, "Limit parameter default");
+        expectEqual(limitParameter.schema?.maximum, 100, "Limit parameter max");
+        expectEqual(offsetParameter.in, "query", "Offset parameter location");
+        expectEqual(offsetParameter.schema?.default, 0, "Offset parameter default");
+        expectEqual(offsetParameter.schema?.minimum, 0, "Offset parameter min");
+      } else if (item.id === "deleteTransaction") {
+        assert(
+          schemaIncludesType(successData, "null"),
+          "Delete docs data is not nullable",
+        );
+      } else {
+        assert(
+          successData?.required?.includes("transaction"),
+          `${item.id} docs missing transaction data`,
+        );
+        expectTransactionSchema(
+          successData?.properties?.transaction,
+          item.id,
+        );
+      }
+    }
+
+    const createRequestSchema =
+      document.paths?.["/transactions"]?.post?.requestBody?.content?.[
+        "application/json"
+      ]?.schema;
+    assert(createRequestSchema?.required, "Create docs missing required fields");
+    expectJsonEqual(
+      [...createRequestSchema.required].sort(),
+      ["amount", "description", "kind", "postedAt"],
+      "Create docs required fields mismatch",
+    );
+    expectEqual(
+      createRequestSchema.properties?.currency?.default,
+      "IDR",
+      "Create docs currency default mismatch",
+    );
+    for (const forbidden of [
+      "id",
+      "userId",
+      "origin",
+      "createdAt",
+      "updatedAt",
+      "deletedAt",
+      "rawEventId",
+      "incomeScheduleId",
+      "externalRef",
+      "scheduledFor",
+    ]) {
+      assert(
+        !(forbidden in (createRequestSchema.properties ?? {})),
+        `Create docs exposed forbidden property ${forbidden}`,
+      );
+    }
+    const updateRequestSchema =
+      document.paths?.["/transactions/{id}"]?.patch?.requestBody?.content?.[
+        "application/json"
+      ]?.schema;
+    expectEqual(
+      updateRequestSchema?.minProperties,
+      1,
+      "Update docs must require one field",
+    );
+    expectJsonEqual(
+      Object.keys(updateRequestSchema?.properties ?? {}).sort(),
+      [
+        "amount",
+        "categoryId",
+        "currency",
+        "description",
+        "kind",
+        "merchant",
+        "postedAt",
+      ],
+      "Update docs properties mismatch",
+    );
+    const transactionIdParameter =
+      document.paths?.["/transactions/{id}"]?.get?.parameters?.find(
+        (parameter) => parameter.name === "id",
+      );
+    assert(transactionIdParameter, "Transaction ID parameter missing");
+    expectEqual(transactionIdParameter.in, "path", "Transaction ID location");
+    expectEqual(
+      transactionIdParameter.required,
+      true,
+      "Transaction ID parameter must be required",
+    );
+
+    assert(
+      document.tags?.some(
+        (tag) =>
+          tag.name === "transactions" &&
+          tag.description === "Manual income and expense entries.",
+      ),
+      "Transactions tag missing",
+    );
+    const cookieAuth = document.components?.securitySchemes?.cookieAuth;
+    assert(cookieAuth, "Cookie auth scheme missing");
+    expectEqual(cookieAuth.type, "apiKey", "Cookie auth type mismatch");
+    expectEqual(cookieAuth.in, "cookie", "Cookie auth location mismatch");
+    expectEqual(
+      cookieAuth.name,
+      SESSION_COOKIE_NAME,
+      "Cookie auth name mismatch",
+    );
+  } finally {
+    await proxy.dispose();
+  }
+
+  console.log("transactions integration passed");
+}
+
+main().catch((error: unknown) => {
+  console.error(
+    `${stage}: ${error instanceof Error ? error.message : "UnknownError"}`,
+  );
+  process.exit(1);
+});

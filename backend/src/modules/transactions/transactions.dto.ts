@@ -1,24 +1,38 @@
 import { z } from "zod";
+import { categoryKindSchema } from "../categories/categories.dto";
 
-export const transactionKindSchema = z.enum(["income", "expense"]);
+const amountSchema = z.int().positive();
+const currencySchema = z.string().trim().regex(/^[A-Z]{3}$/);
+const descriptionSchema = z.string().trim().min(1).max(500);
+const merchantSchema = z.string().trim().min(1).max(500).nullable();
+const categoryIdSchema = z.string().min(1).max(128).nullable();
+const postedAtSchema = z.iso
+  .datetime({ offset: true })
+  .transform((value) => Date.parse(value));
 
-const transactionFields = {
-  accountId: z.string().min(1).max(128),
-  categoryId: z.string().min(1).max(128),
-  amountIdr: z.int().positive(),
-  kind: transactionKindSchema,
-  description: z.string().trim().min(1).max(500),
-};
+export const transactionParamsSchema = z.object({
+  id: z.string().min(1),
+});
 
-export const createTransactionSchema = z.object(transactionFields);
+export const createTransactionSchema = z.object({
+  categoryId: categoryIdSchema.optional(),
+  kind: categoryKindSchema,
+  amount: amountSchema,
+  currency: currencySchema.default("IDR"),
+  description: descriptionSchema,
+  merchant: merchantSchema.optional(),
+  postedAt: postedAtSchema,
+});
 
 export const updateTransactionSchema = z
   .object({
-    accountId: transactionFields.accountId.optional(),
-    categoryId: transactionFields.categoryId.optional(),
-    amountIdr: transactionFields.amountIdr.optional(),
-    kind: transactionFields.kind.optional(),
-    description: transactionFields.description.optional(),
+    categoryId: categoryIdSchema.optional(),
+    kind: categoryKindSchema.optional(),
+    amount: amountSchema.optional(),
+    currency: currencySchema.optional(),
+    description: descriptionSchema.optional(),
+    merchant: merchantSchema.optional(),
+    postedAt: postedAtSchema.optional(),
   })
   .refine((value) => Object.keys(value).length > 0, {
     message: "At least one field is required",
@@ -27,10 +41,14 @@ export const updateTransactionSchema = z
 export const listTransactionsQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(50),
   offset: z.coerce.number().int().min(0).default(0),
-  accountId: z.string().min(1).max(128).optional(),
-  categoryId: z.string().min(1).max(128).optional(),
 });
 
-export type CreateTransactionInput = z.infer<typeof createTransactionSchema>;
-export type UpdateTransactionInput = z.infer<typeof updateTransactionSchema>;
-export type ListTransactionsQuery = z.infer<typeof listTransactionsQuerySchema>;
+export type CreateTransactionInput = z.infer<
+  typeof createTransactionSchema
+>;
+export type UpdateTransactionInput = z.infer<
+  typeof updateTransactionSchema
+>;
+export type ListTransactionsQuery = z.infer<
+  typeof listTransactionsQuerySchema
+>;

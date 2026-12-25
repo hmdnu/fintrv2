@@ -1,108 +1,243 @@
 import { and, asc, eq, isNull, ne } from "drizzle-orm";
-
-import type { Database } from "../../database/client";
-import { categories } from "../../database/schema/categories.schema";
-import { isUniqueViolation } from "../../lib/database-errors";
-import type { TransactionsService } from "../transactions";
-import type {
-  CreateCategoryInput,
-  UpdateCategoryInput,
+import { createDatabase } from "../../../database/client";
+import { categories } from "../../../database/schema/categories.schema";
+import { incomeSchedules } from "../../../database/schema/income-schedules.schema";
+import { transactions } from "../../../database/schema/transactions.schema";
+import type { AuthBindings } from "../../libs/app-env";
+import {
+  categoryKindSchema,
+  type CategoryKind,
+  type CreateCategoryInput,
+  type UpdateCategoryInput,
 } from "./categories.dto";
-import { CategoriesHelper } from "./categories.helper";
-import { CategoryFlowError } from "./categories.types";
-import type { CategoryRow, CategoryView } from "./categories.types";
+
+type CategoryRow = typeof categories.$inferSelect;
+
+export interface Category {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: CategoryKind;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export type CategoryErrorCode =
+  | "category_not_found"
+  | "category_name_taken"
+  | "category_in_use";
+
+export class CategoryError extends Error {
+  readonly name = "CategoryError";
+
+  constructor(readonly code: CategoryErrorCode) {
+    super(code);
+  }
+}
+
+function isUniqueViolation(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) {
+    return false;
+  }
+
+  const { message, cause } = error as {
+    message?: unknown;
+    cause?: unknown;
+  };
+  if (typeof message === "string" && /unique constraint failed/i.test(message)) {
+    return true;
+  }
+
+  return cause !== error && isUniqueViolation(cause);
+}
 
 export class CategoriesService {
-  constructor(
-    private readonly db: Database,
-    private readonly transactions: TransactionsService,
-  ) {}
+  constructor(private readonly createDb: typeof createDatabase) {}
+
+  private db(bindings: AuthBindings) {
+    return this.createDb(bindings.DB);
+  }
+
+  private toCategory(row: CategoryRow): Category {
+    return {
+      id: row.id,
+      name: row.name,
+      kind: categoryKindSchema.parse(row.kind),
+      createdAt: new Date(row.createdAt).toISOString(),
+      updatedAt: new Date(row.updatedAt).toISOString(),
+    };
+  }
+
+  private async findActiveRow(
+    bindings: AuthBindings,
+    userId: string,
+    id: string,
+  ): Promise<CategoryRow | null> {
+    const rows = await this.db(bindings)
+      .select()
+      .from(categories)
+      .where(
+        and(
+          eq(categories.userId, userId),
+          eq(categories.id, id),
+          isNull(categories.deletedAt),
+        ),
+      )
+      .limit(1);
+    return rows[0] ?? null;
+  }
+
+  private async assertKindChangeAllowed(
+    bindings: AuthBindings,
+    userId: string,
+    categoryId: string,
+  ): Promise<void> {
+    const db = this.db(bindings);
+    const [transactionRows, incomeScheduleRows] = await Promise.all([
+      db
+        .select({ id: transactions.id })
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.userId, userId),
+            eq(transactions.categoryId, categoryId),
+            isNull(transactions.deletedAt),
+          ),
+        )
+        .limit(1),
+      db
+        .select({ id: incomeSchedules.id })
+        .from(incomeSchedules)
+        .where(
+          and(
+            eq(incomeSchedules.userId, userId),
+            eq(incomeSchedules.categoryId, categoryId),
+          ),
+        )
+        .limit(1),
+    ]);
+
+    if (transactionRows.length > 0 || incomeScheduleRows.length > 0) {
+      throw new CategoryError("category_in_use");
+    }
+  }
 
   async create(
+    bindings: AuthBindings,
     userId: string,
     input: CreateCategoryInput,
-  ): Promise<CategoryView> {
-    await this.assertNameAvailable(userId, input.name);
+  ): Promise<Category> {
+    const db = this.db(bindings);
+    const name = input.name.trim();
+    const existingRows = await db
+      .select({ id: categories.id })
+      .from(categories)
+      .where(
+        and(
+          eq(categories.userId, userId),
+          eq(categories.name, name),
+          isNull(categories.deletedAt),
+        ),
+      )
+      .limit(1);
+    if (existingRows.length > 0) {
+      throw new CategoryError("category_name_taken");
+    }
 
-    let rows: CategoryRow[];
+    const now = Date.now();
     try {
-      rows = await this.db
+      const rows = await db
         .insert(categories)
         .values({
           id: crypto.randomUUID(),
           userId,
-          name: input.name,
+          name,
           kind: input.kind,
-          createdAt: new Date(),
+          createdAt: now,
+          updatedAt: now,
         })
         .returning();
-    } catch (err) {
-      if (isUniqueViolation(err)) {
-        throw new CategoryFlowError("category_name_taken");
+      const row = rows[0];
+      if (!row) {
+        throw new Error("Category insert returned no row");
       }
-      throw err;
+      return this.toCategory(row);
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw new CategoryError("category_name_taken");
+      }
+      throw error;
     }
-
-    const row = rows.at(0);
-    if (!row) {
-      throw new Error("category insert returned no row");
-    }
-
-    return CategoriesHelper.toView(row);
   }
 
-  async list(userId: string): Promise<CategoryView[]> {
-    const rows = await this.db
+  async list(bindings: AuthBindings, userId: string): Promise<Category[]> {
+    const rows = await this.db(bindings)
       .select()
       .from(categories)
-      .where(
-        and(eq(categories.userId, userId), isNull(categories.deletedAt)),
-      )
+      .where(and(eq(categories.userId, userId), isNull(categories.deletedAt)))
       .orderBy(asc(categories.name), asc(categories.id));
-
-    return rows.map((row) => CategoriesHelper.toView(row));
+    return rows.map((row) => this.toCategory(row));
   }
 
-  async findOne(userId: string, id: string): Promise<CategoryView | null> {
-    const row = await this.findOwned(userId, id);
-    return row ? CategoriesHelper.toView(row) : null;
+  async findOne(
+    bindings: AuthBindings,
+    userId: string,
+    id: string,
+  ): Promise<Category | null> {
+    const row = await this.findActiveRow(bindings, userId, id);
+    return row ? this.toCategory(row) : null;
   }
 
   async update(
+    bindings: AuthBindings,
     userId: string,
     id: string,
     input: UpdateCategoryInput,
-  ): Promise<CategoryView> {
-    const existing = await this.findOwned(userId, id);
+  ): Promise<Category> {
+    const existing = await this.findActiveRow(bindings, userId, id);
     if (!existing) {
-      throw new CategoryFlowError("category_not_found");
+      throw new CategoryError("category_not_found");
     }
 
-    if (input.name !== undefined && input.name !== existing.name) {
-      await this.assertNameAvailable(userId, input.name, id);
+    const db = this.db(bindings);
+    const name = input.name?.trim();
+    if (name !== undefined && name !== existing.name) {
+      const duplicateRows = await db
+        .select({ id: categories.id })
+        .from(categories)
+        .where(
+          and(
+            eq(categories.userId, userId),
+            eq(categories.name, name),
+            ne(categories.id, id),
+            isNull(categories.deletedAt),
+          ),
+        )
+        .limit(1);
+      if (duplicateRows.length > 0) {
+        throw new CategoryError("category_name_taken");
+      }
     }
 
-    if (
-      input.kind !== undefined &&
-      input.kind !== existing.kind &&
-      (await this.transactions.hasActiveTransactionsForCategory(userId, id))
-    ) {
-      throw new CategoryFlowError("category_in_use");
+    if (input.kind !== undefined && input.kind !== existing.kind) {
+      await this.assertKindChangeAllowed(bindings, userId, id);
     }
 
-    const values: Partial<typeof categories.$inferInsert> = {};
-    if (input.name !== undefined) {
-      values.name = input.name;
+    const changes: {
+      name?: string;
+      kind?: CategoryKind;
+      updatedAt: number;
+    } = { updatedAt: Date.now() };
+    if (name !== undefined) {
+      changes.name = name;
     }
     if (input.kind !== undefined) {
-      values.kind = input.kind;
+      changes.kind = input.kind;
     }
 
-    let rows: CategoryRow[];
     try {
-      rows = await this.db
+      const rows = await db
         .update(categories)
-        .set(values)
+        .set(changes)
         .where(
           and(
             eq(categories.userId, userId),
@@ -111,25 +246,29 @@ export class CategoriesService {
           ),
         )
         .returning();
-    } catch (err) {
-      if (isUniqueViolation(err)) {
-        throw new CategoryFlowError("category_name_taken");
+      const row = rows[0];
+      if (!row) {
+        throw new CategoryError("category_not_found");
       }
-      throw err;
+      return this.toCategory(row);
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw new CategoryError("category_name_taken");
+      }
+      throw error;
     }
-
-    const row = rows.at(0);
-    if (!row) {
-      throw new CategoryFlowError("category_not_found");
-    }
-
-    return CategoriesHelper.toView(row);
   }
 
-  async remove(userId: string, id: string): Promise<void> {
-    const rows = await this.db
+  async remove(bindings: AuthBindings, userId: string, id: string): Promise<void> {
+    const existing = await this.findActiveRow(bindings, userId, id);
+    if (!existing) {
+      throw new CategoryError("category_not_found");
+    }
+
+    const now = Date.now();
+    const rows = await this.db(bindings)
       .update(categories)
-      .set({ deletedAt: new Date() })
+      .set({ deletedAt: now, updatedAt: now })
       .where(
         and(
           eq(categories.userId, userId),
@@ -138,51 +277,8 @@ export class CategoriesService {
         ),
       )
       .returning({ id: categories.id });
-
-    if (rows.length === 0) {
-      throw new CategoryFlowError("category_not_found");
-    }
-  }
-
-  private async findOwned(
-    userId: string,
-    id: string,
-  ): Promise<CategoryRow | undefined> {
-    const rows = await this.db
-      .select()
-      .from(categories)
-      .where(
-        and(
-          eq(categories.userId, userId),
-          eq(categories.id, id),
-          isNull(categories.deletedAt),
-        ),
-      )
-      .limit(1);
-
-    return rows.at(0);
-  }
-
-  private async assertNameAvailable(
-    userId: string,
-    name: string,
-    excludeId?: string,
-  ): Promise<void> {
-    const rows = await this.db
-      .select({ id: categories.id })
-      .from(categories)
-      .where(
-        and(
-          eq(categories.userId, userId),
-          eq(categories.name, name),
-          isNull(categories.deletedAt),
-          excludeId === undefined ? undefined : ne(categories.id, excludeId),
-        ),
-      )
-      .limit(1);
-
-    if (rows.length > 0) {
-      throw new CategoryFlowError("category_name_taken");
+    if (!rows[0]) {
+      throw new CategoryError("category_not_found");
     }
   }
 }

@@ -1,0 +1,885 @@
+import { readFileSync } from "node:fs";
+import type { Server } from "bun";
+import { getPlatformProxy } from "wrangler";
+import { createApp } from "../src/app";
+import type { AppEnv } from "../src/libs/app-env";
+import {
+  GOOGLE_ENDPOINTS,
+  OAUTH_BROWSER_COOKIE_NAME,
+  SESSION_COOKIE_NAME,
+} from "../src/constants/auth.constants";
+import { base64UrlEncode, sha256Hex } from "../src/libs/auth.lib";
+
+type JsonBody = {
+  code?: number;
+  message?: string;
+  data?: {
+    authorizationUrl?: string;
+    token?: string;
+    user?: { id: string; email: string };
+    name?: string;
+    status?: string;
+  } | null;
+  tags?: { name?: string }[];
+  paths?: Record<string, unknown>;
+  components?: { securitySchemes?: Record<string, unknown> };
+};
+
+type FlowRow = {
+  state_hash: string;
+  browser_hash: string;
+  nonce: string;
+  code_verifier: string;
+  expires_at: number;
+};
+
+type SessionRow = {
+  token_hash: string;
+  user_id: string;
+  expires_at: number;
+};
+
+type UserRow = {
+  google_sub: string;
+  email: string;
+};
+
+type AuthTable = "oauth_flow_states" | "sessions" | "users";
+
+type OperationDetail = {
+  security?: unknown;
+  responses?: Record<
+    string,
+    {
+      content?: Record<
+        string,
+        {
+          schema?: {
+            required?: string[];
+            properties?: { data?: { required?: string[] } };
+          };
+        }
+      >;
+    }
+  >;
+};
+
+type Operation = {
+  get?: OperationDetail;
+  post?: OperationDetail;
+};
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) {
+    throw new Error(`Assertion: ${message}`);
+  }
+}
+
+function expectEqual(actual: number, expected: number, message: string): void {
+  if (actual !== expected) {
+    throw new Error(`Assertion: ${message}`);
+  }
+}
+
+function assertJsonResponses(
+  operation: OperationDetail | undefined,
+  statuses: string[],
+  label: string,
+): void {
+  assert(operation, `${label} operation missing`);
+  for (const status of statuses) {
+    assert(
+      operation.responses?.[status]?.content?.["application/json"],
+      `${label} missing JSON response ${status}`,
+    );
+  }
+}
+
+function cookieValue(cookies: string[], name: string): string {
+  const cookie = cookies.find((value) => value.startsWith(`${name}=`));
+  assert(cookie, `Missing ${name} cookie`);
+  const value = cookie.slice(name.length + 1).split(";", 1)[0];
+  assert(value.length > 0, `Empty ${name} cookie`);
+  return value;
+}
+
+async function makeIdToken(
+  privateKey: CryptoKey,
+  claims: Record<string, unknown>,
+): Promise<string> {
+  const encodedHeader = base64UrlEncode(
+    new TextEncoder().encode(
+      JSON.stringify({ alg: "RS256", typ: "JWT", kid: "test-key" }),
+    ),
+  );
+  const encodedClaims = base64UrlEncode(
+    new TextEncoder().encode(JSON.stringify(claims)),
+  );
+  const signingInput = `${encodedHeader}.${encodedClaims}`;
+  const data = new TextEncoder().encode(signingInput);
+  const signature = await crypto.subtle.sign(
+    "RSASSA-PKCS1-v1_5",
+    privateKey,
+    data,
+  );
+  return `${signingInput}.${base64UrlEncode(new Uint8Array(signature))}`;
+}
+
+let stage = "setup";
+
+async function applyMigration(db: D1Database, path: string): Promise<void> {
+  const sql = readFileSync(path, "utf8");
+  for (const part of sql.split("--> statement-breakpoint")) {
+    const statement = part.trim();
+    if (statement) {
+      await db.prepare(statement).run();
+    }
+  }
+}
+
+async function main(): Promise<void> {
+  const proxy = await getPlatformProxy<AppEnv["Bindings"]>({
+    configPath: "test/wrangler.jsonc",
+    persist: false,
+    remoteBindings: false,
+    envFiles: ["empty.env"],
+  });
+  const env = proxy.env;
+  let server: Server<undefined> | undefined;
+
+  try {
+    stage = "migrations";
+    Object.assign(env, {
+      GOOGLE_CLIENT_ID: "test-client-id",
+      GOOGLE_CLIENT_SECRET: "test-client-secret",
+      GOOGLE_REDIRECT_URI: "http://localhost/auth/google/callback",
+    });
+    await applyMigration(env.DB, "database/migrations/0000_initial_schema.sql");
+    await applyMigration(env.DB, "database/migrations/0001_google_oauth.sql");
+    await env.DB.prepare(
+      "INSERT INTO oauth_flow_states (id, state_hash, browser_hash, nonce_hash, code_verifier, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+      .bind(
+        "legacy-flow",
+        "legacy-state-hash",
+        "legacy-browser-hash",
+        "legacy-nonce-hash",
+        "legacy-verifier",
+        4102444800000,
+        Date.now(),
+      )
+      .run();
+    await applyMigration(
+      env.DB,
+      "database/migrations/0002_openid_client_nonce.sql",
+    );
+    const remainingLegacyFlows = await env.DB.prepare(
+      "SELECT id FROM oauth_flow_states",
+    ).all<{ id: string }>();
+    assert(
+      remainingLegacyFlows.results.length === 0,
+      "Legacy OAuth flows were not invalidated",
+    );
+
+    stage = "key-generation";
+    const { publicKey, privateKey } = await crypto.subtle.generateKey(
+      {
+        name: "RSASSA-PKCS1-v1_5",
+        modulusLength: 2048,
+        publicExponent: new Uint8Array([1, 0, 1]),
+        hash: "SHA-256",
+      },
+      true,
+      ["sign", "verify"],
+    );
+    const exportedJwk = await crypto.subtle.exportKey("jwk", publicKey);
+    const publicJwk = {
+      ...exportedJwk,
+      kid: "test-key",
+      alg: "RS256",
+      use: "sig",
+    };
+
+    let currentIdToken = "";
+    let tokenRequestCount = 0;
+    let lastTokenForm: URLSearchParams | undefined;
+    server = Bun.serve({
+      port: 0,
+      fetch: async (request) => {
+        const url = new URL(request.url);
+        if (url.pathname === "/jwks") {
+          return Response.json({ keys: [publicJwk] });
+        }
+        if (url.pathname === "/token" && request.method === "POST") {
+          tokenRequestCount += 1;
+          lastTokenForm = new URLSearchParams(await request.text());
+          if (!currentIdToken) {
+            return Response.json(
+              { message: "Missing test token" },
+              { status: 400 },
+            );
+          }
+          if (lastTokenForm.get("code") === "status-201") {
+            return Response.json(
+              {
+                access_token: "test-access-token",
+                id_token: currentIdToken,
+                token_type: "Bearer",
+                expires_in: 3600,
+              },
+              { status: 201 },
+            );
+          }
+          return Response.json({
+            access_token: "test-access-token",
+            id_token: currentIdToken,
+            token_type: "Bearer",
+            expires_in: 3600,
+          });
+        }
+        return new Response("Not Found", { status: 404 });
+      },
+    });
+
+    const mockOrigin = `http://127.0.0.1:${server.port}`;
+    const app = createApp({
+      googleEndpoints: {
+        ...GOOGLE_ENDPOINTS,
+        tokenEndpoint: `${mockOrigin}/token`,
+        jwksUri: `${mockOrigin}/jwks`,
+      },
+    });
+    const sensitiveValues: string[] = ["test-access-token"];
+    const authBodies: { pathname: string; text: string }[] = [];
+    const request = async (
+      path: string,
+      init?: RequestInit,
+    ): Promise<Response> => {
+      const pathname = path.split("?", 1)[0];
+      stage = pathname;
+      const response = await app.fetch(
+        new Request(`http://localhost${path}`, init),
+        env,
+        proxy.ctx,
+      );
+      if (path.startsWith("/auth")) {
+        assert(
+          response.headers.get("cache-control") === "no-store",
+          `Missing no-store header for ${pathname}`,
+        );
+        const text = await response.clone().text();
+        authBodies.push({ pathname, text });
+      }
+      return response;
+    };
+    const count = async (table: AuthTable): Promise<number> => {
+      const row = await env.DB.prepare(
+        `SELECT COUNT(*) AS count FROM ${table}`,
+      ).first<{ count: number }>();
+      assert(row, `Missing count for ${table}`);
+      return row.count;
+    };
+
+    let response = await request("/");
+    assert(response.status === 200, "Root status mismatch");
+    const rootBody = (await response.json()) as JsonBody;
+    assert(rootBody.data?.name === "fintrv2-backend", "Root name mismatch");
+    assert(rootBody.data?.status === "ok", "Root status body mismatch");
+
+    response = await request("/auth/me");
+    assert(response.status === 401, "Missing session status mismatch");
+    const unauthorizedBody = (await response.json()) as JsonBody;
+    assert(unauthorizedBody.message === "Unauthorized", "Missing session body mismatch");
+
+    const expectConfigError = async (
+      key: "GOOGLE_CLIENT_ID" | "GOOGLE_CLIENT_SECRET" | "GOOGLE_REDIRECT_URI",
+      value: string,
+    ): Promise<void> => {
+      const previous = env[key];
+      env[key] = value;
+      const errorResponse = await request("/auth/google");
+      assert(errorResponse.status === 500, `Rejected ${key} status mismatch`);
+      const body = (await errorResponse.json()) as JsonBody;
+      assert(body.message === "OAuth is not configured", `Rejected ${key} body mismatch`);
+      assert(
+        !errorResponse.headers
+          .getSetCookie()
+          .some((cookie) => cookie.startsWith(`${OAUTH_BROWSER_COOKIE_NAME}=`)),
+        `Rejected ${key} set a browser cookie`,
+      );
+      assert((await count("oauth_flow_states")) === 0, `Rejected ${key} created a flow`);
+      env[key] = previous;
+    };
+    await expectConfigError("GOOGLE_CLIENT_ID", "");
+    await expectConfigError("GOOGLE_CLIENT_SECRET", "");
+    await expectConfigError("GOOGLE_REDIRECT_URI", "");
+    await expectConfigError(
+      "GOOGLE_REDIRECT_URI",
+      "http://localhost/auth/google/callback?tenant=one",
+    );
+    await expectConfigError(
+      "GOOGLE_REDIRECT_URI",
+      "http://localhost/auth/google/callback#fragment",
+    );
+
+    response = await request("/auth/google");
+    assert(response.status === 200, "Authorization start status mismatch");
+    const startBody = (await response.json()) as JsonBody;
+    const authorizationUrl = startBody.data?.authorizationUrl;
+    assert(authorizationUrl, "Missing authorization URL");
+    const authorization = new URL(authorizationUrl);
+    assert(
+      authorization.origin + authorization.pathname ===
+        GOOGLE_ENDPOINTS.authorizationEndpoint,
+      "Authorization endpoint mismatch",
+    );
+    assert(
+      authorization.searchParams.get("client_id") === "test-client-id",
+      "Authorization client ID mismatch",
+    );
+    assert(
+      authorization.searchParams.get("redirect_uri") ===
+        "http://localhost/auth/google/callback",
+      "Authorization redirect URI mismatch",
+    );
+    assert(
+      authorization.searchParams.get("response_type") === "code",
+      "Authorization response type mismatch",
+    );
+    assert(
+      authorization.searchParams.get("scope") === "openid email",
+      "Authorization scope mismatch",
+    );
+    assert(
+      authorization.searchParams.get("code_challenge_method") === "S256",
+      "PKCE method mismatch",
+    );
+    const state = authorization.searchParams.get("state");
+    const nonce = authorization.searchParams.get("nonce");
+    const codeChallenge = authorization.searchParams.get("code_challenge");
+    assert(state, "Missing OAuth state");
+    assert(nonce, "Missing OAuth nonce");
+    assert(codeChallenge, "Missing PKCE challenge");
+
+    const startCookies = response.headers.getSetCookie();
+    const browserToken = cookieValue(startCookies, OAUTH_BROWSER_COOKIE_NAME);
+    sensitiveValues.push(browserToken);
+    assert(
+      startCookies.some(
+        (cookie) =>
+          cookie.startsWith(`${OAUTH_BROWSER_COOKIE_NAME}=`) &&
+          cookie.includes("HttpOnly") &&
+          cookie.includes("SameSite=Lax") &&
+          cookie.includes("; Path=/auth/google;") &&
+          cookie.includes("; Max-Age=600;"),
+      ),
+      "Browser cookie attributes mismatch",
+    );
+
+    const flowResult = await env.DB.prepare(
+      "SELECT state_hash, browser_hash, nonce, code_verifier, expires_at FROM oauth_flow_states",
+    ).all<FlowRow>();
+    const flowRows = flowResult.results;
+    assert(flowRows.length === 1, "Expected one OAuth flow row");
+    const flow = flowRows[0];
+    const expectedStateHash = await sha256Hex(state);
+    const expectedBrowserHash = await sha256Hex(browserToken);
+    assert(flow.state_hash === expectedStateHash, "State hash mismatch");
+    assert(flow.browser_hash === expectedBrowserHash, "Browser hash mismatch");
+    assert(flow.nonce === nonce, "Nonce mismatch");
+    assert(
+      flow.state_hash !== state && flow.browser_hash !== browserToken,
+      "Raw state or browser token was stored",
+    );
+    assert(flow.code_verifier.length > 0, "Missing flow verifier");
+    const expectedCodeChallenge = base64UrlEncode(
+      new Uint8Array(
+        await crypto.subtle.digest(
+          "SHA-256",
+          new TextEncoder().encode(flow.code_verifier),
+        ),
+      ),
+    );
+    assert(codeChallenge === expectedCodeChallenge, "PKCE challenge mismatch");
+    assert(flow.expires_at > Date.now(), "Flow expiry is not in the future");
+    sensitiveValues.push(flow.code_verifier);
+
+    const callbackPath = `/auth/google/callback?code=test-code&state=${encodeURIComponent(state)}`;
+    response = await request(callbackPath);
+    assert(response.status === 400, "Missing browser cookie status mismatch");
+    const missingBrowserBody = (await response.json()) as JsonBody;
+    assert(
+      missingBrowserBody.message === "Invalid OAuth state",
+      "Missing browser cookie body mismatch",
+    );
+    assert((await count("oauth_flow_states")) === 1, "Missing browser consumed flow");
+    assert((await count("sessions")) === 0, "Missing browser created a session");
+    expectEqual(tokenRequestCount, 0, "Missing browser reached token endpoint");
+
+    response = await request(callbackPath, {
+      headers: { Cookie: `${OAUTH_BROWSER_COOKIE_NAME}=wrong-browser` },
+    });
+    assert(response.status === 400, "Wrong browser cookie status mismatch");
+    const wrongBrowserBody = (await response.json()) as JsonBody;
+    assert(
+      wrongBrowserBody.message === "Invalid OAuth state",
+      "Wrong browser cookie body mismatch",
+    );
+    assert((await count("oauth_flow_states")) === 1, "Wrong browser consumed flow");
+    assert((await count("sessions")) === 0, "Wrong browser created a session");
+    expectEqual(tokenRequestCount, 0, "Wrong browser reached token endpoint");
+
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    currentIdToken = await makeIdToken(privateKey, {
+      iss: GOOGLE_ENDPOINTS.issuer,
+      aud: "test-client-id",
+      sub: "google-user-1",
+      email: "user@example.test",
+      email_verified: true,
+      exp: nowSeconds + 3600,
+      iat: nowSeconds,
+      nonce,
+    });
+    sensitiveValues.push(currentIdToken);
+
+    response = await request(callbackPath, {
+      headers: { Cookie: `${OAUTH_BROWSER_COOKIE_NAME}=${browserToken}` },
+    });
+    assert(response.status === 200, "Valid callback status mismatch");
+    const callbackBody = (await response.json()) as JsonBody;
+    const user = callbackBody.data?.user;
+    assert(user, "Missing callback user");
+    assert(user.email === "user@example.test", "Callback email mismatch");
+
+    const callbackCookies = response.headers.getSetCookie();
+    const sessionToken = cookieValue(callbackCookies, SESSION_COOKIE_NAME);
+    assert(callbackBody.data?.token === sessionToken, "Callback token mismatch");
+    sensitiveValues.push(sessionToken);
+    assert(
+      callbackCookies.some(
+        (cookie) =>
+          cookie.startsWith(`${SESSION_COOKIE_NAME}=`) &&
+          cookie.includes("HttpOnly") &&
+          cookie.includes("SameSite=Lax") &&
+          cookie.includes("; Path=/;") &&
+          cookie.includes("; Max-Age=3600;"),
+      ),
+      "Session cookie attributes mismatch",
+    );
+    assert(
+      callbackCookies.some(
+        (cookie) =>
+          cookie.startsWith(`${OAUTH_BROWSER_COOKIE_NAME}=`) &&
+          cookie.includes("; Max-Age=0;"),
+      ),
+      `Browser cookie was not expired: ${callbackCookies
+        .map((cookie) => cookie.replace(/=([^;]*)/, "=<redacted>"))
+        .join(" | ")}`,
+    );
+    expectEqual(tokenRequestCount, 1, "Valid callback token request count mismatch");
+    assert(
+      lastTokenForm?.get("grant_type") === "authorization_code",
+      "Token grant type mismatch",
+    );
+    assert(lastTokenForm?.get("code") === "test-code", "Token code mismatch");
+    assert(
+      lastTokenForm?.get("client_id") === "test-client-id",
+      "Token client ID mismatch",
+    );
+    assert(
+      lastTokenForm?.get("client_secret") === "test-client-secret",
+      "Token client secret mismatch",
+    );
+    assert(
+      lastTokenForm?.get("redirect_uri") ===
+        "http://localhost/auth/google/callback",
+      "Token redirect URI mismatch",
+    );
+    assert(
+      lastTokenForm?.get("code_verifier") === flow.code_verifier,
+      "Token verifier mismatch",
+    );
+    assert((await count("oauth_flow_states")) === 0, "Flow was not consumed");
+    assert((await count("sessions")) === 1, "Session was not created");
+    assert((await count("users")) === 1, "User was not created");
+
+    const sessionRow = await env.DB.prepare(
+      "SELECT token_hash, user_id, expires_at FROM sessions",
+    ).first<SessionRow>();
+    assert(sessionRow, "Missing session row");
+    assert(
+      sessionRow.token_hash === (await sha256Hex(sessionToken)),
+      "Session hash mismatch",
+    );
+    assert(sessionRow.token_hash !== sessionToken, "Raw session token was stored");
+    assert(sessionRow.user_id === user.id, "Session user mismatch");
+    assert(sessionRow.expires_at > Date.now(), "Session expiry is not in the future");
+
+    const userRow = await env.DB.prepare(
+      "SELECT google_sub, email FROM users WHERE id = ?",
+    )
+      .bind(user.id)
+      .first<UserRow>();
+    assert(userRow, "Missing user row");
+    assert(userRow.google_sub === "google-user-1", "User subject mismatch");
+    assert(userRow.email === "user@example.test", "User email mismatch");
+
+    response = await request("/auth/me", {
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${sessionToken}` },
+    });
+    assert(response.status === 200, "Authenticated me status mismatch");
+    const meBody = (await response.json()) as JsonBody;
+    assert(meBody.data?.user?.id === user.id, "Authenticated user mismatch");
+    assert(meBody.data?.user?.email === user.email, "Authenticated email mismatch");
+
+    response = await request(callbackPath, {
+      headers: { Cookie: `${OAUTH_BROWSER_COOKIE_NAME}=${browserToken}` },
+    });
+    assert(response.status === 400, "Replay status mismatch");
+    const replayBody = (await response.json()) as JsonBody;
+    assert(replayBody.message === "Invalid OAuth state", "Replay body mismatch");
+    assert((await count("sessions")) === 1, "Replay created a session");
+    expectEqual(tokenRequestCount, 1, "Replay reached token endpoint");
+
+    response = await request(
+      "/auth/google/callback?code=test-code&state=unknown",
+      { headers: { Cookie: `${OAUTH_BROWSER_COOKIE_NAME}=${browserToken}` } },
+    );
+    assert(response.status === 400, "Unknown state status mismatch");
+    const unknownStateBody = (await response.json()) as JsonBody;
+    assert(
+      unknownStateBody.message === "Invalid OAuth state",
+      "Unknown state body mismatch",
+    );
+    assert((await count("sessions")) === 1, "Unknown state created a session");
+    expectEqual(tokenRequestCount, 1, "Unknown state reached token endpoint");
+
+    response = await request("/auth/google");
+    const secondStartBody = (await response.json()) as JsonBody;
+    const secondAuthorizationUrl = secondStartBody.data?.authorizationUrl;
+    assert(secondAuthorizationUrl, "Missing second authorization URL");
+    const secondAuthorization = new URL(secondAuthorizationUrl);
+    const secondState = secondAuthorization.searchParams.get("state");
+    assert(secondState, "Missing second OAuth state");
+    const secondBrowserToken = cookieValue(
+      response.headers.getSetCookie(),
+      OAUTH_BROWSER_COOKIE_NAME,
+    );
+    sensitiveValues.push(secondBrowserToken);
+    const secondFlow = await env.DB.prepare(
+      "SELECT state_hash, browser_hash, nonce, code_verifier, expires_at FROM oauth_flow_states WHERE state_hash = ?",
+    )
+      .bind(await sha256Hex(secondState))
+      .first<FlowRow>();
+    assert(secondFlow, "Missing second flow row");
+    assert(
+      secondFlow.browser_hash === (await sha256Hex(secondBrowserToken)),
+      "Second browser hash mismatch",
+    );
+    sensitiveValues.push(secondFlow.code_verifier);
+    currentIdToken = await makeIdToken(privateKey, {
+      iss: GOOGLE_ENDPOINTS.issuer,
+      aud: "test-client-id",
+      sub: "google-user-1",
+      email: "user@example.test",
+      email_verified: true,
+      exp: nowSeconds + 3600,
+      iat: nowSeconds,
+      nonce: "wrong-nonce",
+    });
+    sensitiveValues.push(currentIdToken);
+
+    response = await request(
+      `/auth/google/callback?code=test-code&state=${encodeURIComponent(secondState)}`,
+      { headers: { Cookie: `${OAUTH_BROWSER_COOKIE_NAME}=${secondBrowserToken}` } },
+    );
+    assert(response.status === 502, "Wrong nonce status mismatch");
+    const wrongNonceBody = (await response.json()) as JsonBody;
+    assert(
+      wrongNonceBody.message === "Google authentication failed",
+      "Wrong nonce body mismatch",
+    );
+    assert((await count("sessions")) === 1, "Wrong nonce created a session");
+    assert((await count("users")) === 1, "Wrong nonce created a user");
+    expectEqual(tokenRequestCount, 2, "Wrong nonce token request count mismatch");
+    assert((await count("oauth_flow_states")) === 0, "Wrong nonce left a flow row");
+
+    response = await request("/auth/google");
+    const badSignatureStartBody = (await response.json()) as JsonBody;
+    const badSignatureAuthorizationUrl = badSignatureStartBody.data?.authorizationUrl;
+    assert(badSignatureAuthorizationUrl, "Missing bad-signature authorization URL");
+    const badSignatureAuthorization = new URL(badSignatureAuthorizationUrl);
+    const badSignatureState = badSignatureAuthorization.searchParams.get("state");
+    const badSignatureNonce = badSignatureAuthorization.searchParams.get("nonce");
+    assert(badSignatureState, "Missing bad-signature OAuth state");
+    assert(badSignatureNonce, "Missing bad-signature OAuth nonce");
+    const badSignatureBrowserToken = cookieValue(
+      response.headers.getSetCookie(),
+      OAUTH_BROWSER_COOKIE_NAME,
+    );
+    sensitiveValues.push(badSignatureBrowserToken);
+    const badSignatureFlow = await env.DB.prepare(
+      "SELECT code_verifier FROM oauth_flow_states WHERE state_hash = ?",
+    )
+      .bind(await sha256Hex(badSignatureState))
+      .first<{ code_verifier: string }>();
+    assert(badSignatureFlow, "Missing bad-signature flow row");
+    sensitiveValues.push(badSignatureFlow.code_verifier);
+    currentIdToken = await makeIdToken(privateKey, {
+      iss: GOOGLE_ENDPOINTS.issuer,
+      aud: "test-client-id",
+      sub: "google-user-1",
+      email: "user@example.test",
+      email_verified: true,
+      exp: nowSeconds + 3600,
+      iat: nowSeconds,
+      nonce: badSignatureNonce,
+    });
+    const signatureStart = currentIdToken.lastIndexOf(".") + 1;
+    const signatureReplacement =
+      currentIdToken[signatureStart] === "A" ? "B" : "A";
+    currentIdToken = `${currentIdToken.slice(0, signatureStart)}${signatureReplacement}${currentIdToken.slice(signatureStart + 1)}`;
+    sensitiveValues.push(currentIdToken);
+
+    response = await request(
+      `/auth/google/callback?code=test-code&state=${encodeURIComponent(badSignatureState)}`,
+      {
+        headers: {
+          Cookie: `${OAUTH_BROWSER_COOKIE_NAME}=${badSignatureBrowserToken}`,
+        },
+      },
+    );
+    assert(response.status === 502, "Bad signature status mismatch");
+    const badSignatureBody = (await response.json()) as JsonBody;
+    assert(
+      badSignatureBody.message === "Google authentication failed",
+      "Bad signature body mismatch",
+    );
+    assert((await count("sessions")) === 1, "Bad signature created a session");
+    assert((await count("users")) === 1, "Bad signature created a user");
+    expectEqual(tokenRequestCount, 3, "Bad signature token request count mismatch");
+    assert((await count("oauth_flow_states")) === 0, "Bad signature left a flow row");
+
+    response = await request("/auth/google/callback?code=test-code", {
+      headers: { Cookie: `${OAUTH_BROWSER_COOKIE_NAME}=${secondBrowserToken}` },
+    });
+    assert(response.status === 400, "Missing state status mismatch");
+    const missingStateBody = (await response.json()) as JsonBody;
+    assert(
+      missingStateBody.message === "Invalid OAuth callback",
+      "Missing state body mismatch",
+    );
+    assert(
+      response.headers.getSetCookie().some(
+        (cookie) =>
+          cookie.startsWith(`${OAUTH_BROWSER_COOKIE_NAME}=`) &&
+          cookie.includes("; Max-Age=0;"),
+      ),
+      "Error callback did not expire browser cookie",
+    );
+
+    response = await request("/auth/google");
+    const statusStartBody = (await response.json()) as JsonBody;
+    const statusAuthorizationUrl = statusStartBody.data?.authorizationUrl;
+    assert(statusAuthorizationUrl, "Missing status authorization URL");
+    const statusAuthorization = new URL(statusAuthorizationUrl);
+    const statusState = statusAuthorization.searchParams.get("state");
+    const statusNonce = statusAuthorization.searchParams.get("nonce");
+    assert(statusState, "Missing status OAuth state");
+    assert(statusNonce, "Missing status OAuth nonce");
+    const statusBrowserToken = cookieValue(
+      response.headers.getSetCookie(),
+      OAUTH_BROWSER_COOKIE_NAME,
+    );
+    sensitiveValues.push(statusBrowserToken);
+    const statusFlow = await env.DB.prepare(
+      "SELECT state_hash, browser_hash, nonce, code_verifier, expires_at FROM oauth_flow_states WHERE state_hash = ?",
+    )
+      .bind(await sha256Hex(statusState))
+      .first<FlowRow>();
+    assert(statusFlow, "Missing status flow row");
+    sensitiveValues.push(statusFlow.code_verifier);
+    currentIdToken = await makeIdToken(privateKey, {
+      iss: GOOGLE_ENDPOINTS.issuer,
+      aud: "test-client-id",
+      sub: "google-user-1",
+      email: "user@example.test",
+      email_verified: true,
+      exp: nowSeconds + 3600,
+      iat: nowSeconds,
+      nonce: statusNonce,
+    });
+    sensitiveValues.push(currentIdToken);
+
+    response = await request(
+      `/auth/google/callback?code=status-201&state=${encodeURIComponent(statusState)}`,
+      { headers: { Cookie: `${OAUTH_BROWSER_COOKIE_NAME}=${statusBrowserToken}` } },
+    );
+    assert(response.status === 502, "Non-200 token status mismatch");
+    const statusBody = (await response.json()) as JsonBody;
+    assert(
+      statusBody.message === "Google authentication failed",
+      "Non-200 token body mismatch",
+    );
+    assert((await count("sessions")) === 1, "Non-200 token created a session");
+    assert((await count("users")) === 1, "Non-200 token created a user");
+    expectEqual(tokenRequestCount, 4, "Non-200 token request count mismatch");
+    assert((await count("oauth_flow_states")) === 0, "Non-200 token left a flow row");
+
+    await env.DB.prepare("UPDATE sessions SET expires_at = 0").run();
+    response = await request("/auth/me", {
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${sessionToken}` },
+    });
+    assert(response.status === 401, "Expired session status mismatch");
+    await env.DB.prepare("UPDATE sessions SET expires_at = ?")
+      .bind(4102444800000)
+      .run();
+
+    response = await request("/auth/logout", {
+      method: "POST",
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${sessionToken}` },
+    });
+    assert(response.status === 200, "Logout status mismatch");
+    const logoutBody = (await response.json()) as JsonBody;
+    assert(logoutBody.message === "Logged out", "Logout body mismatch");
+    assert(
+      response.headers
+        .getSetCookie()
+        .some(
+          (cookie) =>
+            cookie.startsWith(`${SESSION_COOKIE_NAME}=`) &&
+            cookie.includes("; Max-Age=0;"),
+        ),
+      "Logout cookie was not expired",
+    );
+    assert((await count("sessions")) === 0, "Logout did not revoke session");
+
+    response = await request("/auth/me", {
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${sessionToken}` },
+    });
+    assert(response.status === 401, "Revoked session status mismatch");
+
+    response = await request("/auth/logout", { method: "POST" });
+    assert(response.status === 401, "Missing session logout status mismatch");
+    const missingLogoutBody = (await response.json()) as JsonBody;
+    assert(
+      missingLogoutBody.message === "Unauthorized",
+      "Missing session logout body mismatch",
+    );
+    assert((await count("sessions")) === 0, "Missing logout created a session");
+
+    response = await request("/auth/logout", {
+      method: "POST",
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=invalid-session` },
+    });
+    assert(response.status === 401, "Invalid session logout status mismatch");
+    const invalidLogoutBody = (await response.json()) as JsonBody;
+    assert(
+      invalidLogoutBody.message === "Unauthorized",
+      "Invalid session logout body mismatch",
+    );
+
+    response = await request("/docs/openapi.json");
+    assert(response.status === 200, "OpenAPI status mismatch");
+    const document = (await response.json()) as JsonBody;
+    assert(
+      document.tags?.some((tag) => tag.name === "auth"),
+      "Missing auth documentation tag",
+    );
+    for (const path of [
+      "/auth/google",
+      "/auth/google/callback",
+      "/auth/me",
+      "/auth/logout",
+    ]) {
+      assert(document.paths && path in document.paths, `Missing auth docs for ${path}`);
+    }
+
+    const startOperation = (document.paths?.["/auth/google"] as Operation | undefined)?.get;
+    const callbackOperation = (
+      document.paths?.["/auth/google/callback"] as Operation | undefined
+    )?.get;
+    const meOperation = (document.paths?.["/auth/me"] as Operation | undefined)?.get;
+    const logoutOperation = (
+      document.paths?.["/auth/logout"] as Operation | undefined
+    )?.post;
+    assertJsonResponses(startOperation, ["200", "500"], "Start docs");
+    assertJsonResponses(callbackOperation, ["200", "400", "500", "502"], "Callback docs");
+    assertJsonResponses(meOperation, ["200", "401", "500"], "Me docs");
+    assertJsonResponses(logoutOperation, ["200", "401", "500"], "Logout docs");
+    assert(startOperation?.security === undefined, "Start docs require authentication");
+    assert(
+      callbackOperation?.security === undefined,
+      "Callback docs require authentication",
+    );
+    assert(
+      JSON.stringify(meOperation?.security) === JSON.stringify([{ cookieAuth: [] }]),
+      "Me docs security mismatch",
+    );
+    assert(
+      JSON.stringify(logoutOperation?.security) === JSON.stringify([{ cookieAuth: [] }]),
+      "Logout docs security mismatch",
+    );
+
+    const startSchema = startOperation?.responses?.["200"]?.content?.[
+      "application/json"
+    ]?.schema;
+    assert(startSchema?.required?.includes("code"), "Start schema missing code");
+    assert(startSchema?.required?.includes("message"), "Start schema missing message");
+    assert(startSchema?.required?.includes("data"), "Start schema missing data");
+    assert(
+      startSchema?.properties?.data?.required?.includes("authorizationUrl"),
+      "Start schema missing authorizationUrl",
+    );
+    const callbackSchema = callbackOperation?.responses?.["200"]?.content?.[
+      "application/json"
+    ]?.schema;
+    assert(callbackSchema?.required?.includes("code"), "Callback schema missing code");
+    assert(callbackSchema?.required?.includes("message"), "Callback schema missing message");
+    assert(callbackSchema?.required?.includes("data"), "Callback schema missing data");
+    assert(
+      callbackSchema?.properties?.data?.required?.includes("user"),
+      "Callback schema missing user",
+    );
+    assert(
+      callbackSchema?.properties?.data?.required?.includes("token"),
+      "Callback schema missing token",
+    );
+
+    const cookieAuth = document.components?.securitySchemes?.cookieAuth as
+      | { type?: string; in?: string; name?: string }
+      | undefined;
+    assert(cookieAuth, "Missing cookie security scheme");
+    assert(cookieAuth.type === "apiKey", "Cookie scheme type mismatch");
+    assert(cookieAuth.in === "cookie", "Cookie scheme location mismatch");
+    assert(cookieAuth.name === SESSION_COOKIE_NAME, "Cookie scheme name mismatch");
+    for (const { pathname, text } of authBodies) {
+      for (const value of sensitiveValues) {
+        assert(value.length > 0, "Empty sensitive value registered");
+        // The callback intentionally returns its session token in JSON.
+        if (pathname === "/auth/google/callback" && value === sessionToken) {
+          continue;
+        }
+        assert(!text.includes(value), `Sensitive value leaked in ${pathname}`);
+      }
+    }
+  } finally {
+    await server?.stop(true);
+    await proxy.dispose();
+  }
+
+  console.log("auth integration passed");
+}
+
+main().catch((error: unknown) => {
+  if (stage === "migrations" && error instanceof Error) {
+    console.error(error.message);
+  } else if (error instanceof Error && error.message.startsWith("Assertion:")) {
+    console.error(`${stage}: ${error.message}`);
+  } else {
+    console.error(
+      `${stage}: ${error instanceof Error ? error.name : "UnknownError"}`,
+    );
+  }
+  process.exit(1);
+});
