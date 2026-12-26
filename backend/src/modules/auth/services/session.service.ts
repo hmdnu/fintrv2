@@ -2,13 +2,14 @@ import { and, eq, gt, lte } from "drizzle-orm";
 import { createDatabase } from "../../../../database/client";
 import { sessions } from "../../../../database/schema/sessions.schema";
 import { users } from "../../../../database/schema/users.schema";
-import type { AuthBindings } from "../../../libs/app-env";
+import type { AuthBindings } from "../../../types/app-env.types";
 import { SESSION_TTL_MS } from "../../../constants/auth.constants";
 import {
   randomBase64Url,
   sha256Hex,
   type PublicUser,
 } from "../../../libs/auth.lib";
+import { isoFromEpoch, nowIso } from "../../../libs/time.lib";
 
 export class SessionService {
   constructor(private readonly createDb: typeof createDatabase) {}
@@ -20,7 +21,7 @@ export class SessionService {
   async deleteExpired(bindings: AuthBindings): Promise<void> {
     await this.db(bindings)
       .delete(sessions)
-      .where(lte(sessions.expiresAt, Date.now()));
+      .where(lte(sessions.expiresAt, nowIso()));
   }
 
   async create(
@@ -33,8 +34,8 @@ export class SessionService {
     await this.db(bindings).insert(sessions).values({
       tokenHash,
       userId,
-      expiresAt: now + SESSION_TTL_MS,
-      createdAt: now,
+      expiresAt: isoFromEpoch(now + SESSION_TTL_MS),
+      createdAt: isoFromEpoch(now),
     });
     return { token };
   }
@@ -51,7 +52,7 @@ export class SessionService {
       .where(
         and(
           eq(sessions.tokenHash, tokenHash),
-          gt(sessions.expiresAt, Date.now()),
+          gt(sessions.expiresAt, nowIso()),
         ),
       )
       .limit(1);

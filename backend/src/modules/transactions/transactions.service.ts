@@ -2,15 +2,18 @@ import { and, desc, eq, isNull } from "drizzle-orm";
 import { createDatabase } from "../../../database/client";
 import { categories } from "../../../database/schema/categories.schema";
 import { transactions } from "../../../database/schema/transactions.schema";
-import type { AuthBindings } from "../../libs/app-env";
+import type { AuthBindings } from "../../types/app-env.types";
+import { isoFromEpoch, nowIso } from "../../libs/time.lib";
 import {
   categoryKindSchema,
   type CategoryKind,
 } from "../categories/categories.dto";
-import type {
-  CreateTransactionInput,
-  ListTransactionsQuery,
-  UpdateTransactionInput,
+import {
+  transactionOriginSchema,
+  type CreateTransactionInput,
+  type ListTransactionsQuery,
+  type TransactionOrigin,
+  type UpdateTransactionInput,
 } from "./transactions.dto";
 
 type TransactionRow = typeof transactions.$inferSelect;
@@ -37,13 +40,14 @@ export interface Transaction {
   readonly description: string;
   readonly merchant: string | null;
   readonly postedAt: string;
-  readonly origin: "manual";
+  readonly origin: TransactionOrigin;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
 
 export type TransactionErrorCode =
   | "transaction_not_found"
+  | "transaction_read_only"
   | "invalid_category"
   | "category_kind_mismatch";
 
@@ -72,7 +76,7 @@ export class TransactionsService {
       description: row.description,
       merchant: row.merchant,
       postedAt: new Date(row.postedAt).toISOString(),
-      origin: "manual",
+      origin: transactionOriginSchema.parse(row.origin),
       createdAt: new Date(row.createdAt).toISOString(),
       updatedAt: new Date(row.updatedAt).toISOString(),
     };
@@ -90,7 +94,6 @@ export class TransactionsService {
         and(
           eq(transactions.userId, userId),
           eq(transactions.id, id),
-          eq(transactions.origin, "manual"),
           isNull(transactions.deletedAt),
         ),
       )
@@ -138,7 +141,7 @@ export class TransactionsService {
       );
     }
 
-    const now = Date.now();
+    const now = nowIso();
     const rows = await this.db(bindings)
       .insert(transactions)
       .values({
@@ -150,7 +153,7 @@ export class TransactionsService {
         currency: input.currency,
         description: input.description,
         merchant: input.merchant ?? null,
-        postedAt: input.postedAt,
+        postedAt: isoFromEpoch(input.postedAt),
         origin: "manual",
         rawEventId: null,
         incomeScheduleId: null,
@@ -179,7 +182,6 @@ export class TransactionsService {
       .where(
         and(
           eq(transactions.userId, userId),
-          eq(transactions.origin, "manual"),
           isNull(transactions.deletedAt),
         ),
       )
@@ -208,6 +210,9 @@ export class TransactionsService {
     if (!existing) {
       throw new TransactionError("transaction_not_found");
     }
+    if (existing.origin !== "manual") {
+      throw new TransactionError("transaction_read_only");
+    }
 
     const existingKind = categoryKindSchema.parse(existing.kind);
     const effectiveKind = input.kind ?? existingKind;
@@ -227,7 +232,7 @@ export class TransactionsService {
       );
     }
 
-    const changes: TransactionChanges = { updatedAt: Date.now() };
+    const changes: TransactionChanges = { updatedAt: nowIso() };
     if (input.categoryId !== undefined) {
       changes.categoryId = input.categoryId;
     }
@@ -247,7 +252,7 @@ export class TransactionsService {
       changes.merchant = input.merchant;
     }
     if (input.postedAt !== undefined) {
-      changes.postedAt = input.postedAt;
+      changes.postedAt = isoFromEpoch(input.postedAt);
     }
 
     const rows = await this.db(bindings)
@@ -278,8 +283,11 @@ export class TransactionsService {
     if (!existing) {
       throw new TransactionError("transaction_not_found");
     }
+    if (existing.origin !== "manual") {
+      throw new TransactionError("transaction_read_only");
+    }
 
-    const now = Date.now();
+    const now = nowIso();
     const rows = await this.db(bindings)
       .update(transactions)
       .set({ deletedAt: now, updatedAt: now })

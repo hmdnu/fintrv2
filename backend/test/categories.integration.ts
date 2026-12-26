@@ -10,8 +10,10 @@ import { transactions } from "../database/schema/transactions.schema";
 import { users } from "../database/schema/users.schema";
 import { createApp } from "../src/app";
 import { SESSION_COOKIE_NAME } from "../src/constants/auth.constants";
-import type { AppEnv } from "../src/libs/app-env";
+import type { AppEnv } from "../src/types/app-env.types";
 import { sha256Hex } from "../src/libs/auth.lib";
+import { isoFromEpoch, nowIso } from "../src/libs/time.lib";
+import { unusedImapClient } from "./imap-client.stub";
 import type { CategoryKind } from "../src/modules/categories/categories.dto";
 import { CategoriesController } from "../src/modules/categories/categories.controller";
 import { CategoriesService } from "../src/modules/categories/categories.service";
@@ -44,9 +46,9 @@ type CategoryRow = {
   user_id: string;
   name: string;
   kind: string;
-  created_at: number;
-  updated_at: number;
-  deleted_at: number | null;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
 };
 
 type Schema = {
@@ -218,24 +220,40 @@ async function main(): Promise<void> {
       env.DB,
       "database/migrations/0004_early_nightcrawler.sql",
     );
+    await applyMigration(env.DB, "database/migrations/0005_handy_guardian.sql");
+    await applyMigration(
+      env.DB,
+      "database/migrations/0006_iso_timestamp_data.sql",
+    );
+    await applyMigration(env.DB, "database/migrations/0007_lucky_fixer.sql");
+    await applyMigration(
+      env.DB,
+      "database/migrations/0008_gmail_imap_data.sql",
+    );
+    await applyMigration(
+      env.DB,
+      "database/migrations/0009_worthless_shatterstar.sql",
+    );
+    await applyMigration(env.DB, "database/migrations/0010_round_leo.sql");
 
     stage = "fixtures";
     const db = createDatabase(env.DB);
-    const app = createApp();
+    const app = createApp({ imapClient: unusedImapClient });
     const now = Date.now();
+    const nowIsoValue = isoFromEpoch(now);
     const userA = {
       id: crypto.randomUUID(),
       googleSub: "category-integration-user-a",
       email: "category-a@example.com",
-      createdAt: now,
-      updatedAt: now,
+      createdAt: nowIsoValue,
+      updatedAt: nowIsoValue,
     };
     const userB = {
       id: crypto.randomUUID(),
       googleSub: "category-integration-user-b",
       email: "category-b@example.com",
-      createdAt: now,
-      updatedAt: now,
+      createdAt: nowIsoValue,
+      updatedAt: nowIsoValue,
     };
     await db.insert(users).values([userA, userB]);
 
@@ -245,14 +263,14 @@ async function main(): Promise<void> {
       {
         tokenHash: await sha256Hex(tokenA),
         userId: userA.id,
-        expiresAt: now + 3_600_000,
-        createdAt: now,
+        expiresAt: isoFromEpoch(now + 3_600_000),
+        createdAt: nowIsoValue,
       },
       {
         tokenHash: await sha256Hex(tokenB),
         userId: userB.id,
-        expiresAt: now + 3_600_000,
-        createdAt: now,
+        expiresAt: isoFromEpoch(now + 3_600_000),
+        createdAt: nowIsoValue,
       },
     ]);
 
@@ -393,7 +411,7 @@ async function main(): Promise<void> {
     expectEqual(await categoryCount(), 0, "Unauthorized requests wrote rows");
 
     stage = "create and get";
-    const beforeCreate = Date.now();
+    const beforeCreate = nowIso();
     const foodA = await createCategory(tokenA, "  Food  ", "expense");
     expectEqual(foodA.name, "Food", "Create did not trim name");
     expectEqual(foodA.kind, "expense", "Create kind mismatch");
@@ -418,18 +436,18 @@ async function main(): Promise<void> {
     expectEqual(persistedFood.name, "Food", "Persisted name mismatch");
     expectEqual(persistedFood.kind, "expense", "Persisted kind mismatch");
     expectEqual(
-      typeof persistedFood.created_at,
-      "number",
-      "created_at is not numeric",
+      new Date(persistedFood.created_at).toISOString(),
+      persistedFood.created_at,
+      "created_at is not ISO 8601",
     );
     expectEqual(
-      typeof persistedFood.updated_at,
-      "number",
-      "updated_at is not numeric",
+      new Date(persistedFood.updated_at).toISOString(),
+      persistedFood.updated_at,
+      "updated_at is not ISO 8601",
     );
     assert(
       persistedFood.created_at >= beforeCreate &&
-        persistedFood.created_at <= Date.now(),
+        persistedFood.created_at <= nowIso(),
       "created_at is outside the request interval",
     );
     expectEqual(
@@ -656,7 +674,7 @@ async function main(): Promise<void> {
     expectEqual(afterUpdate.kind, "income", "Persisted update kind mismatch");
     expectEqual(
       updateResult.body.data.category.updatedAt,
-      new Date(afterUpdate.updated_at).toISOString(),
+      afterUpdate.updated_at,
       "Updated timestamp JSON mismatch",
     );
 
@@ -669,7 +687,7 @@ async function main(): Promise<void> {
     const salaryCategory = await createCategory(tokenA, "Salary", "income");
     const transactionId = crypto.randomUUID();
     const incomeScheduleId = crypto.randomUUID();
-    const referenceNow = Date.now();
+    const referenceNow = nowIso();
     await db.insert(transactions).values({
       id: transactionId,
       userId: userA.id,
@@ -760,7 +778,12 @@ async function main(): Promise<void> {
     );
     expectEqual(deleteResult.body.data, null, "Delete data mismatch");
     const deletedRow = await categoryRow(manualCategory.id);
-    expectEqual(typeof deletedRow.deleted_at, "number", "Delete was not soft");
+    assert(deletedRow.deleted_at !== null, "Delete was not soft");
+    expectEqual(
+      new Date(deletedRow.deleted_at).toISOString(),
+      deletedRow.deleted_at,
+      "deleted_at is not ISO 8601",
+    );
     assert(
       deletedRow.updated_at > beforeDelete.updated_at,
       "Delete did not change updated_at",
@@ -840,7 +863,9 @@ async function main(): Promise<void> {
     const scheduledOriginTransactionId = crypto.randomUUID();
     const gmailRawEventId = crypto.randomUUID();
     const scheduledIncomeScheduleId = crypto.randomUUID();
-    const originGuardNow = Date.now();
+    const originGuardEpoch = Date.now();
+    const originGuardNow = isoFromEpoch(originGuardEpoch);
+    const originGuardAfter = isoFromEpoch(originGuardEpoch + 1);
 
     await db.insert(rawEvents).values({
       id: gmailRawEventId,
@@ -916,7 +941,7 @@ async function main(): Promise<void> {
         rawEventId: null,
         incomeScheduleId: scheduledIncomeScheduleId,
         externalRef: null,
-        scheduledFor: "2026-12-25",
+        scheduledFor: "2026-12-25T00:00:00.000Z",
         createdAt: originGuardNow,
         updatedAt: originGuardNow,
         deletedAt: null,
@@ -957,8 +982,8 @@ async function main(): Promise<void> {
       const deleted = await db
         .update(transactions)
         .set({
-          deletedAt: originGuardNow + 1,
-          updatedAt: originGuardNow + 1,
+          deletedAt: originGuardAfter,
+          updatedAt: originGuardAfter,
         })
         .where(eq(transactions.id, item.transactionId))
         .returning({ id: transactions.id });

@@ -1,6 +1,5 @@
 import {
   index,
-  integer,
   sqliteTable,
   text,
   uniqueIndex,
@@ -14,14 +13,15 @@ export const gmailCredentials = sqliteTable(
     userId: text("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "restrict" }),
-    googleSub: text("google_sub").notNull(),
     gmailAddress: text("gmail_address").notNull(),
-    refreshTokenEnc: text("refresh_token_enc").notNull(),
-    createdAt: integer("created_at").notNull(),
-    updatedAt: integer("updated_at").notNull(),
+    appPasswordEnc: text("app_password_enc").notNull(),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
   },
   (table) => [
-    uniqueIndex("gmail_credentials_google_sub_unique").on(table.googleSub),
+    uniqueIndex("gmail_credentials_gmail_address_unique").on(
+      table.gmailAddress,
+    ),
     index("gmail_credentials_user_idx").on(table.userId),
   ],
 );

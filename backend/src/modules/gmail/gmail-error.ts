@@ -1,12 +1,10 @@
 export type GmailErrorCode =
-  | "invalid_gmail_oauth_state"
-  | "gmail_refresh_token_missing"
   | "gmail_account_not_found"
   | "gmail_account_already_linked"
-  | "gmail_oauth_not_configured"
+  | "gmail_authentication_failed"
+  | "gmail_imap_failed"
   | "gmail_credential_invalid"
-  | "gmail_oauth_failed"
-  | "gmail_revocation_failed";
+  | "gmail_encryption_not_configured";
 
 export class GmailError extends Error {
   readonly name = "GmailError";

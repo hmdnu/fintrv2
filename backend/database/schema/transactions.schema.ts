@@ -34,13 +34,13 @@ export const transactions = sqliteTable(
     currency: text("currency").notNull().default("IDR"),
     description: text("description").notNull(),
     merchant: text("merchant"),
-    postedAt: integer("posted_at").notNull(),
+    postedAt: text("posted_at").notNull(),
     origin: text("origin").notNull(),
     externalRef: text("external_ref"),
     scheduledFor: text("scheduled_for"),
-    createdAt: integer("created_at").notNull(),
-    updatedAt: integer("updated_at").notNull(),
-    deletedAt: integer("deleted_at"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+    deletedAt: text("deleted_at"),
   },
   (table) => [
     uniqueIndex("transactions_user_external_ref_unique")

@@ -1,6 +1,6 @@
 import * as client from "openid-client";
 import { StatusCodes } from "http-status-codes";
-import type { AuthBindings } from "../../../libs/app-env";
+import type { AuthBindings } from "../../../types/app-env.types";
 import {
   AuthError,
   sha256Hex,
@@ -16,6 +16,7 @@ import {
   googleConfigSchema,
   type GoogleConfig,
 } from "../auth.dto";
+import { isoFromEpoch } from "../../../libs/time.lib";
 
 export class GoogleOAuthService {
   constructor(private readonly endpoints: GoogleEndpoints = GOOGLE_ENDPOINTS) {}
@@ -80,7 +81,7 @@ export class GoogleOAuthService {
       stateHash: await sha256Hex(state),
       nonce,
       codeVerifier,
-      expiresAt: Date.now() + OAUTH_FLOW_TTL_MS,
+      expiresAt: isoFromEpoch(Date.now() + OAUTH_FLOW_TTL_MS),
     };
   }
 

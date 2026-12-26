@@ -1,6 +1,6 @@
 import type { Context } from "hono";
 import { StatusCodes } from "http-status-codes";
-import type { AppEnv } from "../../libs/app-env";
+import type { AppEnv } from "../../types/app-env.types";
 import { apiResponse } from "../../libs/response.lib";
 import {
   createTransactionSchema,
@@ -19,6 +19,11 @@ export class TransactionsController {
   private errorResponse(c: Context<AppEnv>, error: unknown): Response {
     if (!(error instanceof TransactionError)) {
       throw error;
+    }
+    if (error.code === "transaction_read_only") {
+      return apiResponse(c, StatusCodes.CONFLICT, "Transaction is read-only", {
+        reason: "transaction_read_only",
+      });
     }
     if (error.code === "invalid_category") {
       return apiResponse(c, StatusCodes.BAD_REQUEST, "Invalid category", {
