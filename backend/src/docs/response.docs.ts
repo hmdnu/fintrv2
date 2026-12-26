@@ -17,6 +17,28 @@ export const errorDataSchema = {
   description: "Detailed error information or null when no details are available.",
 } satisfies SchemaObject;
 
+export const unexpectedErrorDataSchema = {
+  type: "object",
+  required: ["requestId"],
+  properties: {
+    requestId: {
+      type: "string",
+      format: "uuid",
+      description: "Correlation ID for detailed server logs.",
+    },
+  },
+} satisfies SchemaObject;
+
+export const unexpectedErrorResponseSchema = responseEnvelopeSchema(
+  unexpectedErrorDataSchema,
+);
+
+export const withUnexpectedErrorResponse = (
+  existing: SchemaObject,
+): SchemaObject => ({
+  anyOf: [existing, unexpectedErrorResponseSchema],
+});
+
 export const formattedMoneySchema = {
   type: "string",
   description:

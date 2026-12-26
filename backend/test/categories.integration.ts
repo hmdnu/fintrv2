@@ -1093,7 +1093,21 @@ async function main(): Promise<void> {
             `${item.id} ${status} envelope missing ${key}`,
           );
         }
-        if (status !== item.success) {
+        if (status === "500") {
+          const dataSchema = schema.properties?.data;
+          assert(dataSchema, `${item.id} missing unexpected error data`);
+          expectEqual(dataSchema.type, "object", `${item.id} 500 data type`);
+          expectJsonEqual(
+            dataSchema.required,
+            ["requestId"],
+            `${item.id} 500 required data`,
+          );
+          expectEqual(
+            dataSchema.properties?.requestId?.format,
+            "uuid",
+            `${item.id} 500 request ID format`,
+          );
+        } else if (status !== item.success) {
           const dataSchema = schema.properties?.data;
           assert(
             schemaIncludesType(dataSchema, "object"),

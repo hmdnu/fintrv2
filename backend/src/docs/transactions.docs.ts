@@ -7,6 +7,7 @@ import {
   errorDataSchema,
   formattedMoneySchema,
   responseEnvelopeSchema,
+  unexpectedErrorResponseSchema,
 } from "./response.docs";
 
 const transactionKindSchema = {
@@ -212,7 +213,7 @@ export const transactionsDocs = {
           },
           "500": {
             description: "Unexpected error.",
-            content: json(errorResponseSchema),
+            content: json(unexpectedErrorResponseSchema),
           },
         },
       },
@@ -237,7 +238,7 @@ export const transactionsDocs = {
           },
           "500": {
             description: "Unexpected error.",
-            content: json(errorResponseSchema),
+            content: json(unexpectedErrorResponseSchema),
           },
         },
       },
@@ -268,7 +269,7 @@ export const transactionsDocs = {
           },
           "500": {
             description: "Unexpected error.",
-            content: json(errorResponseSchema),
+            content: json(unexpectedErrorResponseSchema),
           },
         },
       },
@@ -306,7 +307,7 @@ export const transactionsDocs = {
           },
           "500": {
             description: "Unexpected error.",
-            content: json(errorResponseSchema),
+            content: json(unexpectedErrorResponseSchema),
           },
         },
       },
@@ -340,7 +341,7 @@ export const transactionsDocs = {
           },
           "500": {
             description: "Unexpected error.",
-            content: json(errorResponseSchema),
+            content: json(unexpectedErrorResponseSchema),
           },
         },
       },

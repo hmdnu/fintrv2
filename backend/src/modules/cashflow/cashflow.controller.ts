@@ -2,6 +2,7 @@ import type { Context } from "hono";
 import { StatusCodes } from "http-status-codes";
 import { formatMoney } from "../../libs/money.lib";
 import { apiResponse } from "../../libs/response.lib";
+import { logRequestError } from "../../libs/request-log.lib";
 import type { AppEnv } from "../../types/app-env.types";
 import { cashflowSummaryQuerySchema } from "./cashflow.dto";
 import {
@@ -38,6 +39,7 @@ export class CashflowController {
       if (!(error instanceof CashflowError)) {
         throw error;
       }
+      logRequestError(c, error);
       return apiResponse(
         c,
         StatusCodes.CONFLICT,

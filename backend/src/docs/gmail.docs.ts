@@ -6,6 +6,8 @@ import type { DocsModule } from "./docs.types";
 import {
   errorDataSchema,
   responseEnvelopeSchema,
+  unexpectedErrorResponseSchema,
+  withUnexpectedErrorResponse,
 } from "./response.docs";
 
 const gmailCredentialsRequestSchema = {
@@ -123,7 +125,7 @@ export const gmailDocs = {
           },
           "500": {
             description: "Unexpected error.",
-            content: json(errorResponseSchema),
+            content: json(unexpectedErrorResponseSchema),
           },
         },
       },
@@ -159,7 +161,7 @@ export const gmailDocs = {
           "500": {
             description:
               "Gmail credential encryption is not configured or an unexpected error occurred.",
-            content: json(errorResponseSchema),
+            content: json(withUnexpectedErrorResponse(errorResponseSchema)),
           },
           "502": {
             description: "Gmail IMAP connection failed.",
@@ -190,7 +192,7 @@ export const gmailDocs = {
           },
           "500": {
             description: "Unexpected error.",
-            content: json(errorResponseSchema),
+            content: json(unexpectedErrorResponseSchema),
           },
         },
       },
@@ -215,7 +217,7 @@ export const gmailDocs = {
           },
           "500": {
             description: "Unexpected error.",
-            content: json(errorResponseSchema),
+            content: json(unexpectedErrorResponseSchema),
           },
         },
       },
@@ -256,7 +258,7 @@ export const gmailDocs = {
           "500": {
             description:
               "Gmail credential encryption is not configured or an unexpected error occurred.",
-            content: json(errorResponseSchema),
+            content: json(withUnexpectedErrorResponse(errorResponseSchema)),
           },
           "502": {
             description: "Gmail IMAP connection failed.",

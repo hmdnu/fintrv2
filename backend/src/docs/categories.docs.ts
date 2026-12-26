@@ -6,6 +6,7 @@ import type { DocsModule } from "./docs.types";
 import {
   errorDataSchema,
   responseEnvelopeSchema,
+  unexpectedErrorResponseSchema,
 } from "./response.docs";
 
 const categoryNameSchema = {
@@ -133,7 +134,7 @@ export const categoriesDocs = {
           },
           "500": {
             description: "Unexpected error.",
-            content: json(errorResponseSchema),
+            content: json(unexpectedErrorResponseSchema),
           },
         },
       },
@@ -153,7 +154,7 @@ export const categoriesDocs = {
           },
           "500": {
             description: "Unexpected error.",
-            content: json(errorResponseSchema),
+            content: json(unexpectedErrorResponseSchema),
           },
         },
       },
@@ -184,7 +185,7 @@ export const categoriesDocs = {
           },
           "500": {
             description: "Unexpected error.",
-            content: json(errorResponseSchema),
+            content: json(unexpectedErrorResponseSchema),
           },
         },
       },
@@ -221,7 +222,7 @@ export const categoriesDocs = {
           },
           "500": {
             description: "Unexpected error.",
-            content: json(errorResponseSchema),
+            content: json(unexpectedErrorResponseSchema),
           },
         },
       },
@@ -250,7 +251,7 @@ export const categoriesDocs = {
           },
           "500": {
             description: "Unexpected error.",
-            content: json(errorResponseSchema),
+            content: json(unexpectedErrorResponseSchema),
           },
         },
       },
