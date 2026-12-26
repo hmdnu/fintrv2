@@ -16,3 +16,9 @@ export const errorDataSchema = {
   type: ["object", "null"],
   description: "Detailed error information or null when no details are available.",
 } satisfies SchemaObject;
+
+export const formattedMoneySchema = {
+  type: "string",
+  description:
+    "Human-readable money with automatic currency symbols and Indonesian locale separators.",
+} satisfies SchemaObject;

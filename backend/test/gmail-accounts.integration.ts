@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { getPlatformProxy } from "wrangler";
+import { createDatabase } from "../database/client";
 import { createApp } from "../src/app";
 import { createGmailService } from "../src/app.module";
 import { SESSION_COOKIE_NAME } from "../src/constants/auth.constants";
@@ -11,6 +12,11 @@ import {
   EncryptionError,
 } from "../src/libs/encryption.lib";
 import { isoFromEpoch, nowIso } from "../src/libs/time.lib";
+import {
+  BalancesService,
+  type Balance,
+} from "../src/modules/balances/balances.service";
+import { CashflowService } from "../src/modules/cashflow/cashflow.service";
 import {
   ImapError,
   type ImapClient,
@@ -92,7 +98,6 @@ type TransactionRow = {
   kind: string;
   amount: number;
   currency: string;
-  description: string;
   merchant: string | null;
   posted_at: string;
   origin: string;
@@ -142,6 +147,44 @@ function expectJsonEqual(
   }
 }
 
+function expectFetchedExpenseBalanceDelta(
+  before: readonly Balance[],
+  after: readonly Balance[],
+  expense: number,
+  label: string,
+): void {
+  const beforeByCurrency = new Map(
+    before.map((balance) => [balance.currency, balance]),
+  );
+  const afterByCurrency = new Map(
+    after.map((balance) => [balance.currency, balance]),
+  );
+  expectEqual(
+    after.length,
+    before.length + (beforeByCurrency.has("IDR") ? 0 : 1),
+    `${label} balance currency count mismatch`,
+  );
+  assert(afterByCurrency.has("IDR"), `${label} missing IDR balance`);
+  for (const [currency, prior] of beforeByCurrency) {
+    const current = afterByCurrency.get(currency);
+    assert(current, `${label} lost ${currency} balance`);
+    if (currency === "IDR") {
+      expectEqual(
+        current.starterBalance,
+        prior.starterBalance,
+        `${label} changed IDR starter balance`,
+      );
+      expectEqual(
+        current.currentBalance,
+        prior.currentBalance - expense,
+        `${label} did not decrease IDR current balance by the expense`,
+      );
+    } else {
+      expectJsonEqual(current, prior, `${label} changed ${currency} balance`);
+    }
+  }
+}
+
 function isIsoTimestamp(value: string): boolean {
   return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value);
 }
@@ -173,6 +216,9 @@ const NEW_MIGRATIONS = [
   "database/migrations/0008_gmail_imap_data.sql",
   "database/migrations/0009_worthless_shatterstar.sql",
   "database/migrations/0010_round_leo.sql",
+  "database/migrations/0011_careless_valkyrie.sql",
+  "database/migrations/0012_smiling_tattoo.sql",
+  "database/migrations/0013_confused_stephen_strange.sql",
 ] as const;
 
 async function applyAllMigrations(db: D1Database): Promise<void> {
@@ -214,6 +260,21 @@ async function execute(
   } else {
     await statement.run();
   }
+}
+
+async function expectExecuteFailure(
+  db: D1Database,
+  sql: string,
+  bindings: unknown[],
+  label: string,
+): Promise<void> {
+  let failure: unknown = null;
+  try {
+    await execute(db, sql, ...bindings);
+  } catch (error: unknown) {
+    failure = error;
+  }
+  assert(failure instanceof Error, label);
 }
 
 function emptyBatch(
@@ -310,6 +371,9 @@ function bcaEmail(options: {
   merchant?: string;
   date?: string;
   status?: string;
+  transferType?: string;
+  payAmount?: string;
+  adminFee?: string;
 }): string {
   const amount = options.amount ?? "IDR 125,000.00";
   const merchant = options.merchant ?? "PT Synthetic Merchant";
@@ -319,6 +383,9 @@ function bcaEmail(options: {
 <tr><td>Status</td><td>${status}</td></tr>
 <tr><td>Transaction Date</td><td>${date}</td></tr>
 <tr><td>Payment to</td><td>${merchant}</td></tr>
+${options.transferType === undefined ? "" : `<tr><td>Transfer Type</td><td>${options.transferType}</td></tr>`}
+${options.payAmount === undefined ? "" : `<tr><td>Pay Amount</td><td>${options.payAmount}</td></tr>`}
+${options.adminFee === undefined ? "" : `<tr><td>Admin Fee</td><td>${options.adminFee}</td></tr>`}
 <tr><td>Total Payment</td><td>${amount}</td></tr>
 <tr><td>Reference No.</td><td>${options.reference}</td></tr>
 </table></body></html>`;
@@ -462,7 +529,7 @@ async function runLegacyMigrationTest(): Promise<void> {
       "expense",
       50000,
       "IDR",
-      "Legacy Merchant",
+      "Legacy description",
       "Legacy Merchant",
       now,
       "gmail",
@@ -567,7 +634,7 @@ async function runLegacyMigrationTest(): Promise<void> {
 
     const transactionAfter = await queryOne<TransactionRow>(
       env.DB,
-      "SELECT id, user_id, category_id, raw_event_id, income_schedule_id, kind, amount, currency, description, merchant, posted_at, origin, external_ref, scheduled_for, created_at, updated_at, deleted_at FROM transactions WHERE id = ?",
+      "SELECT id, user_id, category_id, raw_event_id, income_schedule_id, kind, amount, currency, merchant, posted_at, origin, external_ref, scheduled_for, created_at, updated_at, deleted_at FROM transactions WHERE id = ?",
       transactionId,
     );
     assert(transactionAfter, "0008 dropped the legacy transaction");
@@ -675,6 +742,175 @@ async function runLegacyMigrationTest(): Promise<void> {
     );
     assert(lockTable, "0010 fetch lock table missing");
 
+    stage = "migration 0011";
+    await applyMigration(
+      env.DB,
+      "database/migrations/0011_careless_valkyrie.sql",
+    );
+    const descriptionColumn = await queryOne<{ name: string }>(
+      env.DB,
+      "SELECT name FROM pragma_table_info('transactions') WHERE name = 'description'",
+    );
+    expectEqual(descriptionColumn, null, "0011 description column remains");
+
+    stage = "migration 0012";
+    await applyMigration(
+      env.DB,
+      "database/migrations/0012_smiling_tattoo.sql",
+    );
+    const starterBalanceTable = await queryOne<{ name: string }>(
+      env.DB,
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'starter_balances'",
+    );
+    assert(starterBalanceTable, "0012 starter balance table missing");
+    const starterBalanceColumns = await queryAll<{
+      name: string;
+      notnull: number;
+      pk: number;
+    }>(
+      env.DB,
+      "SELECT name, \"notnull\", pk FROM pragma_table_info('starter_balances') ORDER BY cid",
+    );
+    expectJsonEqual(
+      starterBalanceColumns.map((column) => [
+        column.name,
+        column.notnull,
+        column.pk,
+      ]),
+      [
+        ["user_id", 1, 1],
+        ["currency", 1, 2],
+        ["starter_balance", 1, 0],
+        ["created_at", 1, 0],
+        ["updated_at", 1, 0],
+      ],
+      "0012 starter balance columns",
+    );
+
+    stage = "migration 0013";
+    await applyMigration(
+      env.DB,
+      "database/migrations/0013_confused_stephen_strange.sql",
+    );
+    const oldRawEventIndex = await queryOne<{ name: string }>(
+      env.DB,
+      "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'transactions_raw_event_unique'",
+    );
+    expectEqual(oldRawEventIndex, null, "0013 kept raw-event-only uniqueness");
+    const compositeIndex = await queryOne<{ name: string }>(
+      env.DB,
+      "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'transactions_raw_event_external_ref_unique'",
+    );
+    assert(compositeIndex, "0013 composite raw-event index missing");
+    const compositeColumns = await queryAll<{ name: string }>(
+      env.DB,
+      "SELECT name FROM pragma_index_info('transactions_raw_event_external_ref_unique') ORDER BY seqno",
+    );
+    expectJsonEqual(
+      compositeColumns.map((column) => column.name),
+      ["raw_event_id", "external_ref"],
+      "0013 composite index columns",
+    );
+    const preservedLegacyTransaction = await queryOne<{
+      id: string;
+      kind: string;
+      amount: number;
+      external_ref: string;
+    }>(
+      env.DB,
+      "SELECT id, kind, amount, external_ref FROM transactions WHERE id = ?",
+      transactionId,
+    );
+    expectJsonEqual(
+      preservedLegacyTransaction,
+      {
+        id: transactionId,
+        kind: "expense",
+        amount: 50000,
+        external_ref: "LEGACY-REF-1",
+      },
+      "0013 dropped or changed the legacy transaction",
+    );
+
+    const legacyTransferId = "legacy-transfer-id";
+    const insertLegacyTransfer = `
+      INSERT INTO transactions (
+        id, user_id, category_id, raw_event_id, income_schedule_id,
+        kind, amount, currency, merchant, posted_at, origin, external_ref,
+        scheduled_for, created_at, updated_at, deleted_at
+      ) VALUES (?, ?, NULL, ?, NULL, ?, ?, 'IDR', NULL, ?, ?, ?, NULL, ?, ?, NULL)
+    `;
+    await execute(
+      env.DB,
+      insertLegacyTransfer,
+      legacyTransferId,
+      userId,
+      rawId,
+      "transfer",
+      1000,
+      now,
+      "gmail",
+      "LEGACY-REF-2",
+      now,
+      now,
+    );
+    await expectExecuteFailure(
+      env.DB,
+      insertLegacyTransfer,
+      [
+        "legacy-duplicate-transfer-id",
+        userId,
+        rawId,
+        "transfer",
+        1000,
+        now,
+        "gmail",
+        "LEGACY-REF-2",
+        now,
+        now,
+      ],
+      "0013 allowed a duplicate raw-event/reference pair",
+    );
+    await expectExecuteFailure(
+      env.DB,
+      insertLegacyTransfer,
+      [
+        "legacy-manual-transfer-id",
+        userId,
+        null,
+        "transfer",
+        1000,
+        now,
+        "manual",
+        null,
+        now,
+        now,
+      ],
+      "0013 allowed a manual transfer",
+    );
+    await expectExecuteFailure(
+      env.DB,
+      insertLegacyTransfer,
+      [
+        "legacy-gmail-income-id",
+        userId,
+        rawId,
+        "income",
+        1000,
+        now,
+        "gmail",
+        "LEGACY-REF-3",
+        now,
+        now,
+      ],
+      "0013 allowed Gmail income",
+    );
+    await execute(
+      env.DB,
+      "DELETE FROM transactions WHERE id = ?",
+      legacyTransferId,
+    );
+
     stage = "legacy migration account listing";
     const service = createGmailService({ imapClient: new FakeImapClient() });
     const accounts = await service.list(env, userId);
@@ -766,6 +1002,11 @@ async function main(): Promise<void> {
 
     const app = createApp({ imapClient: fakeImap });
     const fetchService = createGmailService({ imapClient: fakeImap });
+    const balancesService = new BalancesService(createDatabase);
+    const cashflowService = new CashflowService(
+      createDatabase,
+      () => Date.parse("2026-02-05T23:00:00+07:00"),
+    );
     const responseTexts: string[] = [];
 
     const request = async <T = unknown>(
@@ -1439,6 +1680,13 @@ async function main(): Promise<void> {
       return batch(77, 106, 105, []);
     });
 
+    const cashflowBeforeFetchA = await cashflowService.getSummary(
+      env,
+      userA.id,
+      "today",
+      "IDR",
+    );
+    const balancesBeforeFetchA = await balancesService.list(env, userA.id);
     const expectedAccounts = await credentialCount();
     const fetchSummaryA = await fetchService.fetchAll(env);
     expectEqual(fetchSummaryA.accounts, expectedAccounts, "fetch A account count");
@@ -1469,7 +1717,7 @@ async function main(): Promise<void> {
     );
     assert(rawAEvent, "fetch A raw event missing");
     expectEqual(rawAEvent.status, "parsed", "fetch A raw status");
-    expectEqual(rawAEvent.parser_version, "bca-html-v2", "fetch A parser version");
+    expectEqual(rawAEvent.parser_version, "bca-html-v3", "fetch A parser version");
     assert(rawAEvent.processed_at, "fetch A processedAt missing");
     expectEqual(rawAEvent.error_reason, null, "fetch A error reason");
     assert(rawAEvent.raw_email, "fetch A raw email missing");
@@ -1490,7 +1738,7 @@ async function main(): Promise<void> {
 
     const transactionA = await queryOne<TransactionRow>(
       env.DB,
-      "SELECT id, user_id, category_id, raw_event_id, income_schedule_id, kind, amount, currency, description, merchant, posted_at, origin, external_ref, scheduled_for, created_at, updated_at, deleted_at FROM transactions WHERE user_id = ? AND external_ref = ?",
+      "SELECT id, user_id, category_id, raw_event_id, income_schedule_id, kind, amount, currency, merchant, posted_at, origin, external_ref, scheduled_for, created_at, updated_at, deleted_at FROM transactions WHERE user_id = ? AND external_ref = ?",
       userA.id,
       "BCA-REF-FETCH-A",
     );
@@ -1503,11 +1751,6 @@ async function main(): Promise<void> {
       transactionA.merchant,
       "PT Synthetic Merchant",
       "fetch A transaction merchant",
-    );
-    expectEqual(
-      transactionA.description,
-      "PT Synthetic Merchant",
-      "fetch A transaction description",
     );
     expectEqual(
       transactionA.posted_at,
@@ -1523,6 +1766,34 @@ async function main(): Promise<void> {
     expectEqual(transactionA.income_schedule_id, null, "fetch A schedule");
     expectEqual(transactionA.scheduled_for, null, "fetch A scheduledFor");
     expectEqual(transactionA.deleted_at, null, "fetch A deletedAt");
+    const balancesAfterFetchA = await balancesService.list(env, userA.id);
+    expectFetchedExpenseBalanceDelta(
+      balancesBeforeFetchA,
+      balancesAfterFetchA,
+      125_000,
+      "fetch A",
+    );
+    const cashflowAfterFetchA = await cashflowService.getSummary(
+      env,
+      userA.id,
+      "today",
+      "IDR",
+    );
+    expectEqual(
+      cashflowAfterFetchA.currency,
+      "IDR",
+      "fetch A cashflow currency",
+    );
+    expectEqual(
+      cashflowAfterFetchA.spending - cashflowBeforeFetchA.spending,
+      125_000,
+      "fetch A cashflow spending delta",
+    );
+    expectEqual(
+      cashflowAfterFetchA.income,
+      cashflowBeforeFetchA.income,
+      "fetch A cashflow income changed",
+    );
 
     const cursorA = await syncRow(userA.id, "gmail:fetch-a@example.test");
     assert(cursorA, "fetch A cursor missing");
@@ -1562,6 +1833,219 @@ async function main(): Promise<void> {
       "BCA-REF-FETCH-A",
     );
     expectEqual(transactionACount?.count, 1, "fetch A duplicated transaction");
+    expectJsonEqual(
+      await balancesService.list(env, userA.id),
+      balancesAfterFetchA,
+      "fetch A repeat fetch changed balances",
+    );
+    expectJsonEqual(
+      await cashflowService.getSummary(env, userA.id, "today", "IDR"),
+      cashflowAfterFetchA,
+      "fetch A repeat fetch changed cashflow",
+    );
+
+    stage = "fetch wallet transfer";
+    await fetchService.connect(env, userA.id, {
+      email: "fetch-wallet@example.test",
+      appPassword: "wallet-app-password",
+    });
+    const walletEmail = bcaEmail({
+      reference: "BCA-REF-WALLET",
+      merchant: "Gopay",
+      amount: "IDR 101,000.00",
+      transferType: "Transfer to BCA Virtual Account",
+      payAmount: "IDR 100,000.00",
+      adminFee: "IDR 1,000.00",
+    });
+    let walletCalls = 0;
+    fakeImap.setFetchHandler("fetch-wallet@example.test", () => {
+      walletCalls += 1;
+      if (walletCalls === 1) {
+        return batch(88, 502, 501, [{ uid: 501, rawEmail: walletEmail }]);
+      }
+      return batch(88, 502, 505, []);
+    });
+
+    const balancesBeforeWallet = await balancesService.list(env, userA.id);
+    const cashflowBeforeWallet = await cashflowService.getSummary(
+      env,
+      userA.id,
+      "today",
+      "IDR",
+    );
+    const walletSummary = await fetchService.fetchAll(env);
+    expectEqual(walletSummary.messages, 1, "wallet message count");
+    expectEqual(walletSummary.failed, 0, "wallet failed count");
+    const walletRaw = await queryOne<RawEventRow>(
+      env.DB,
+      "SELECT id, user_id, source, external_id, received_at, raw_email, status, parser_version, error_reason, processed_at, created_at FROM raw_events WHERE user_id = ? AND source = ? AND external_id = ?",
+      userA.id,
+      "gmail:fetch-wallet@example.test",
+      "88:501",
+    );
+    assert(walletRaw, "wallet raw event missing");
+    expectEqual(walletRaw.status, "parsed", "wallet raw status");
+    expectEqual(walletRaw.parser_version, "bca-html-v3", "wallet parser version");
+    const walletRows = await queryAll<TransactionRow>(
+      env.DB,
+      "SELECT id, user_id, category_id, raw_event_id, income_schedule_id, kind, amount, currency, merchant, posted_at, origin, external_ref, scheduled_for, created_at, updated_at, deleted_at FROM transactions WHERE raw_event_id = ? ORDER BY external_ref",
+      walletRaw.id,
+    );
+    expectEqual(walletRows.length, 2, "wallet transaction count");
+    const walletPrincipal = walletRows.find(
+      (row) => row.external_ref === "BCA-REF-WALLET",
+    );
+    const walletFee = walletRows.find(
+      (row) => row.external_ref === "BCA-REF-WALLET:admin-fee",
+    );
+    assert(walletPrincipal, "wallet principal missing");
+    assert(walletFee, "wallet admin fee missing");
+    expectEqual(walletPrincipal.kind, "transfer", "wallet principal kind");
+    expectEqual(walletPrincipal.amount, 100_000, "wallet principal amount");
+    expectEqual(walletPrincipal.merchant, "Gopay", "wallet principal merchant");
+    expectEqual(walletFee.kind, "expense", "wallet fee kind");
+    expectEqual(walletFee.amount, 1_000, "wallet fee amount");
+    expectEqual(walletFee.merchant, "Gopay admin fee", "wallet fee merchant");
+    assert(
+      walletPrincipal.id !== walletFee.id,
+      "wallet rows share a transaction ID",
+    );
+    expectEqual(
+      walletPrincipal.created_at,
+      walletFee.created_at,
+      "wallet createdAt timestamps differ",
+    );
+    expectEqual(
+      walletPrincipal.created_at,
+      walletRaw.processed_at,
+      "wallet raw processedAt differs from transaction createdAt",
+    );
+    expectEqual(
+      walletPrincipal.updated_at,
+      walletRaw.processed_at,
+      "wallet raw processedAt differs from transaction updatedAt",
+    );
+    const balancesAfterWallet = await balancesService.list(env, userA.id);
+    expectFetchedExpenseBalanceDelta(
+      balancesBeforeWallet,
+      balancesAfterWallet,
+      1_000,
+      "wallet admin fee",
+    );
+    const cashflowAfterWallet = await cashflowService.getSummary(
+      env,
+      userA.id,
+      "today",
+      "IDR",
+    );
+    expectEqual(
+      cashflowAfterWallet.spending - cashflowBeforeWallet.spending,
+      1_000,
+      "wallet cashflow fee delta",
+    );
+    expectEqual(
+      cashflowAfterWallet.income,
+      cashflowBeforeWallet.income,
+      "wallet cashflow income changed",
+    );
+
+    const walletRepeatSummary = await fetchService.fetchAll(env);
+    expectEqual(walletRepeatSummary.messages, 0, "wallet repeat message count");
+    expectJsonEqual(
+      await queryAll<TransactionRow>(
+        env.DB,
+        "SELECT id, user_id, category_id, raw_event_id, income_schedule_id, kind, amount, currency, merchant, posted_at, origin, external_ref, scheduled_for, created_at, updated_at, deleted_at FROM transactions WHERE raw_event_id = ? ORDER BY external_ref",
+        walletRaw.id,
+      ),
+      walletRows,
+      "wallet repeat changed transactions",
+    );
+
+    stage = "wallet sync atomicity";
+    const atomicRawId = crypto.randomUUID();
+    const atomicOldId = crypto.randomUUID();
+    const atomicEmail = bcaEmail({
+      reference: "BCA-REF-ATOMIC-NEW",
+      amount: "IDR 888.00",
+    });
+    await execute(
+      env.DB,
+      "INSERT INTO raw_events (id, user_id, source, external_id, received_at, raw_email, status, parser_version, error_reason, processed_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      atomicRawId,
+      userA.id,
+      "gmail:fetch-wallet@example.test",
+      "atomic:1",
+      nowAt,
+      await encryptSecret(
+        atomicEmail,
+        GMAIL_TOKEN_ENCRYPTION_KEY,
+        `gmail-raw-event:${atomicRawId}`,
+      ),
+      "failed",
+      null,
+      "bca_email_parse_failed",
+      null,
+      nowAt,
+    );
+    await execute(
+      env.DB,
+      "INSERT INTO transactions (id, user_id, category_id, raw_event_id, income_schedule_id, kind, amount, currency, merchant, posted_at, origin, external_ref, scheduled_for, created_at, updated_at, deleted_at) VALUES (?, ?, NULL, ?, NULL, 'expense', 777, 'IDR', 'Atomic Old', ?, 'gmail', 'BCA-REF-ATOMIC-OLD', NULL, ?, ?, NULL)",
+      atomicOldId,
+      userA.id,
+      atomicRawId,
+      nowAt,
+      nowAt,
+      nowAt,
+    );
+    const atomicBefore = await queryOne<TransactionRow>(
+      env.DB,
+      "SELECT id, user_id, category_id, raw_event_id, income_schedule_id, kind, amount, currency, merchant, posted_at, origin, external_ref, scheduled_for, created_at, updated_at, deleted_at FROM transactions WHERE id = ?",
+      atomicOldId,
+    );
+    assert(atomicBefore, "atomic fixture old transaction missing");
+    const balancesBeforeAtomic = await balancesService.list(env, userA.id);
+    await execute(
+      env.DB,
+      "CREATE TRIGGER fail_wallet_sync BEFORE INSERT ON transactions WHEN NEW.external_ref = 'BCA-REF-ATOMIC-NEW' BEGIN SELECT RAISE(ABORT, 'forced sync failure'); END",
+    );
+    await fetchService.fetchAll(env);
+    expectJsonEqual(
+      await queryOne<TransactionRow>(
+        env.DB,
+        "SELECT id, user_id, category_id, raw_event_id, income_schedule_id, kind, amount, currency, merchant, posted_at, origin, external_ref, scheduled_for, created_at, updated_at, deleted_at FROM transactions WHERE id = ?",
+        atomicOldId,
+      ),
+      atomicBefore,
+      "failed sync deleted or changed the old transaction",
+    );
+    expectEqual(
+      await queryOne<CountRow>(
+        env.DB,
+        "SELECT COUNT(*) AS count FROM transactions WHERE external_ref = 'BCA-REF-ATOMIC-NEW'",
+      ).then((row) => row?.count),
+      0,
+      "failed sync inserted the new transaction",
+    );
+    expectJsonEqual(
+      await balancesService.list(env, userA.id),
+      balancesBeforeAtomic,
+      "failed sync changed balances",
+    );
+    const atomicRaw = await queryOne<RawEventRow>(
+      env.DB,
+      "SELECT id, user_id, source, external_id, received_at, raw_email, status, parser_version, error_reason, processed_at, created_at FROM raw_events WHERE id = ?",
+      atomicRawId,
+    );
+    assert(atomicRaw, "atomic raw event missing");
+    expectEqual(atomicRaw.status, "failed", "atomic raw status");
+    expectEqual(
+      atomicRaw.error_reason,
+      "transaction_store_failed",
+      "atomic raw error reason",
+    );
+    await execute(env.DB, "DROP TRIGGER fail_wallet_sync");
+    await execute(env.DB, "DELETE FROM transactions WHERE id = ?", atomicOldId);
+    await execute(env.DB, "DELETE FROM raw_events WHERE id = ?", atomicRawId);
 
     stage = "fetch irrelevant and retry";
     const fetchAccountMixed = await fetchService.connect(env, userA.id, {
@@ -1626,7 +2110,7 @@ async function main(): Promise<void> {
       "bca_email_parse_failed",
       "failed parse reason",
     );
-    expectEqual(failedRaw.parser_version, null, "failed parse parser version");
+    expectEqual(failedRaw.parser_version, "bca-html-v3", "failed parse parser version");
     expectEqual(failedRaw.processed_at, null, "failed parse processedAt");
     assert(failedRaw.raw_email, "failed parse raw email discarded");
     expectEqual(
@@ -1669,7 +2153,7 @@ async function main(): Promise<void> {
     expectEqual(retriedRaw.status, "parsed", "retried raw status");
     expectEqual(
       retriedRaw.parser_version,
-      "bca-html-v2",
+      "bca-html-v3",
       "retried raw parser version",
     );
     assert(retriedRaw.processed_at, "retried raw processedAt missing");
@@ -1677,7 +2161,7 @@ async function main(): Promise<void> {
 
     const retryTransaction = await queryOne<TransactionRow>(
       env.DB,
-      "SELECT id, user_id, category_id, raw_event_id, income_schedule_id, kind, amount, currency, description, merchant, posted_at, origin, external_ref, scheduled_for, created_at, updated_at, deleted_at FROM transactions WHERE user_id = ? AND external_ref = ?",
+      "SELECT id, user_id, category_id, raw_event_id, income_schedule_id, kind, amount, currency, merchant, posted_at, origin, external_ref, scheduled_for, created_at, updated_at, deleted_at FROM transactions WHERE user_id = ? AND external_ref = ?",
       userA.id,
       "BCA-REF-RETRY",
     );
@@ -1854,52 +2338,98 @@ async function main(): Promise<void> {
     const okRow = await accountRow(okAccount.id);
     expectEqual(okRow.gmail_address, "fetch-ok@example.test", "ok account email");
 
-    stage = "non-transaction retry exclusion";
+    stage = "non-transaction replay";
     const notRetryId = crypto.randomUUID();
-    const notRetryEmail = bcaEmail({
-      reference: "BCA-REF-NOT-RETRY",
-      amount: "IDR 7,000.00",
-    });
-    await execute(
-      env.DB,
-      "INSERT INTO raw_events (id, user_id, source, external_id, received_at, raw_email, status, parser_version, error_reason, processed_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      notRetryId,
-      userA.id,
-      "gmail:fetch-ok@example.test",
-      "120:999",
-      nowIso(),
-      await encryptSecret(
-        notRetryEmail,
-        GMAIL_TOKEN_ENCRYPTION_KEY,
-        `gmail-raw-event:${notRetryId}`,
-      ),
-      "failed",
-      null,
-      "bca_email_not_transaction",
-      null,
-      nowIso(),
+    const staleNotTransactionId = crypto.randomUUID();
+    const staleNotTransactionRef = "BCA-REF-REPLAY-NOT-RETRY";
+    for (const fixture of [
+      {
+        id: notRetryId,
+        externalId: "120:999",
+        rawEmail: irrelevantEmail(),
+      },
+      {
+        id: staleNotTransactionId,
+        externalId: "120:1000",
+        rawEmail: bcaEmail({
+          reference: staleNotTransactionRef,
+          amount: "IDR 7,000.00",
+        }),
+      },
+    ]) {
+      await execute(
+        env.DB,
+        "INSERT INTO raw_events (id, user_id, source, external_id, received_at, raw_email, status, parser_version, error_reason, processed_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        fixture.id,
+        userA.id,
+        "gmail:fetch-ok@example.test",
+        fixture.externalId,
+        nowIso(),
+        await encryptSecret(
+          fixture.rawEmail,
+          GMAIL_TOKEN_ENCRYPTION_KEY,
+          `gmail-raw-event:${fixture.id}`,
+        ),
+        "failed",
+        null,
+        "bca_email_not_transaction",
+        null,
+        nowIso(),
+      );
+    }
+    const nonTransactionSummary = await fetchService.fetchAll(env);
+    expectEqual(
+      nonTransactionSummary.messages,
+      0,
+      "global replay changed message summary",
     );
-    await fetchService.fetchAll(env);
     const notRetried = await queryOne<RawEventRow>(
       env.DB,
       "SELECT id, user_id, source, external_id, received_at, raw_email, status, parser_version, error_reason, processed_at, created_at FROM raw_events WHERE id = ?",
       notRetryId,
     );
     assert(notRetried, "non-transaction raw event disappeared");
-    expectEqual(notRetried.status, "failed", "non-transaction retry status");
+    expectEqual(notRetried.status, "failed", "non-transaction replay status");
     expectEqual(
       notRetried.error_reason,
       "bca_email_not_transaction",
-      "non-transaction retry reason",
+      "non-transaction replay reason",
     );
-    expectEqual(notRetried.parser_version, null, "non-transaction parser version");
-    const notRetryTransaction = await queryOne<CountRow>(
+    expectEqual(
+      notRetried.parser_version,
+      "bca-html-v3",
+      "non-transaction parser version",
+    );
+    expectEqual(
+      await queryOne<CountRow>(
+        env.DB,
+        "SELECT COUNT(*) AS count FROM transactions WHERE raw_event_id = ?",
+        notRetryId,
+      ).then((row) => row?.count),
+      0,
+      "irrelevant replay inserted a transaction",
+    );
+    const staleNotTransaction = await queryOne<RawEventRow>(
       env.DB,
-      "SELECT COUNT(*) AS count FROM transactions WHERE user_id = ? AND external_ref = ?",
-      userA.id,
-      "BCA-REF-NOT-RETRY",
+      "SELECT id, user_id, source, external_id, received_at, raw_email, status, parser_version, error_reason, processed_at, created_at FROM raw_events WHERE id = ?",
+      staleNotTransactionId,
     );
-    expectEqual(notRetryTransaction?.count, 0, "non-transaction retry transaction");
+    assert(staleNotTransaction, "stale valid raw event disappeared");
+    expectEqual(staleNotTransaction.status, "parsed", "stale valid raw status");
+    expectEqual(
+      staleNotTransaction.parser_version,
+      "bca-html-v3",
+      "stale valid parser version",
+    );
+    const staleNotTransactionRow = await queryOne<TransactionRow>(
+      env.DB,
+      "SELECT id, user_id, category_id, raw_event_id, income_schedule_id, kind, amount, currency, merchant, posted_at, origin, external_ref, scheduled_for, created_at, updated_at, deleted_at FROM transactions WHERE raw_event_id = ? AND external_ref = ?",
+      staleNotTransactionId,
+      staleNotTransactionRef,
+    );
+    assert(staleNotTransactionRow, "status-agnostic replay did not parse valid email");
+    expectEqual(staleNotTransactionRow.kind, "expense", "stale valid kind");
+    expectEqual(staleNotTransactionRow.amount, 7_000, "stale valid amount");
 
     stage = "fetch lock";
     const fetchStarted = Promise.withResolvers<void>();
@@ -1952,6 +2482,442 @@ async function main(): Promise<void> {
       "SELECT owner FROM gmail_fetch_lock WHERE id = 'default'",
     );
     expectEqual(staleLock, null, "stale takeover lock release");
+
+    stage = "global replay fixtures";
+    const insertReplayRaw = async (options: {
+      id: string;
+      userId?: string;
+      source: string;
+      externalId: string;
+      rawEmail: string;
+      status: "received" | "parsed" | "failed";
+      parserVersion: string | null;
+      errorReason?: string | null;
+      processedAt?: string | null;
+      createdAt: string;
+    }): Promise<void> => {
+      await execute(
+        env.DB,
+        "INSERT INTO raw_events (id, user_id, source, external_id, received_at, raw_email, status, parser_version, error_reason, processed_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        options.id,
+        options.userId ?? userA.id,
+        options.source,
+        options.externalId,
+        options.createdAt,
+        await encryptSecret(
+          options.rawEmail,
+          GMAIL_TOKEN_ENCRYPTION_KEY,
+          `gmail-raw-event:${options.id}`,
+        ),
+        options.status,
+        options.parserVersion,
+        options.errorReason ?? null,
+        options.processedAt ?? null,
+        options.createdAt,
+      );
+    };
+    const insertReplayExpense = async (options: {
+      id?: string;
+      userId?: string;
+      rawEventId: string;
+      amount: number;
+      externalRef: string;
+      merchant?: string;
+      postedAt?: string;
+      createdAt?: string;
+    }): Promise<string> => {
+      const id = options.id ?? crypto.randomUUID();
+      const createdAt = options.createdAt ?? nowAt;
+      await execute(
+        env.DB,
+        "INSERT INTO transactions (id, user_id, category_id, raw_event_id, income_schedule_id, kind, amount, currency, merchant, posted_at, origin, external_ref, scheduled_for, created_at, updated_at, deleted_at) VALUES (?, ?, NULL, ?, NULL, 'expense', ?, 'IDR', ?, ?, 'gmail', ?, NULL, ?, ?, NULL)",
+        id,
+        options.userId ?? userA.id,
+        options.rawEventId,
+        options.amount,
+        options.merchant ?? "PT Synthetic Merchant",
+        options.postedAt ?? "2026-02-05T07:03:09.000Z",
+        options.externalRef,
+        createdAt,
+        createdAt,
+      );
+      return id;
+    };
+    const getReplayRaw = async (id: string): Promise<RawEventRow | null> =>
+      queryOne<RawEventRow>(
+        env.DB,
+        "SELECT id, user_id, source, external_id, received_at, raw_email, status, parser_version, error_reason, processed_at, created_at FROM raw_events WHERE id = ?",
+        id,
+      );
+    const getReplayTransactions = async (
+      rawEventId: string,
+    ): Promise<TransactionRow[]> =>
+      queryAll<TransactionRow>(
+        env.DB,
+        "SELECT id, user_id, category_id, raw_event_id, income_schedule_id, kind, amount, currency, merchant, posted_at, origin, external_ref, scheduled_for, created_at, updated_at, deleted_at FROM transactions WHERE raw_event_id = ? ORDER BY external_ref",
+        rawEventId,
+      );
+
+    stage = "global replay wallet conversion";
+    const conversionRawId = crypto.randomUUID();
+    const conversionRef = "BCA-REF-REPLAY-WALLET";
+    const conversionCreatedAt = "2024-01-01T00:00:00.000Z";
+    await insertReplayRaw({
+      id: conversionRawId,
+      source: "replay:conversion",
+      externalId: "conversion:1",
+      rawEmail: bcaEmail({
+        reference: conversionRef,
+        merchant: "Gopay",
+        amount: "IDR 101,000.00",
+        transferType: "Transfer to BCA Virtual Account",
+        payAmount: "IDR 100,000.00",
+        adminFee: "IDR 1,000.00",
+      }),
+      status: "parsed",
+      parserVersion: "bca-html-v2",
+      processedAt: conversionCreatedAt,
+      createdAt: conversionCreatedAt,
+    });
+    const conversionOldId = await insertReplayExpense({
+      rawEventId: conversionRawId,
+      amount: 101_000,
+      externalRef: conversionRef,
+      merchant: "Gopay",
+      createdAt: conversionCreatedAt,
+    });
+    const balancesBeforeConversion = await balancesService.list(env, userA.id);
+    const cashflowBeforeConversion = await cashflowService.getSummary(
+      env,
+      userA.id,
+      "today",
+      "IDR",
+    );
+    await fetchService.fetchAll(env);
+    const conversionRaw = await getReplayRaw(conversionRawId);
+    assert(conversionRaw, "conversion raw event missing");
+    expectEqual(conversionRaw.status, "parsed", "conversion raw status");
+    expectEqual(
+      conversionRaw.parser_version,
+      "bca-html-v3",
+      "conversion parser version",
+    );
+    const conversionFirstRows = await getReplayTransactions(conversionRawId);
+    expectEqual(conversionFirstRows.length, 2, "conversion transaction count");
+    const conversionPrincipal = conversionFirstRows.find(
+      (row) => row.external_ref === conversionRef,
+    );
+    const conversionFee = conversionFirstRows.find(
+      (row) => row.external_ref === `${conversionRef}:admin-fee`,
+    );
+    assert(conversionPrincipal, "conversion principal missing");
+    assert(conversionFee, "conversion fee missing");
+    expectEqual(conversionPrincipal.id, conversionOldId, "conversion changed principal ID");
+    expectEqual(
+      conversionPrincipal.created_at,
+      conversionCreatedAt,
+      "conversion changed principal createdAt",
+    );
+    expectEqual(conversionPrincipal.kind, "transfer", "conversion principal kind");
+    expectEqual(conversionPrincipal.amount, 100_000, "conversion principal amount");
+    assert(
+      conversionPrincipal.updated_at !== conversionCreatedAt,
+      "conversion did not update changed principal",
+    );
+    expectEqual(conversionFee.kind, "expense", "conversion fee kind");
+    expectEqual(conversionFee.amount, 1_000, "conversion fee amount");
+    const conversionBalanceBefore = balancesBeforeConversion.find(
+      (balance) => balance.currency === "IDR",
+    );
+    const conversionBalanceAfter = (await balancesService.list(env, userA.id)).find(
+      (balance) => balance.currency === "IDR",
+    );
+    assert(conversionBalanceBefore && conversionBalanceAfter, "conversion IDR balance missing");
+    expectEqual(
+      conversionBalanceAfter.currentBalance -
+        conversionBalanceBefore.currentBalance,
+      100_000,
+      "conversion balance delta",
+    );
+    const cashflowAfterConversion = await cashflowService.getSummary(
+      env,
+      userA.id,
+      "today",
+      "IDR",
+    );
+    expectEqual(
+      cashflowAfterConversion.spending - cashflowBeforeConversion.spending,
+      -100_000,
+      "conversion cashflow delta",
+    );
+
+    await execute(
+      env.DB,
+      "UPDATE raw_events SET parser_version = 'bca-html-v2' WHERE id = ?",
+      conversionRawId,
+    );
+    await fetchService.fetchAll(env);
+    expectJsonEqual(
+      await getReplayTransactions(conversionRawId),
+      conversionFirstRows,
+      "second conversion replay changed transactions",
+    );
+
+    stage = "global replay unchanged expense";
+    const unchangedRawId = crypto.randomUUID();
+    const unchangedCreatedAt = "2024-01-02T00:00:00.000Z";
+    await insertReplayRaw({
+      id: unchangedRawId,
+      source: "replay:unchanged",
+      externalId: "unchanged:1",
+      rawEmail: bcaEmail({ reference: "BCA-REF-REPLAY-UNCHANGED" }),
+      status: "parsed",
+      parserVersion: "bca-html-v2",
+      processedAt: unchangedCreatedAt,
+      createdAt: unchangedCreatedAt,
+    });
+    await insertReplayExpense({
+      rawEventId: unchangedRawId,
+      amount: 125_000,
+      externalRef: "BCA-REF-REPLAY-UNCHANGED",
+      createdAt: unchangedCreatedAt,
+    });
+    const unchangedBefore = await getReplayTransactions(unchangedRawId);
+    await fetchService.fetchAll(env);
+    expectJsonEqual(
+      await getReplayTransactions(unchangedRawId),
+      unchangedBefore,
+      "unchanged replay modified transaction timestamps or values",
+    );
+    const unchangedRaw = await getReplayRaw(unchangedRawId);
+    assert(unchangedRaw, "unchanged raw event missing");
+    expectEqual(unchangedRaw.parser_version, "bca-html-v3", "unchanged parser version");
+    assert(
+      unchangedRaw.processed_at !== unchangedCreatedAt,
+      "unchanged replay did not update raw metadata",
+    );
+
+    stage = "global replay failure preservation";
+    const malformedReplayId = crypto.randomUUID();
+    const afterFailureRawId = crypto.randomUUID();
+    const malformedCreatedAt = "2024-01-03T00:00:00.000Z";
+    await insertReplayRaw({
+      id: malformedReplayId,
+      source: "replay:malformed",
+      externalId: "malformed:1",
+      rawEmail: bcaEmail({
+        reference: "BCA-REF-REPLAY-MALFORMED",
+        merchant: "Gopay",
+        amount: "IDR 50,500.00",
+        transferType: "Transfer to BCA Virtual Account",
+        adminFee: "IDR 500.00",
+      }),
+      status: "parsed",
+      parserVersion: "bca-html-v2",
+      processedAt: malformedCreatedAt,
+      createdAt: malformedCreatedAt,
+    });
+    await insertReplayExpense({
+      rawEventId: malformedReplayId,
+      amount: 50_500,
+      externalRef: "BCA-REF-REPLAY-MALFORMED",
+      merchant: "Gopay",
+      createdAt: malformedCreatedAt,
+    });
+    const malformedBefore = await getReplayTransactions(malformedReplayId);
+    await insertReplayRaw({
+      id: afterFailureRawId,
+      source: "replay:malformed",
+      externalId: "malformed:2",
+      rawEmail: bcaEmail({ reference: "BCA-REF-AFTER-FAILURE" }),
+      status: "received",
+      parserVersion: null,
+      createdAt: "2024-01-04T00:00:00.000Z",
+    });
+    await fetchService.fetchAll(env);
+    expectJsonEqual(
+      await getReplayTransactions(malformedReplayId),
+      malformedBefore,
+      "malformed replay changed the old transaction",
+    );
+    const malformedRaw = await getReplayRaw(malformedReplayId);
+    assert(malformedRaw, "malformed replay raw event missing");
+    expectEqual(malformedRaw.status, "failed", "malformed replay status");
+    expectEqual(
+      malformedRaw.parser_version,
+      "bca-html-v3",
+      "malformed replay parser version",
+    );
+    expectEqual(
+      malformedRaw.error_reason,
+      "bca_email_parse_failed",
+      "malformed replay error",
+    );
+    const afterFailureRaw = await getReplayRaw(afterFailureRawId);
+    assert(afterFailureRaw, "row after failure was not attempted");
+    expectEqual(afterFailureRaw.status, "parsed", "row after failure status");
+    expectEqual(
+      await queryOne<CountRow>(
+        env.DB,
+        "SELECT COUNT(*) AS count FROM transactions WHERE raw_event_id = ?",
+        afterFailureRawId,
+      ).then((row) => row?.count),
+      1,
+      "replay stopped after a failure",
+    );
+
+    stage = "global replay batch matrix";
+    const activeReplayId = crypto.randomUUID();
+    await insertReplayRaw({
+      id: activeReplayId,
+      source: "gmail:fetch-ok@example.test",
+      externalId: "replay-active:1",
+      rawEmail: bcaEmail({
+        reference: "BCA-REF-REPLAY-ACTIVE",
+        amount: "IDR 125.000,00",
+      }),
+      status: "failed",
+      parserVersion: "bca-html-v3",
+      errorReason: "bca_email_parse_failed",
+      createdAt: "2000-01-01T00:00:00.000Z",
+    });
+    for (let index = 0; index < 50; index += 1) {
+      await insertReplayRaw({
+        id: crypto.randomUUID(),
+        source: "replay:current",
+        externalId: `current:${index}`,
+        rawEmail: bcaEmail({ reference: `REPLAY-CURRENT-${index}` }),
+        status: "failed",
+        parserVersion: "bca-html-v3",
+        errorReason: "stale_replay",
+        createdAt: isoFromEpoch(Date.UTC(2001, 0, 1) + index * 1000),
+      });
+    }
+    for (let index = 0; index < 51; index += 1) {
+      const status =
+        index % 3 === 0
+          ? "received"
+          : index % 3 === 1
+            ? "failed"
+            : "parsed";
+      const createdAt = isoFromEpoch(Date.UTC(2002, 0, 1) + index * 1000);
+      await insertReplayRaw({
+        id: crypto.randomUUID(),
+        userId: index === 50 ? userB.id : userA.id,
+        source: "replay:batch",
+        externalId: `batch:${index}`,
+        rawEmail: bcaEmail({ reference: `REPLAY-BATCH-${index}` }),
+        status,
+        parserVersion: status === "received" ? null : "bca-html-v2",
+        errorReason: status === "failed" ? "stale_replay" : null,
+        processedAt: status === "parsed" ? createdAt : null,
+        createdAt,
+      });
+    }
+    const replayedRawCount = async (): Promise<number> => {
+      const row = await queryOne<CountRow>(
+        env.DB,
+        "SELECT COUNT(*) AS count FROM raw_events WHERE source = 'replay:batch' AND status = 'parsed' AND parser_version = 'bca-html-v3'",
+      );
+      assert(row, "missing replay raw count");
+      return row.count;
+    };
+    const replayedTransactionCount = async (): Promise<number> => {
+      const row = await queryOne<CountRow>(
+        env.DB,
+        "SELECT COUNT(*) AS count FROM transactions WHERE external_ref LIKE 'REPLAY-BATCH-%'",
+      );
+      assert(row, "missing replay transaction count");
+      return row.count;
+    };
+
+    const firstReplaySummary = await fetchService.fetchAll(env);
+    expectEqual(firstReplaySummary.messages, 0, "first replay message count");
+    expectEqual(await replayedRawCount(), 50, "first replay raw batch size");
+    expectEqual(
+      await replayedTransactionCount(),
+      50,
+      "first replay transaction batch size",
+    );
+    const activeAfterFirst = await getReplayRaw(activeReplayId);
+    assert(activeAfterFirst, "active replay raw event missing");
+    expectEqual(activeAfterFirst.status, "failed", "active retry status");
+    expectEqual(
+      activeAfterFirst.parser_version,
+      "bca-html-v3",
+      "account retry erased the current parser marker",
+    );
+
+    await execute(
+      env.DB,
+      "UPDATE raw_events SET raw_email = ? WHERE id = ?",
+      await encryptSecret(
+        bcaEmail({
+          reference: "BCA-REF-REPLAY-ACTIVE",
+          amount: "IDR 4,000.00",
+        }),
+        GMAIL_TOKEN_ENCRYPTION_KEY,
+        `gmail-raw-event:${activeReplayId}`,
+      ),
+      activeReplayId,
+    );
+    const secondReplaySummary = await fetchService.fetchAll(env);
+    expectEqual(secondReplaySummary.messages, 1, "active account retry count");
+    expectEqual(await replayedRawCount(), 51, "second replay raw batch size");
+    expectEqual(
+      await replayedTransactionCount(),
+      51,
+      "second replay transaction batch size",
+    );
+    const activeAfterSecond = await getReplayRaw(activeReplayId);
+    assert(activeAfterSecond, "active retry raw event disappeared");
+    expectEqual(activeAfterSecond.status, "parsed", "current failure was not retried");
+    expectEqual(
+      await queryOne<CountRow>(
+        env.DB,
+        "SELECT COUNT(*) AS count FROM transactions WHERE external_ref = 'BCA-REF-REPLAY-ACTIVE'",
+      ).then((row) => row?.count),
+      1,
+      "active account retry did not insert its transaction",
+    );
+    const crossUserReplay = await queryOne<{ user_id: string }>(
+      env.DB,
+      "SELECT user_id FROM transactions WHERE external_ref = 'REPLAY-BATCH-50'",
+    );
+    expectEqual(crossUserReplay?.user_id, userB.id, "global replay skipped another user");
+
+    const thirdReplaySummary = await fetchService.fetchAll(env);
+    expectEqual(thirdReplaySummary.messages, 0, "third replay message count");
+    expectEqual(await replayedRawCount(), 51, "third replay attempted more rows");
+    expectEqual(
+      await replayedTransactionCount(),
+      51,
+      "third replay inserted more transactions",
+    );
+    for (const summary of [
+      firstReplaySummary,
+      secondReplaySummary,
+      thirdReplaySummary,
+    ]) {
+      expectJsonEqual(
+        Object.keys(summary).sort(),
+        ["accounts", "failed", "lockSkipped", "messages"],
+        "replay changed fetch summary shape",
+      );
+    }
+    const currentFailureCount = await queryOne<CountRow>(
+      env.DB,
+      "SELECT COUNT(*) AS count FROM raw_events WHERE source = 'replay:current' AND status = 'failed' AND parser_version = 'bca-html-v3'",
+    );
+    expectEqual(currentFailureCount?.count, 50, "current failures consumed replay slots");
+    expectEqual(
+      await queryOne<CountRow>(
+        env.DB,
+        "SELECT COUNT(*) AS count FROM transactions WHERE external_ref LIKE 'REPLAY-CURRENT-%'",
+      ).then((row) => row?.count),
+      0,
+      "global replay retried current-version failures",
+    );
 
     stage = "response redaction";
     const storedCiphertexts = await queryAll<{ app_password_enc: string | null }>(

@@ -32,7 +32,6 @@ export const transactions = sqliteTable(
     kind: text("kind").notNull(),
     amount: integer("amount").notNull(),
     currency: text("currency").notNull().default("IDR"),
-    description: text("description").notNull(),
     merchant: text("merchant"),
     postedAt: text("posted_at").notNull(),
     origin: text("origin").notNull(),
@@ -46,9 +45,11 @@ export const transactions = sqliteTable(
     uniqueIndex("transactions_user_external_ref_unique")
       .on(table.userId, table.externalRef)
       .where(sql`${table.externalRef} is not null`),
-    uniqueIndex("transactions_raw_event_unique")
-      .on(table.rawEventId)
-      .where(sql`${table.rawEventId} is not null`),
+    uniqueIndex("transactions_raw_event_external_ref_unique")
+      .on(table.rawEventId, table.externalRef)
+      .where(
+        sql`${table.rawEventId} is not null and ${table.externalRef} is not null`,
+      ),
     uniqueIndex("transactions_schedule_occurrence_unique")
       .on(table.incomeScheduleId, table.scheduledFor)
       .where(sql`${table.incomeScheduleId} is not null`),
@@ -61,7 +62,7 @@ export const transactions = sqliteTable(
     index("transactions_user_category_idx").on(table.userId, table.categoryId),
     check(
       "transactions_kind_check",
-      sql`${table.kind} in ('income', 'expense')`,
+      sql`${table.kind} in ('income', 'expense', 'transfer')`,
     ),
     check("transactions_amount_check", sql`${table.amount} > 0`),
     check(
@@ -73,6 +74,7 @@ export const transactions = sqliteTable(
       sql`(
         (
           ${table.origin} = 'manual'
+          and ${table.kind} in ('income', 'expense')
           and ${table.rawEventId} is null
           and ${table.incomeScheduleId} is null
           and ${table.scheduledFor} is null
@@ -80,7 +82,7 @@ export const transactions = sqliteTable(
         )
         or (
           ${table.origin} = 'gmail'
-          and ${table.kind} = 'expense'
+          and ${table.kind} in ('expense', 'transfer')
           and ${table.rawEventId} is not null
           and ${table.incomeScheduleId} is null
           and ${table.scheduledFor} is null

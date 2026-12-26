@@ -36,6 +36,8 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
   app.use("/auth/logout", authMiddleware);
   app.use("/categories/*", authMiddleware);
   app.use("/transactions/*", authMiddleware);
+  app.use("/balances/*", authMiddleware);
+  app.use("/cashflow", authMiddleware);
   app.use("/gmail/accounts", authMiddleware);
   app.use("/gmail/accounts/*", authMiddleware);
   appModule.register(app);

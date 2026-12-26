@@ -9,9 +9,11 @@ import {
   type CategoryKind,
 } from "../categories/categories.dto";
 import {
+  transactionKindSchema,
   transactionOriginSchema,
   type CreateTransactionInput,
   type ListTransactionsQuery,
+  type TransactionKind,
   type TransactionOrigin,
   type UpdateTransactionInput,
 } from "./transactions.dto";
@@ -24,7 +26,6 @@ type TransactionChanges = Partial<
     | "kind"
     | "amount"
     | "currency"
-    | "description"
     | "merchant"
     | "postedAt"
     | "updatedAt"
@@ -34,10 +35,9 @@ type TransactionChanges = Partial<
 export interface Transaction {
   readonly id: string;
   readonly categoryId: string | null;
-  readonly kind: CategoryKind;
+  readonly kind: TransactionKind;
   readonly amount: number;
   readonly currency: string;
-  readonly description: string;
   readonly merchant: string | null;
   readonly postedAt: string;
   readonly origin: TransactionOrigin;
@@ -70,10 +70,9 @@ export class TransactionsService {
     return {
       id: row.id,
       categoryId: row.categoryId,
-      kind: categoryKindSchema.parse(row.kind),
+      kind: transactionKindSchema.parse(row.kind),
       amount: row.amount,
       currency: row.currency,
-      description: row.description,
       merchant: row.merchant,
       postedAt: new Date(row.postedAt).toISOString(),
       origin: transactionOriginSchema.parse(row.origin),
@@ -151,7 +150,6 @@ export class TransactionsService {
         kind: input.kind,
         amount: input.amount,
         currency: input.currency,
-        description: input.description,
         merchant: input.merchant ?? null,
         postedAt: isoFromEpoch(input.postedAt),
         origin: "manual",
@@ -244,9 +242,6 @@ export class TransactionsService {
     }
     if (input.currency !== undefined) {
       changes.currency = input.currency;
-    }
-    if (input.description !== undefined) {
-      changes.description = input.description;
     }
     if (input.merchant !== undefined) {
       changes.merchant = input.merchant;

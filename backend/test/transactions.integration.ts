@@ -12,18 +12,20 @@ import { SESSION_COOKIE_NAME } from "../src/constants/auth.constants";
 import type { AppEnv } from "../src/types/app-env.types";
 import { sha256Hex } from "../src/libs/auth.lib";
 import { isoFromEpoch } from "../src/libs/time.lib";
+import { formatMoney } from "../src/libs/money.lib";
 import { unusedImapClient } from "./imap-client.stub";
 import type { CategoryKind } from "../src/modules/categories/categories.dto";
 import { TransactionsController } from "../src/modules/transactions/transactions.controller";
 import { TransactionsService } from "../src/modules/transactions/transactions.service";
+import type { TransactionKind } from "../src/modules/transactions/transactions.dto";
 
 type TransactionJson = {
   id: string;
   categoryId: string | null;
-  kind: CategoryKind;
+  kind: TransactionKind;
   amount: number;
+  amountFormatted: string;
   currency: string;
-  description: string;
   merchant: string | null;
   postedAt: string;
   origin: "manual" | "gmail" | "scheduled";
@@ -57,7 +59,6 @@ type TransactionRow = {
   kind: string;
   amount: number;
   currency: string;
-  description: string;
   merchant: string | null;
   posted_at: string;
   origin: string;
@@ -123,10 +124,10 @@ type OpenApiDocument = {
 
 const TRANSACTION_KEYS = [
   "amount",
+  "amountFormatted",
   "categoryId",
   "createdAt",
   "currency",
-  "description",
   "id",
   "kind",
   "merchant",
@@ -217,13 +218,20 @@ function expectTransactionJson(
     `${label} origin mismatch`,
   );
   assert(
-    transaction.kind === "income" || transaction.kind === "expense",
+    transaction.kind === "income" ||
+      transaction.kind === "expense" ||
+      transaction.kind === "transfer",
     `${label} kind mismatch`,
   );
   expectEqual(typeof transaction.amount, "number", `${label} amount type`);
   assert(
     Number.isInteger(transaction.amount) && transaction.amount > 0,
     `${label} amount is not a positive integer`,
+  );
+  expectEqual(
+    transaction.amountFormatted,
+    formatMoney(transaction.amount, transaction.currency),
+    `${label} formatted amount mismatch`,
   );
   for (const field of ["postedAt", "createdAt", "updatedAt"] as const) {
     expectEqual(
@@ -278,7 +286,7 @@ function expectTransactionSchema(
   );
   expectJsonEqual(
     schema.properties.kind?.enum,
-    ["income", "expense"],
+    ["income", "expense", "transfer"],
     `${label} kind enum mismatch`,
   );
   expectEqual(
@@ -288,19 +296,14 @@ function expectTransactionSchema(
   );
   expectEqual(schema.properties.amount?.minimum, 1, `${label} amount minimum`);
   expectEqual(
+    schema.properties.amountFormatted?.type,
+    "string",
+    `${label} formatted amount type`,
+  );
+  expectEqual(
     schema.properties.currency?.pattern,
     "^[A-Z]{3}$",
     `${label} currency pattern`,
-  );
-  expectEqual(
-    schema.properties.description?.minLength,
-    1,
-    `${label} description minLength`,
-  );
-  expectEqual(
-    schema.properties.description?.maxLength,
-    500,
-    `${label} description maxLength`,
   );
   assert(
     schemaIncludesType(schema.properties.merchant, "null"),
@@ -345,7 +348,7 @@ async function applyMigration(db: D1Database, path: string): Promise<void> {
 type SeedTransaction = {
   id: string;
   userId: string;
-  kind: CategoryKind;
+  kind: TransactionKind;
   postedAt: string;
   origin: "manual" | "gmail" | "scheduled";
   amount?: number;
@@ -355,7 +358,6 @@ type SeedTransaction = {
   externalRef?: string | null;
   scheduledFor?: string | null;
   deletedAt?: string | null;
-  description?: string;
 };
 
 async function main(): Promise<void> {
@@ -406,6 +408,18 @@ async function main(): Promise<void> {
       "database/migrations/0009_worthless_shatterstar.sql",
     );
     await applyMigration(env.DB, "database/migrations/0010_round_leo.sql");
+    await applyMigration(
+      env.DB,
+      "database/migrations/0011_careless_valkyrie.sql",
+    );
+    await applyMigration(
+      env.DB,
+      "database/migrations/0012_smiling_tattoo.sql",
+    );
+    await applyMigration(
+      env.DB,
+      "database/migrations/0013_confused_stephen_strange.sql",
+    );
 
     stage = "fixtures";
     const db = createDatabase(env.DB);
@@ -474,7 +488,7 @@ async function main(): Promise<void> {
 
     const transactionRow = async (id: string): Promise<TransactionRow> => {
       const row = await env.DB.prepare(
-        "SELECT id, user_id, category_id, kind, amount, currency, description, merchant, posted_at, origin, raw_event_id, income_schedule_id, external_ref, scheduled_for, created_at, updated_at, deleted_at FROM transactions WHERE id = ?",
+        "SELECT id, user_id, category_id, kind, amount, currency, merchant, posted_at, origin, raw_event_id, income_schedule_id, external_ref, scheduled_for, created_at, updated_at, deleted_at FROM transactions WHERE id = ?",
       )
         .bind(id)
         .first<TransactionRow>();
@@ -588,7 +602,6 @@ async function main(): Promise<void> {
         kind: row.kind,
         amount: row.amount ?? 1_000,
         currency: "IDR",
-        description: row.description ?? "Fixture transaction",
         merchant: null,
         postedAt: row.postedAt,
         origin: row.origin,
@@ -612,7 +625,6 @@ async function main(): Promise<void> {
           body: {
             kind: "expense",
             amount: 1_000,
-            description: "Unauthorized",
             postedAt: "2026-12-25T10:30:00+07:00",
           },
         },
@@ -621,7 +633,7 @@ async function main(): Promise<void> {
         {
           method: "PATCH",
           path: "/transactions/missing",
-          body: { description: "Unauthorized" },
+          body: { amount: 1_000 },
         },
         { method: "DELETE", path: "/transactions/missing" },
       ];
@@ -645,10 +657,8 @@ async function main(): Promise<void> {
     const minimal = await createTransaction(tokenA, {
       kind: "expense",
       amount: 15000,
-      description: "  Lunch  ",
       postedAt: "2026-12-25T10:30:00+07:00",
     });
-    expectEqual(minimal.description, "Lunch", "Create did not trim description");
     expectEqual(minimal.merchant, null, "Default merchant mismatch");
     expectEqual(minimal.categoryId, null, "Default categoryId mismatch");
     expectEqual(minimal.currency, "IDR", "Default currency mismatch");
@@ -659,6 +669,7 @@ async function main(): Promise<void> {
     );
     expectEqual(minimal.kind, "expense", "Create kind mismatch");
     expectEqual(minimal.amount, 15000, "Create amount mismatch");
+    expectEqual(minimal.amountFormatted, "Rp 15.000", "Create formatted amount mismatch");
     expectEqual(minimal.createdAt, minimal.updatedAt, "Create timestamps differ");
     const persistedMinimal = await transactionRow(minimal.id);
     expectEqual(persistedMinimal.user_id, userA.id, "Persisted tenant mismatch");
@@ -717,11 +728,9 @@ async function main(): Promise<void> {
       kind: "expense",
       amount: 25000,
       currency: "USD",
-      description: "  Dinner  ",
       merchant: "  Warung  ",
       postedAt: "2026-12-24T20:15:00Z",
     });
-    expectEqual(detailed.description, "Dinner", "Detailed description trim");
     expectEqual(detailed.merchant, "Warung", "Detailed merchant trim");
     expectEqual(detailed.currency, "USD", "Detailed currency mismatch");
     expectEqual(detailed.categoryId, expenseCategory, "Detailed categoryId");
@@ -731,11 +740,6 @@ async function main(): Promise<void> {
       "Detailed postedAt mismatch",
     );
     const persistedDetailed = await transactionRow(detailed.id);
-    expectEqual(
-      persistedDetailed.description,
-      "Dinner",
-      "Persisted detailed description",
-    );
     expectEqual(
       persistedDetailed.merchant,
       "Warung",
@@ -762,6 +766,7 @@ async function main(): Promise<void> {
       id: crypto.randomUUID(),
       userId: userB.id,
       origin: "gmail",
+      amountFormatted: "forged",
       deletedAt: 1_234,
       rawEventId: crypto.randomUUID(),
       createdAt: 1,
@@ -771,11 +776,15 @@ async function main(): Promise<void> {
       ...forgedParams,
       kind: "expense",
       amount: 5_000,
-      description: "Forged",
       postedAt: "2026-12-20T00:00:00Z",
     });
     assert(stripped.id !== forgedParams.id, "Client supplied ID was persisted");
     expectEqual(stripped.origin, "manual", "Client supplied origin survived");
+    expectEqual(
+      stripped.amountFormatted,
+      "Rp 5.000",
+      "Client supplied formatted amount survived",
+    );
     expectJsonEqual(
       Object.keys(stripped).sort(),
       [...TRANSACTION_KEYS].sort(),
@@ -801,17 +810,8 @@ async function main(): Promise<void> {
     const validCreate = {
       kind: "expense",
       amount: 1_000,
-      description: "Valid",
       postedAt: "2026-12-25T10:30:00+07:00",
     };
-    await expectValidation("POST", "/transactions", {
-      ...validCreate,
-      description: "   ",
-    });
-    await expectValidation("POST", "/transactions", {
-      ...validCreate,
-      description: "x".repeat(501),
-    });
     await expectValidation("POST", "/transactions", {
       ...validCreate,
       merchant: "   ",
@@ -826,6 +826,9 @@ async function main(): Promise<void> {
     });
     await expectValidation("POST", "/transactions", {
       ...validCreate,
+      kind: "transfer",
+    });
+    await expectValidation("PATCH", `/transactions/${minimal.id}`, {
       kind: "transfer",
     });
     await expectValidation("POST", "/transactions", {
@@ -1001,7 +1004,6 @@ async function main(): Promise<void> {
         categoryId: crypto.randomUUID(),
         kind: "expense",
         amount: 1_000,
-        description: "Missing category",
         postedAt: "2026-12-25T10:30:00Z",
       },
       400,
@@ -1016,7 +1018,6 @@ async function main(): Promise<void> {
         categoryId: otherUserCategory,
         kind: "expense",
         amount: 1_000,
-        description: "Cross tenant category",
         postedAt: "2026-12-25T10:30:00Z",
       },
       400,
@@ -1031,7 +1032,6 @@ async function main(): Promise<void> {
         categoryId: deletedCategory,
         kind: "expense",
         amount: 1_000,
-        description: "Deleted category",
         postedAt: "2026-12-25T10:30:00Z",
       },
       400,
@@ -1046,7 +1046,6 @@ async function main(): Promise<void> {
         categoryId: incomeCategory,
         kind: "expense",
         amount: 1_000,
-        description: "Kind mismatch",
         postedAt: "2026-12-25T10:30:00Z",
       },
       400,
@@ -1057,7 +1056,6 @@ async function main(): Promise<void> {
       categoryId: incomeCategory,
       kind: "income",
       amount: 100_000,
-      description: "Salary",
       postedAt: "2026-12-23T09:00:00+07:00",
     });
     expectEqual(
@@ -1125,7 +1123,6 @@ async function main(): Promise<void> {
         postedAt: isoFromEpoch(now - 10),
         origin: "gmail",
         rawEventId: activeRawEventId,
-        description: "Gmail active",
       },
       {
         id: gmailDeletedId,
@@ -1134,7 +1131,6 @@ async function main(): Promise<void> {
         postedAt: isoFromEpoch(now - 20),
         origin: "gmail",
         rawEventId: deletedRawEventId,
-        description: "Gmail deleted",
         deletedAt: nowAt,
       },
       {
@@ -1145,7 +1141,6 @@ async function main(): Promise<void> {
         origin: "scheduled",
         incomeScheduleId: activeScheduleId,
         scheduledFor: "2026-12-01T00:00:00.000Z",
-        description: "Scheduled active",
       },
       {
         id: scheduledDeletedId,
@@ -1155,7 +1150,6 @@ async function main(): Promise<void> {
         origin: "scheduled",
         incomeScheduleId: deletedScheduleId,
         scheduledFor: "2026-12-02T00:00:00.000Z",
-        description: "Scheduled deleted",
         deletedAt: nowAt,
       },
     ]);
@@ -1228,7 +1222,6 @@ async function main(): Promise<void> {
     const temporaryTransaction = await createTransaction(tokenA, {
       kind: "expense",
       amount: 3_000,
-      description: "Temporary",
       postedAt: "2026-12-22T00:00:00Z",
     });
     const temporaryDelete = await request<null>(
@@ -1265,7 +1258,6 @@ async function main(): Promise<void> {
         postedAt: isoFromEpoch(listBase - index * 1_000),
         origin: "manual",
         amount: 1_000 + index,
-        description: `Seeded ${index}`,
       });
     }
     const tieHigherId = "ffffffff-ffff-4fff-8fff-ffffffffffff";
@@ -1278,7 +1270,6 @@ async function main(): Promise<void> {
         kind: "expense",
         postedAt: isoFromEpoch(listBase - 49 * 1_000),
         origin: "manual",
-        description: "Tie higher",
       },
       {
         id: tieLowerId,
@@ -1286,7 +1277,6 @@ async function main(): Promise<void> {
         kind: "expense",
         postedAt: isoFromEpoch(listBase - 49 * 1_000),
         origin: "manual",
-        description: "Tie lower",
       },
     );
     await seedTransactions(seededManualRows);
@@ -1527,6 +1517,70 @@ async function main(): Promise<void> {
       `${stage} tail ordering mismatch`,
     );
 
+    stage = "gmail transfer reads";
+    const transferRawEventId = crypto.randomUUID();
+    const gmailTransferId = crypto.randomUUID();
+    await db.insert(rawEvents).values({
+      id: transferRawEventId,
+      userId: userA.id,
+      source: "bca",
+      externalId: "gmail-wallet-transfer",
+      receivedAt: nowAt,
+      rawEmail: "raw gmail wallet transfer",
+      status: "parsed",
+      parserVersion: "bca-html-v3",
+      errorReason: null,
+      processedAt: nowAt,
+      createdAt: nowAt,
+    });
+    await seedTransactions([
+      {
+        id: gmailTransferId,
+        userId: userA.id,
+        kind: "transfer",
+        amount: 100_000,
+        postedAt: "2099-12-31T00:00:00.000Z",
+        origin: "gmail",
+        rawEventId: transferRawEventId,
+        externalRef: "WALLET-TRANSFER",
+      },
+    ]);
+    const transferFind = await request<TransactionData>(
+      "GET",
+      `/transactions/${gmailTransferId}`,
+      tokenA,
+    );
+    expectEqual(transferFind.response.status, 200, "Transfer find status");
+    const foundTransfer = transferFind.body.data?.transaction;
+    assert(foundTransfer, "Transfer find response missing");
+    expectTransactionJson(foundTransfer, "Transfer find");
+    expectEqual(foundTransfer.kind, "transfer", "Transfer find kind");
+    expectEqual(foundTransfer.origin, "gmail", "Transfer find origin");
+    expectEqual(foundTransfer.amount, 100_000, "Transfer find amount");
+    expectEqual(
+      foundTransfer.amountFormatted,
+      "Rp 100.000",
+      "Transfer find formatted amount",
+    );
+
+    const transferList = await request<TransactionListData>(
+      "GET",
+      "/transactions?limit=100",
+      tokenA,
+    );
+    expectEqual(transferList.response.status, 200, "Transfer list status");
+    const listedTransfer = transferList.body.data?.transactions.find(
+      (transaction) => transaction.id === gmailTransferId,
+    );
+    assert(listedTransfer, "Transfer missing from list");
+    expectEqual(
+      transferList.body.data.transactions[0]?.id,
+      gmailTransferId,
+      "Transfer list ordering",
+    );
+    expectTransactionJson(listedTransfer, "Transfer list");
+    expectJsonEqual(listedTransfer, foundTransfer, "Transfer list/find mismatch");
+
     stage = "update";
     const detailedBeforeUpdate = await transactionRow(detailed.id);
     await Bun.sleep(5);
@@ -1535,7 +1589,6 @@ async function main(): Promise<void> {
       `/transactions/${detailed.id}`,
       tokenA,
       {
-        description: "  Updated  ",
         amount: 20_000,
         currency: "SGD",
         postedAt: "2026-11-01T08:00:00+07:00",
@@ -1549,7 +1602,6 @@ async function main(): Promise<void> {
     );
     const updated = updateResult.body.data.transaction;
     expectTransactionJson(updated, "Update");
-    expectEqual(updated.description, "Updated", "Update description trim");
     expectEqual(updated.amount, 20_000, "Update amount mismatch");
     expectEqual(updated.currency, "SGD", "Update currency mismatch");
     expectEqual(
@@ -1608,11 +1660,6 @@ async function main(): Promise<void> {
       clearResult.body.data.transaction.categoryId,
       null,
       "Category was not cleared",
-    );
-    expectEqual(
-      clearResult.body.data.transaction.description,
-      "Updated",
-      "Clear changed description",
     );
     const persistedCleared = await transactionRow(detailed.id);
     expectEqual(persistedCleared.merchant, null, "D1 merchant not cleared");
@@ -1673,7 +1720,6 @@ async function main(): Promise<void> {
       categoryId: staleCategory,
       kind: "expense",
       amount: 4_000,
-      description: "Stale",
       postedAt: "2026-12-21T00:00:00Z",
     });
     const staleDelete = await request<null>(
@@ -1686,7 +1732,7 @@ async function main(): Promise<void> {
       "PATCH",
       `/transactions/${staleTransaction.id}`,
       tokenA,
-      { description: "Stale updated" },
+      { amount: 4_500 },
     );
     expectEqual(
       staleAmount.response.status,
@@ -1804,7 +1850,6 @@ async function main(): Promise<void> {
       categoryId: guardedCategory,
       kind: "expense",
       amount: 6_000,
-      description: "Guarded",
       postedAt: "2026-12-19T00:00:00Z",
     });
     const beforeDelete = await transactionRow(guardedTransaction.id);
@@ -2129,8 +2174,13 @@ async function main(): Promise<void> {
       ]?.schema;
     assert(createRequestSchema?.required, "Create docs missing required fields");
     expectJsonEqual(
+      createRequestSchema.properties?.kind?.enum,
+      ["income", "expense"],
+      "Create docs kind enum mismatch",
+    );
+    expectJsonEqual(
       [...createRequestSchema.required].sort(),
-      ["amount", "description", "kind", "postedAt"],
+      ["amount", "kind", "postedAt"],
       "Create docs required fields mismatch",
     );
     expectEqual(
@@ -2142,6 +2192,7 @@ async function main(): Promise<void> {
       "id",
       "userId",
       "origin",
+      "amountFormatted",
       "createdAt",
       "updatedAt",
       "deletedAt",
@@ -2165,12 +2216,16 @@ async function main(): Promise<void> {
       "Update docs must require one field",
     );
     expectJsonEqual(
+      updateRequestSchema?.properties?.kind?.enum,
+      ["income", "expense"],
+      "Update docs kind enum mismatch",
+    );
+    expectJsonEqual(
       Object.keys(updateRequestSchema?.properties ?? {}).sort(),
       [
         "amount",
         "categoryId",
         "currency",
-        "description",
         "kind",
         "merchant",
         "postedAt",
@@ -2194,7 +2249,7 @@ async function main(): Promise<void> {
         (tag) =>
           tag.name === "transactions" &&
           tag.description ===
-            "Income and expense entries, including imported transactions.",
+            "Income, expense, and transfer entries, including imported transactions.",
       ),
       "Transactions tag missing",
     );

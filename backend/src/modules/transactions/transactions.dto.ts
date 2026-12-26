@@ -3,7 +3,6 @@ import { categoryKindSchema } from "../categories/categories.dto";
 
 const amountSchema = z.int().positive();
 const currencySchema = z.string().trim().regex(/^[A-Z]{3}$/);
-const descriptionSchema = z.string().trim().min(1).max(500);
 const merchantSchema = z.string().trim().min(1).max(500).nullable();
 const categoryIdSchema = z.string().min(1).max(128).nullable();
 const postedAtSchema = z.iso
@@ -11,6 +10,11 @@ const postedAtSchema = z.iso
   .transform((value) => Date.parse(value));
 
 export const transactionOriginSchema = z.enum(["manual", "gmail", "scheduled"]);
+export const transactionKindSchema = z.enum([
+  "income",
+  "expense",
+  "transfer",
+]);
 
 export const transactionParamsSchema = z.object({
   id: z.string().min(1),
@@ -21,7 +25,6 @@ export const createTransactionSchema = z.object({
   kind: categoryKindSchema,
   amount: amountSchema,
   currency: currencySchema.default("IDR"),
-  description: descriptionSchema,
   merchant: merchantSchema.optional(),
   postedAt: postedAtSchema,
 });
@@ -32,7 +35,6 @@ export const updateTransactionSchema = z
     kind: categoryKindSchema.optional(),
     amount: amountSchema.optional(),
     currency: currencySchema.optional(),
-    description: descriptionSchema.optional(),
     merchant: merchantSchema.optional(),
     postedAt: postedAtSchema.optional(),
   })
@@ -55,3 +57,4 @@ export type ListTransactionsQuery = z.infer<
   typeof listTransactionsQuerySchema
 >;
 export type TransactionOrigin = z.infer<typeof transactionOriginSchema>;
+export type TransactionKind = z.infer<typeof transactionKindSchema>;
