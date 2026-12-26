@@ -23,8 +23,8 @@ export const incomeSchedules = sqliteTable(
     currency: text("currency").notNull().default("IDR"),
     description: text("description").notNull(),
     dayOfMonth: integer("day_of_month").notNull(),
-    createdAt: integer("created_at").notNull(),
-    updatedAt: integer("updated_at").notNull(),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
   },
   (table) => [
     index("income_schedules_user_idx").on(table.userId),

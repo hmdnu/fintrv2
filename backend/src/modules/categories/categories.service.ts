@@ -3,7 +3,8 @@ import { createDatabase } from "../../../database/client";
 import { categories } from "../../../database/schema/categories.schema";
 import { incomeSchedules } from "../../../database/schema/income-schedules.schema";
 import { transactions } from "../../../database/schema/transactions.schema";
-import type { AuthBindings } from "../../libs/app-env";
+import type { AuthBindings } from "../../types/app-env.types";
+import { nowIso } from "../../libs/time.lib";
 import {
   categoryKindSchema,
   type CategoryKind,
@@ -143,7 +144,7 @@ export class CategoriesService {
       throw new CategoryError("category_name_taken");
     }
 
-    const now = Date.now();
+    const now = nowIso();
     try {
       const rows = await db
         .insert(categories)
@@ -225,8 +226,8 @@ export class CategoriesService {
     const changes: {
       name?: string;
       kind?: CategoryKind;
-      updatedAt: number;
-    } = { updatedAt: Date.now() };
+      updatedAt: string;
+    } = { updatedAt: nowIso() };
     if (name !== undefined) {
       changes.name = name;
     }
@@ -265,7 +266,7 @@ export class CategoriesService {
       throw new CategoryError("category_not_found");
     }
 
-    const now = Date.now();
+    const now = nowIso();
     const rows = await this.db(bindings)
       .update(categories)
       .set({ deletedAt: now, updatedAt: now })

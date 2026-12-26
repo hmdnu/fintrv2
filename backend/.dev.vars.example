@@ -1,7 +1,4 @@
 GOOGLE_CLIENT_ID="your-google-client-id"
 GOOGLE_CLIENT_SECRET="your-google-client-secret"
 GOOGLE_REDIRECT_URI="http://localhost:8787/auth/google/callback"
-GMAIL_CLIENT_ID="your-gmail-client-id"
-GMAIL_CLIENT_SECRET="your-gmail-client-secret"
-GMAIL_REDIRECT_URI="http://localhost:8787/gmail/oauth/callback"
 GMAIL_TOKEN_ENCRYPTION_KEY="your-base64-32-byte-key"

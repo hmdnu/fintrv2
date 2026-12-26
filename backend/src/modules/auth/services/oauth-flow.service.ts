@@ -1,15 +1,16 @@
 import { and, eq, gt, lte } from "drizzle-orm";
 import { createDatabase } from "../../../../database/client";
 import { oauthFlowStates } from "../../../../database/schema/oauth-flow-states.schema";
-import type { AuthBindings } from "../../../libs/app-env";
+import type { AuthBindings } from "../../../types/app-env.types";
 import { sha256Hex } from "../../../libs/auth.lib";
+import { nowIso } from "../../../libs/time.lib";
 
 interface CreateFlowInput {
   stateHash: string;
   browserHash: string;
   nonce: string;
   codeVerifier: string;
-  expiresAt: number;
+  expiresAt: string;
 }
 
 interface ConsumedFlow {
@@ -27,7 +28,7 @@ export class OAuthFlowService {
   async deleteExpired(bindings: AuthBindings): Promise<void> {
     await this.db(bindings)
       .delete(oauthFlowStates)
-      .where(lte(oauthFlowStates.expiresAt, Date.now()));
+      .where(lte(oauthFlowStates.expiresAt, nowIso()));
   }
 
   async create(bindings: AuthBindings, input: CreateFlowInput): Promise<void> {
@@ -38,7 +39,7 @@ export class OAuthFlowService {
       nonce: input.nonce,
       codeVerifier: input.codeVerifier,
       expiresAt: input.expiresAt,
-      createdAt: Date.now(),
+      createdAt: nowIso(),
     });
   }
 
@@ -61,7 +62,7 @@ export class OAuthFlowService {
         and(
           eq(oauthFlowStates.stateHash, stateHash),
           eq(oauthFlowStates.browserHash, browserHash),
-          gt(oauthFlowStates.expiresAt, Date.now()),
+          gt(oauthFlowStates.expiresAt, nowIso()),
         ),
       )
       .returning({

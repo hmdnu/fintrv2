@@ -10,16 +10,16 @@ This document defines the backend REST API.
 
 The initial mobile banking integration reads myBCA transaction notifications from Gmail. After a user completes a transaction, myBCA sends an email to the user's Gmail inbox.
 
-The user authorizes read-only Gmail API access through Google OAuth. A scheduled Cloudflare Workers Cron Trigger incrementally fetches new messages. The backend stores raw events, parses BCA notifications, and saves transactions as expenses.
+The user submits their Gmail address and Google app password from the client. The backend verifies the credentials over IMAP, encrypts them, and stores them. A scheduled Cloudflare Workers Cron Trigger fetches new messages every minute. The backend encrypts raw events, parses BCA notifications, and saves transactions as expenses.
 
 E-wallet support will follow the initial mobile banking implementation.
 
 ## Features
 
 - **Authentication:** Google SSO.
-- **BCA expense imports:** Read myBCA transaction notifications through Gmail API using read-only Google OAuth. Store encrypted refresh tokens and save parsed notifications as expenses.
-- **Scheduled Gmail fetching:** Use Cloudflare Workers Cron Triggers for scheduled fetching. Perform initial full synchronization, then incremental `history.list` polling. Store `historyId` cursors and deduplicate Gmail message IDs.
-- **Gmail synchronization reliability:** Advance cursors only after raw events are stored. Retry failed parsing without blocking later messages. Fall back to full synchronization when incremental history is unavailable.
+- **BCA expense imports:** Read myBCA transaction notifications through IMAP using the user's Gmail address and Google app password. Store encrypted app passwords and save parsed notifications as expenses.
+- **Scheduled Gmail fetching:** Use Cloudflare Workers Cron Triggers every minute. Perform initial full synchronization, then incremental UID polling. Store `UIDVALIDITY` and UID cursors and deduplicate mailbox messages.
+- **Gmail synchronization reliability:** Advance cursors only after raw events are stored. Retry failed parsing without blocking later messages. Fall back to full synchronization when `UIDVALIDITY` changes.
 - **Gmail data protection:** Store only relevant bank emails. Encrypt raw email content, define retention, and never log email contents.
 - **Manual transactions:** Create income and expense entries manually.
 - **Scheduled income:** Create income entries automatically through scheduled jobs, such as a salary received on a specific day each month.
@@ -33,6 +33,7 @@ E-wallet support will follow the initial mobile banking implementation.
 - **Input validation:** Zod
 - **Database:** Cloudflare D1
 - **Deployment:** Cloudflare Workers
+- **Mail transport:** IMAP over TLS at `imap.gmail.com:993`
 - **Package manager:** Bun
 - **ORM:** Drizzle ORM
 - **API documentation:** Scalar

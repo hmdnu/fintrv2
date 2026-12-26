@@ -2,13 +2,15 @@ import { readFileSync } from "node:fs";
 import type { Server } from "bun";
 import { getPlatformProxy } from "wrangler";
 import { createApp } from "../src/app";
-import type { AppEnv } from "../src/libs/app-env";
+import type { AppEnv } from "../src/types/app-env.types";
 import {
   GOOGLE_ENDPOINTS,
   OAUTH_BROWSER_COOKIE_NAME,
   SESSION_COOKIE_NAME,
 } from "../src/constants/auth.constants";
 import { base64UrlEncode, sha256Hex } from "../src/libs/auth.lib";
+import { isoFromEpoch, nowIso } from "../src/libs/time.lib";
+import { unusedImapClient } from "./imap-client.stub";
 
 type JsonBody = {
   code?: number;
@@ -30,13 +32,13 @@ type FlowRow = {
   browser_hash: string;
   nonce: string;
   code_verifier: string;
-  expires_at: number;
+  expires_at: string;
 };
 
 type SessionRow = {
   token_hash: string;
   user_id: string;
-  expires_at: number;
+  expires_at: string;
 };
 
 type UserRow = {
@@ -188,6 +190,24 @@ async function main(): Promise<void> {
       env.DB,
       "database/migrations/0004_early_nightcrawler.sql",
     );
+    await applyMigration(
+      env.DB,
+      "database/migrations/0005_handy_guardian.sql",
+    );
+    await applyMigration(
+      env.DB,
+      "database/migrations/0006_iso_timestamp_data.sql",
+    );
+    await applyMigration(env.DB, "database/migrations/0007_lucky_fixer.sql");
+    await applyMigration(
+      env.DB,
+      "database/migrations/0008_gmail_imap_data.sql",
+    );
+    await applyMigration(
+      env.DB,
+      "database/migrations/0009_worthless_shatterstar.sql",
+    );
+    await applyMigration(env.DB, "database/migrations/0010_round_leo.sql");
 
     stage = "key-generation";
     const { publicKey, privateKey } = await crypto.subtle.generateKey(
@@ -251,6 +271,7 @@ async function main(): Promise<void> {
 
     const mockOrigin = `http://127.0.0.1:${server.port}`;
     const app = createApp({
+      imapClient: unusedImapClient,
       googleEndpoints: {
         ...GOOGLE_ENDPOINTS,
         tokenEndpoint: `${mockOrigin}/token`,
@@ -409,7 +430,11 @@ async function main(): Promise<void> {
       ),
     );
     assert(codeChallenge === expectedCodeChallenge, "PKCE challenge mismatch");
-    assert(flow.expires_at > Date.now(), "Flow expiry is not in the future");
+    assert(
+      new Date(flow.expires_at).toISOString() === flow.expires_at,
+      "Flow expiry is not canonical ISO",
+    );
+    assert(flow.expires_at > nowIso(), "Flow expiry is not in the future");
     sensitiveValues.push(flow.code_verifier);
 
     const callbackPath = `/auth/google/callback?code=test-code&state=${encodeURIComponent(state)}`;
@@ -521,7 +546,14 @@ async function main(): Promise<void> {
     );
     assert(sessionRow.token_hash !== sessionToken, "Raw session token was stored");
     assert(sessionRow.user_id === user.id, "Session user mismatch");
-    assert(sessionRow.expires_at > Date.now(), "Session expiry is not in the future");
+    assert(
+      new Date(sessionRow.expires_at).toISOString() === sessionRow.expires_at,
+      "Session expiry is not canonical ISO",
+    );
+    assert(
+      sessionRow.expires_at > nowIso(),
+      "Session expiry is not in the future",
+    );
 
     const userRow = await env.DB.prepare(
       "SELECT google_sub, email FROM users WHERE id = ?",
@@ -581,7 +613,10 @@ async function main(): Promise<void> {
       .first<FlowRow>();
     assert(secondFlow, "Missing second flow row");
     assert(
-      secondFlow.browser_hash === (await sha256Hex(secondBrowserToken)),
+      new Date(secondFlow.expires_at).toISOString() === secondFlow.expires_at,
+      "Second flow expiry is not canonical ISO",
+    );
+    assert(secondFlow.browser_hash === (await sha256Hex(secondBrowserToken)),
       "Second browser hash mismatch",
     );
     sensitiveValues.push(secondFlow.code_verifier);
@@ -706,6 +741,10 @@ async function main(): Promise<void> {
       .bind(await sha256Hex(statusState))
       .first<FlowRow>();
     assert(statusFlow, "Missing status flow row");
+    assert(
+      new Date(statusFlow.expires_at).toISOString() === statusFlow.expires_at,
+      "Status flow expiry is not canonical ISO",
+    );
     sensitiveValues.push(statusFlow.code_verifier);
     currentIdToken = await makeIdToken(privateKey, {
       iss: GOOGLE_ENDPOINTS.issuer,
@@ -734,13 +773,15 @@ async function main(): Promise<void> {
     expectEqual(tokenRequestCount, 4, "Non-200 token request count mismatch");
     assert((await count("oauth_flow_states")) === 0, "Non-200 token left a flow row");
 
-    await env.DB.prepare("UPDATE sessions SET expires_at = 0").run();
+    await env.DB.prepare("UPDATE sessions SET expires_at = ?")
+      .bind(isoFromEpoch(0))
+      .run();
     response = await request("/auth/me", {
       headers: { Cookie: `${SESSION_COOKIE_NAME}=${sessionToken}` },
     });
     assert(response.status === 401, "Expired session status mismatch");
     await env.DB.prepare("UPDATE sessions SET expires_at = ?")
-      .bind(4102444800000)
+      .bind(isoFromEpoch(4102444800000))
       .run();
 
     response = await request("/auth/logout", {

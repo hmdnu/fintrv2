@@ -1,13 +1,13 @@
 import { createDatabase } from "../../../../database/client";
 import { users } from "../../../../database/schema/users.schema";
-import type { AuthBindings } from "../../../libs/app-env";
+import type { AuthBindings } from "../../../types/app-env.types";
 import type { GoogleProfile } from "../../../libs/auth.lib";
-
+import { nowIso } from "../../../libs/time.lib";
 export class UserService {
   constructor(private readonly createDb: typeof createDatabase) {}
 
   async upsertGoogleUser(bindings: AuthBindings, profile: GoogleProfile) {
-    const now = Date.now();
+    const now = nowIso();
     const rows = await this.createDb(bindings.DB)
       .insert(users)
       .values({

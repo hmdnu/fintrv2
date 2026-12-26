@@ -1,31 +1,41 @@
 import { readFileSync } from "node:fs";
-import type { Server } from "bun";
-import type { Hono } from "hono";
 import { getPlatformProxy } from "wrangler";
-import { createDatabase } from "../database/client";
-import { rawEvents } from "../database/schema/raw-events.schema";
-import { sessions } from "../database/schema/sessions.schema";
-import { transactions } from "../database/schema/transactions.schema";
-import { users } from "../database/schema/users.schema";
 import { createApp } from "../src/app";
+import { createGmailService } from "../src/app.module";
 import { SESSION_COOKIE_NAME } from "../src/constants/auth.constants";
+import type { AppEnv } from "../src/types/app-env.types";
+import { sha256Hex } from "../src/libs/auth.lib";
 import {
-  GMAIL_OAUTH_BROWSER_COOKIE_NAME,
-  GMAIL_SCOPE,
-  type GmailEndpoints,
-} from "../src/constants/gmail.constants";
-import type { AppEnv } from "../src/libs/app-env";
-import { base64UrlEncode, sha256Hex } from "../src/libs/auth.lib";
-import { decryptSecret, EncryptionError } from "../src/libs/encryption.lib";
+  decryptSecret,
+  encryptSecret,
+  EncryptionError,
+} from "../src/libs/encryption.lib";
+import { isoFromEpoch, nowIso } from "../src/libs/time.lib";
+import {
+  ImapError,
+  type ImapClient,
+  type ImapCursor,
+  type ImapFetchBatch,
+  type ImapFetchOptions,
+  type ImapMessage,
+} from "../src/modules/gmail/services/imap-client.service";
 
-const GMAIL_CLIENT_ID = "test-gmail-client-id";
-const GMAIL_CLIENT_SECRET = "test-gmail-client-secret";
-const GMAIL_REDIRECT_URI = "http://localhost/gmail/oauth/callback";
 const GMAIL_TOKEN_ENCRYPTION_KEY =
   "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
-const GOOGLE_CLIENT_ID = "test-client-id";
-const GOOGLE_CLIENT_SECRET = "test-client-secret";
-const GOOGLE_REDIRECT_URI = "http://localhost/auth/google/callback";
+
+const PRIMARY_PASSWORD = "synthetic-app-password-primary";
+const ROTATED_PASSWORD = "synthetic-app-password-rotated-2";
+const FINAL_PASSWORD = "synthetic-app-password-rotated-3";
+const USER_B_PASSWORD = "synthetic-app-password-user-b";
+const FETCH_PASSWORD_A = "synthetic-fetch-password-a";
+const FETCH_PASSWORD_MIXED = "synthetic-fetch-password-mixed";
+const FETCH_PASSWORD_DEDUPE = "synthetic-fetch-password-dedupe";
+const FETCH_PASSWORD_FAIL = "synthetic-fetch-password-fail";
+const FETCH_PASSWORD_OK = "synthetic-fetch-password-ok";
+const FETCH_PASSWORD_CORRUPT = "synthetic-fetch-password-corrupt";
+
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type GmailAccountJson = {
   id: string;
@@ -36,7 +46,6 @@ type GmailAccountJson = {
 
 type GmailAccountData = { account: GmailAccountJson };
 type GmailAccountListData = { accounts: GmailAccountJson[] };
-type AuthorizationData = { authorizationUrl: string };
 type ErrorData = { issues?: unknown[]; reason?: string } | null;
 
 type ApiEnvelope<T> = {
@@ -54,90 +63,54 @@ type ApiResult<T> = {
 type CredentialRow = {
   id: string;
   user_id: string;
-  google_sub: string;
   gmail_address: string;
-  refresh_token_enc: string;
-  created_at: number;
-  updated_at: number;
+  app_password_enc: string | null;
+  created_at: string;
+  updated_at: string;
 };
 
-type FlowRow = {
+type RawEventRow = {
   id: string;
-  state_hash: string;
-  browser_hash: string;
-  nonce: string;
-  code_verifier: string;
   user_id: string;
-  gmail_account_id: string | null;
-  purpose: string;
-  expires_at: number;
-  created_at: number;
+  source: string;
+  external_id: string;
+  received_at: string;
+  raw_email: string | null;
+  status: string;
+  parser_version: string | null;
+  error_reason: string | null;
+  processed_at: string | null;
+  created_at: string;
+};
+
+type TransactionRow = {
+  id: string;
+  user_id: string;
+  category_id: string | null;
+  raw_event_id: string | null;
+  income_schedule_id: string | null;
+  kind: string;
+  amount: number;
+  currency: string;
+  description: string;
+  merchant: string | null;
+  posted_at: string;
+  origin: string;
+  external_ref: string | null;
+  scheduled_for: string | null;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
 };
 
 type SyncRow = {
   user_id: string;
   source: string;
   cursor: string | null;
-  updated_at: number;
+  updated_at: string;
 };
 
-type Schema = {
-  type?: string | string[];
-  required?: string[];
-  properties?: Record<string, Schema>;
-  items?: Schema;
-  format?: string;
-  enum?: string[];
-  minLength?: number;
-  description?: string;
-};
-
-type OperationDetail = {
-  operationId?: string;
-  security?: unknown;
-  parameters?: { in?: string; name?: string; required?: boolean }[];
-  responses?: Record<
-    string,
-    { content?: Record<string, { schema?: Schema }> }
-  >;
-};
-
-type OpenApiDocument = {
-  tags?: { name?: string; description?: string }[];
-  paths?: Record<
-    string,
-    Record<string, OperationDetail | undefined> | undefined
-  >;
-};
-
-type StartFlow = {
-  authorizationUrl: string;
-  state: string;
-  nonce: string;
-  codeChallenge: string;
-  browserToken: string;
-};
-
-type CallbackOptions = {
-  sub: string;
-  gmailAddress?: string;
-  refreshToken?: string;
-  accessToken?: string;
-  code?: string;
-  browserToken?: string;
-  profileMode?: "ok" | "fail" | "invalid";
-};
-
-const GMAIL_ERROR_CODES = [
-  "invalid_gmail_oauth_state",
-  "gmail_refresh_token_missing",
-  "gmail_account_not_found",
-  "gmail_account_already_linked",
-  "gmail_oauth_not_configured",
-  "gmail_credential_invalid",
-  "gmail_oauth_failed",
-  "gmail_revocation_failed",
-] as const;
+type CountRow = { count: number };
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) {
@@ -169,48 +142,8 @@ function expectJsonEqual(
   }
 }
 
-function schemaIncludesType(schema: Schema | undefined, type: string): boolean {
-  const schemaType = schema?.type;
-  return (
-    schemaType === type ||
-    (Array.isArray(schemaType) && schemaType.includes(type))
-  );
-}
-
-function cookieValue(cookies: string[], name: string): string {
-  const cookie = cookies.find((value) => value.startsWith(`${name}=`));
-  assert(cookie, `Missing ${name} cookie`);
-  const value = cookie.slice(name.length + 1).split(";", 1)[0];
-  assert(value.length > 0, `Empty ${name} cookie`);
-  return value;
-}
-
-function decodeBase64Url(value: string): Uint8Array {
-  const base64 = value.replace(/-/g, "+").replace(/_/g, "/");
-  const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, "=");
-  const binary = atob(padded);
-  return Uint8Array.from(binary, (character) => character.charCodeAt(0));
-}
-
-async function makeIdToken(
-  privateKey: CryptoKey,
-  claims: Record<string, unknown>,
-): Promise<string> {
-  const encodedHeader = base64UrlEncode(
-    new TextEncoder().encode(
-      JSON.stringify({ alg: "RS256", typ: "JWT", kid: "test-key" }),
-    ),
-  );
-  const encodedClaims = base64UrlEncode(
-    new TextEncoder().encode(JSON.stringify(claims)),
-  );
-  const signingInput = `${encodedHeader}.${encodedClaims}`;
-  const signature = await crypto.subtle.sign(
-    "RSASSA-PKCS1-v1_5",
-    privateKey,
-    new TextEncoder().encode(signingInput),
-  );
-  return `${signingInput}.${base64UrlEncode(new Uint8Array(signature))}`;
+function isIsoTimestamp(value: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value);
 }
 
 let stage = "setup";
@@ -225,8 +158,212 @@ async function applyMigration(db: D1Database, path: string): Promise<void> {
   }
 }
 
-async function runMigrationGuard(): Promise<void> {
-  stage = "migration guard";
+const MIGRATIONS = [
+  "database/migrations/0000_initial_schema.sql",
+  "database/migrations/0001_google_oauth.sql",
+  "database/migrations/0002_openid_client_nonce.sql",
+  "database/migrations/0003_special_iron_patriot.sql",
+  "database/migrations/0004_early_nightcrawler.sql",
+  "database/migrations/0005_handy_guardian.sql",
+  "database/migrations/0006_iso_timestamp_data.sql",
+] as const;
+
+const NEW_MIGRATIONS = [
+  "database/migrations/0007_lucky_fixer.sql",
+  "database/migrations/0008_gmail_imap_data.sql",
+  "database/migrations/0009_worthless_shatterstar.sql",
+  "database/migrations/0010_round_leo.sql",
+] as const;
+
+async function applyAllMigrations(db: D1Database): Promise<void> {
+  for (const path of [...MIGRATIONS, ...NEW_MIGRATIONS]) {
+    await applyMigration(db, path);
+  }
+}
+
+async function queryAll<T>(
+  db: D1Database,
+  sql: string,
+  ...bindings: unknown[]
+): Promise<T[]> {
+  const statement = db.prepare(sql);
+  const result =
+    bindings.length > 0
+      ? await statement.bind(...bindings).all<T>()
+      : await statement.all<T>();
+  return result.results;
+}
+
+async function queryOne<T>(
+  db: D1Database,
+  sql: string,
+  ...bindings: unknown[]
+): Promise<T | null> {
+  const rows = await queryAll<T>(db, sql, ...bindings);
+  return rows[0] ?? null;
+}
+
+async function execute(
+  db: D1Database,
+  sql: string,
+  ...bindings: unknown[]
+): Promise<void> {
+  const statement = db.prepare(sql);
+  if (bindings.length > 0) {
+    await statement.bind(...bindings).run();
+  } else {
+    await statement.run();
+  }
+}
+
+function emptyBatch(
+  uidValidity = 1,
+  uidNext = 1,
+  scannedThroughUid = 0,
+): ImapFetchBatch {
+  return { uidValidity, uidNext, scannedThroughUid, messages: [] };
+}
+
+function batch(
+  uidValidity: number,
+  uidNext: number,
+  scannedThroughUid: number,
+  messages: ImapMessage[],
+): ImapFetchBatch {
+  return { uidValidity, uidNext, scannedThroughUid, messages };
+}
+
+type VerifyHandler = (
+  email: string,
+  appPassword: string,
+) => void | Promise<void>;
+
+type FetchHandler = (
+  email: string,
+  appPassword: string,
+  cursor: ImapCursor | null,
+  options: ImapFetchOptions,
+) => ImapFetchBatch | Promise<ImapFetchBatch>;
+
+class FakeImapClient implements ImapClient {
+  readonly verifyCalls: { email: string; appPassword: string }[] = [];
+  readonly fetchCalls: {
+    email: string;
+    appPassword: string;
+    cursor: ImapCursor | null;
+    options: ImapFetchOptions;
+  }[] = [];
+  private verifyHandler: VerifyHandler = () => undefined;
+  private readonly fetchHandlers = new Map<string, FetchHandler>();
+
+  setVerifyHandler(handler: VerifyHandler): void {
+    this.verifyHandler = handler;
+  }
+
+  resetVerifyHandler(): void {
+    this.verifyHandler = () => undefined;
+  }
+
+  setFetchHandler(email: string, handler: FetchHandler): void {
+    this.fetchHandlers.set(email.toLowerCase(), handler);
+  }
+
+  resetFetchHandlers(): void {
+    this.fetchHandlers.clear();
+  }
+
+  fetchCallsFor(email: string) {
+    return this.fetchCalls.filter((call) => call.email === email.toLowerCase());
+  }
+
+  clearCalls(): void {
+    this.verifyCalls.length = 0;
+    this.fetchCalls.length = 0;
+  }
+
+  async verifyCredentials(
+    email: string,
+    appPassword: string,
+  ): Promise<void> {
+    this.verifyCalls.push({ email, appPassword });
+    await this.verifyHandler(email, appPassword);
+  }
+
+  async fetchBatch(
+    email: string,
+    appPassword: string,
+    cursor: ImapCursor | null,
+    options: ImapFetchOptions,
+  ): Promise<ImapFetchBatch> {
+    this.fetchCalls.push({ email, appPassword, cursor, options });
+    const handler = this.fetchHandlers.get(email.toLowerCase());
+    if (!handler) {
+      return emptyBatch();
+    }
+    return handler(email, appPassword, cursor, options);
+  }
+}
+
+function bcaEmail(options: {
+  reference: string;
+  amount?: string;
+  merchant?: string;
+  date?: string;
+  status?: string;
+}): string {
+  const amount = options.amount ?? "IDR 125,000.00";
+  const merchant = options.merchant ?? "PT Synthetic Merchant";
+  const date = options.date ?? "05 Feb 2026 14:03:09";
+  const status = options.status ?? "Success";
+  const html = `<html><body><table>
+<tr><td>Status</td><td>${status}</td></tr>
+<tr><td>Transaction Date</td><td>${date}</td></tr>
+<tr><td>Payment to</td><td>${merchant}</td></tr>
+<tr><td>Total Payment</td><td>${amount}</td></tr>
+<tr><td>Reference No.</td><td>${options.reference}</td></tr>
+</table></body></html>`;
+  return [
+    "From: BCA <no-reply@synthetic.example>",
+    "To: synthetic@example.com",
+    "Subject: BCA transaction notification",
+    "Date: Thu, 5 Feb 2026 07:03:30 +0000",
+    "MIME-Version: 1.0",
+    'Content-Type: text/html; charset="utf-8"',
+    "",
+    html,
+  ].join("\r\n");
+}
+
+function irrelevantEmail(): string {
+  return [
+    "From: BCA <no-reply@synthetic.example>",
+    "To: synthetic@example.com",
+    "Subject: Monthly statement",
+    "Date: Thu, 5 Feb 2026 07:03:30 +0000",
+    'Content-Type: text/html; charset="utf-8"',
+    "",
+    "<html><body><p>Your monthly statement is ready.</p></body></html>",
+  ].join("\r\n");
+}
+
+function assertAccount(
+  account: GmailAccountJson,
+  expectedEmail: string,
+  label: string,
+): void {
+  expectJsonEqual(
+    Object.keys(account).sort(),
+    ["createdAt", "gmailAddress", "id", "updatedAt"],
+    `${label} account keys`,
+  );
+  assert(UUID_PATTERN.test(account.id), `${label} account id is not a UUID`);
+  expectEqual(account.gmailAddress, expectedEmail, `${label} account email`);
+  assert(isIsoTimestamp(account.createdAt), `${label} createdAt not ISO`);
+  assert(isIsoTimestamp(account.updatedAt), `${label} updatedAt not ISO`);
+}
+
+async function runLegacyMigrationTest(): Promise<void> {
+  stage = "legacy migrations setup";
   const proxy = await getPlatformProxy<AppEnv["Bindings"]>({
     configPath: "test/wrangler.jsonc",
     persist: false,
@@ -236,79 +373,319 @@ async function runMigrationGuard(): Promise<void> {
   const env = proxy.env;
 
   try {
-    await applyMigration(env.DB, "database/migrations/0000_initial_schema.sql");
-    const now = Date.now();
-    const userId = crypto.randomUUID();
-    await env.DB.prepare(
-      "INSERT INTO users (id, google_sub, email, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-    )
-      .bind(userId, "legacy-guard-user", "guard@example.test", now, now)
-      .run();
-    await env.DB.prepare(
-      "INSERT INTO gmail_credentials (user_id, gmail_address, app_password_enc, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-    )
-      .bind(userId, "legacy@example.test", "legacy-app-password", now, now)
-      .run();
-
-    let migrationError: unknown;
-    try {
-      await applyMigration(
-        env.DB,
-        "database/migrations/0004_early_nightcrawler.sql",
-      );
-    } catch (error) {
-      migrationError = error;
+    for (const path of MIGRATIONS) {
+      await applyMigration(env.DB, path);
     }
-    assert(migrationError, "Legacy Gmail migration unexpectedly succeeded");
-    const message =
-      migrationError instanceof Error
-        ? migrationError.message
-        : String(migrationError);
-    assert(
-      /unique constraint failed/i.test(message) &&
-        /gmail_credentials\.user_id/i.test(message),
-      `Legacy migration error was not a user_id uniqueness failure: ${message}`,
+
+    const now = nowIso();
+    const future = isoFromEpoch(Date.now() + 3_600_000);
+    const userId = "legacy-user-id";
+    const accountId = "legacy-account-id";
+    const rawId = "legacy-raw-id";
+    const transactionId = "legacy-transaction-id";
+    const gmailSource = "gmail:legacy@example.test";
+    const rawEmail = "legacy plaintext raw email with transaction data";
+
+    await execute(
+      env.DB,
+      "INSERT INTO users (id, google_sub, email, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+      userId,
+      "legacy-google-sub",
+      "legacy-user@example.test",
+      now,
+      now,
+    );
+    await execute(
+      env.DB,
+      "INSERT INTO gmail_credentials (id, user_id, google_sub, gmail_address, refresh_token_enc, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      accountId,
+      userId,
+      "legacy-google-sub",
+      "legacy@example.test",
+      "legacy-refresh-token-cipher",
+      now,
+      now,
+    );
+    await execute(
+      env.DB,
+      "INSERT INTO gmail_oauth_flow_states (id, state_hash, browser_hash, nonce, code_verifier, user_id, gmail_account_id, purpose, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "legacy-flow-id",
+      "legacy-state-hash",
+      "legacy-browser-hash",
+      "legacy-nonce",
+      "legacy-code-verifier",
+      userId,
+      null,
+      "connect",
+      future,
+      now,
+    );
+    await execute(
+      env.DB,
+      "INSERT INTO sync_state (user_id, source, cursor, updated_at) VALUES (?, ?, ?, ?)",
+      userId,
+      gmailSource,
+      '{"refreshToken":"legacy"}',
+      now,
+    );
+    await execute(
+      env.DB,
+      "INSERT INTO sync_state (user_id, source, cursor, updated_at) VALUES (?, ?, ?, ?)",
+      userId,
+      "bca",
+      '{"lastUid":9}',
+      now,
+    );
+    await execute(
+      env.DB,
+      "INSERT INTO raw_events (id, user_id, source, external_id, received_at, raw_email, status, parser_version, error_reason, processed_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      rawId,
+      userId,
+      gmailSource,
+      "1:1",
+      now,
+      rawEmail,
+      "parsed",
+      "bca-html-v2",
+      null,
+      now,
+      now,
+    );
+    await execute(
+      env.DB,
+      "INSERT INTO transactions (id, user_id, category_id, raw_event_id, income_schedule_id, kind, amount, currency, description, merchant, posted_at, origin, external_ref, scheduled_for, created_at, updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      transactionId,
+      userId,
+      null,
+      rawId,
+      null,
+      "expense",
+      50000,
+      "IDR",
+      "Legacy Merchant",
+      "Legacy Merchant",
+      now,
+      "gmail",
+      "LEGACY-REF-1",
+      null,
+      now,
+      now,
+      null,
     );
 
-    const legacyRow = await env.DB.prepare(
-      "SELECT user_id, gmail_address, app_password_enc, created_at, updated_at FROM gmail_credentials",
-    ).first<{
-      user_id: string;
-      gmail_address: string;
-      app_password_enc: string;
-      created_at: number;
-      updated_at: number;
-    }>();
-    assert(legacyRow, "Legacy Gmail row disappeared after failed migration");
-    expectEqual(legacyRow.user_id, userId, "Legacy row owner changed");
-    expectEqual(
-      legacyRow.app_password_enc,
-      "legacy-app-password",
-      "Legacy row secret changed",
-    );
+    stage = "migration 0007";
+    await applyMigration(env.DB, "database/migrations/0007_lucky_fixer.sql");
 
-    const tableNames = await env.DB.prepare(
-      "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('gmail_credentials','gmail_credentials_new','gmail_oauth_flow_states') ORDER BY name",
-    ).all<{ name: string }>();
-    expectJsonEqual(
-      tableNames.results.map((row) => row.name),
-      ["gmail_credentials"],
-      "Failed migration created or replaced guard tables",
+    const flowTable = await queryOne<{ name: string }>(
+      env.DB,
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'gmail_oauth_flow_states'",
     );
+    expectEqual(flowTable, null, "0007 kept gmail_oauth_flow_states");
 
-    const columns = await env.DB.prepare(
+    const columns = await queryAll<{ name: string }>(
+      env.DB,
       "SELECT name FROM pragma_table_info('gmail_credentials') ORDER BY name",
-    ).all<{ name: string }>();
+    );
     expectJsonEqual(
-      columns.results.map((row) => row.name),
+      columns.map((row) => row.name),
       [
         "app_password_enc",
         "created_at",
         "gmail_address",
+        "id",
         "updated_at",
         "user_id",
       ],
-      "Failed migration changed the legacy table shape",
+      "0007 gmail_credentials columns",
+    );
+
+    const migratedAccount = await queryOne<CredentialRow>(
+      env.DB,
+      "SELECT id, user_id, gmail_address, app_password_enc, created_at, updated_at FROM gmail_credentials WHERE id = ?",
+      accountId,
+    );
+    assert(migratedAccount, "0007 dropped the legacy Gmail account");
+    expectEqual(migratedAccount.id, accountId, "0007 account id changed");
+    expectEqual(
+      migratedAccount.gmail_address,
+      "legacy@example.test",
+      "0007 account email changed",
+    );
+    expectEqual(
+      migratedAccount.app_password_enc,
+      null,
+      "0007 legacy account should require credentials",
+    );
+
+    const gmailAddressIndex = await queryOne<{ name: string }>(
+      env.DB,
+      "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'gmail_credentials_gmail_address_unique'",
+    );
+    assert(gmailAddressIndex, "0007 missing gmail address unique index");
+
+    const syncAfter0007 = await queryAll<SyncRow>(
+      env.DB,
+      "SELECT user_id, source, cursor, updated_at FROM sync_state ORDER BY source",
+    );
+    expectJsonEqual(
+      syncAfter0007.map((row) => row.source),
+      ["bca", gmailSource],
+      "0007 should not clear Gmail sync cursors before 0008",
+    );
+
+    const rawBeforeDdata = await queryOne<RawEventRow>(
+      env.DB,
+      "SELECT id, user_id, source, external_id, received_at, raw_email, status, parser_version, error_reason, processed_at, created_at FROM raw_events WHERE id = ?",
+      rawId,
+    );
+    assert(rawBeforeDdata, "0007 dropped the legacy raw event");
+    expectEqual(
+      rawBeforeDdata.raw_email,
+      rawEmail,
+      "0007 should not discard raw email before 0008",
+    );
+
+    stage = "migration 0008";
+    await applyMigration(env.DB, "database/migrations/0008_gmail_imap_data.sql");
+
+    const rawAfter = await queryOne<RawEventRow>(
+      env.DB,
+      "SELECT id, user_id, source, external_id, received_at, raw_email, status, parser_version, error_reason, processed_at, created_at FROM raw_events WHERE id = ?",
+      rawId,
+    );
+    assert(rawAfter, "0008 dropped the legacy raw event");
+    expectEqual(rawAfter.id, rawId, "0008 raw event id changed");
+    expectEqual(rawAfter.raw_email, null, "0008 kept plaintext raw email");
+    expectEqual(rawAfter.status, "failed", "0008 raw status");
+    expectEqual(
+      rawAfter.error_reason,
+      "legacy_oauth_email_discarded",
+      "0008 raw error reason",
+    );
+    expectEqual(rawAfter.parser_version, null, "0008 parser version");
+    expectEqual(rawAfter.processed_at, null, "0008 processedAt");
+
+    const transactionAfter = await queryOne<TransactionRow>(
+      env.DB,
+      "SELECT id, user_id, category_id, raw_event_id, income_schedule_id, kind, amount, currency, description, merchant, posted_at, origin, external_ref, scheduled_for, created_at, updated_at, deleted_at FROM transactions WHERE id = ?",
+      transactionId,
+    );
+    assert(transactionAfter, "0008 dropped the legacy transaction");
+    expectEqual(
+      transactionAfter.raw_event_id,
+      rawId,
+      "0008 transaction raw link changed",
+    );
+
+    const syncAfter0008 = await queryAll<SyncRow>(
+      env.DB,
+      "SELECT user_id, source, cursor, updated_at FROM sync_state ORDER BY source",
+    );
+    expectJsonEqual(
+      syncAfter0008.map((row) => row.source),
+      ["bca"],
+      "0008 should clear only Gmail sync cursors",
+    );
+    expectEqual(
+      syncAfter0008[0]?.cursor,
+      '{"lastUid":9}',
+      "0008 changed the bca cursor",
+    );
+
+    stage = "migration 0009 fixtures";
+    const survivorId = "survivor-account-id";
+    const survivorEmail = "survivor@example.test";
+    await execute(
+      env.DB,
+      "INSERT INTO gmail_credentials (id, user_id, gmail_address, app_password_enc, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+      survivorId,
+      userId,
+      survivorEmail,
+      "v1.survivor-app-password-ciphertext",
+      now,
+      now,
+    );
+    for (const [source, cursor] of [
+      [gmailSource, '{"uidValidity":1,"lastUid":3}'],
+      [`gmail:${survivorEmail}`, '{"uidValidity":2,"lastUid":8}'],
+    ] as const) {
+      await execute(
+        env.DB,
+        "INSERT INTO sync_state (user_id, source, cursor, updated_at) VALUES (?, ?, ?, ?)",
+        userId,
+        source,
+        cursor,
+        now,
+      );
+    }
+
+    stage = "migration 0009";
+    await applyMigration(
+      env.DB,
+      "database/migrations/0009_worthless_shatterstar.sql",
+    );
+
+    const passwordColumn = await queryOne<{ name: string; notnull: number }>(
+      env.DB,
+      "SELECT name, \"notnull\" FROM pragma_table_info('gmail_credentials') WHERE name = 'app_password_enc'",
+    );
+    assert(passwordColumn, "0009 app_password_enc column missing");
+    expectEqual(passwordColumn.notnull, 1, "0009 app_password_enc not null");
+
+    const accountsAfter0009 = await queryAll<CredentialRow>(
+      env.DB,
+      "SELECT id, user_id, gmail_address, app_password_enc, created_at, updated_at FROM gmail_credentials ORDER BY id",
+    );
+    expectJsonEqual(
+      accountsAfter0009.map((row) => row.id),
+      [survivorId],
+      "0009 passwordless account survival",
+    );
+    expectEqual(
+      accountsAfter0009[0]?.gmail_address,
+      survivorEmail,
+      "0009 survivor account email",
+    );
+    expectEqual(
+      accountsAfter0009[0]?.app_password_enc,
+      "v1.survivor-app-password-ciphertext",
+      "0009 survivor password",
+    );
+
+    const syncAfter0009 = await queryAll<SyncRow>(
+      env.DB,
+      "SELECT user_id, source, cursor, updated_at FROM sync_state ORDER BY source",
+    );
+    expectJsonEqual(
+      syncAfter0009.map((row) => row.source),
+      ["bca", `gmail:${survivorEmail}`],
+      "0009 should clear only passwordless Gmail cursors",
+    );
+    expectEqual(
+      syncAfter0009[1]?.cursor,
+      '{"uidValidity":2,"lastUid":8}',
+      "0009 changed the survivor cursor",
+    );
+
+    stage = "migration 0010";
+    await applyMigration(env.DB, "database/migrations/0010_round_leo.sql");
+    const lockTable = await queryOne<{ name: string }>(
+      env.DB,
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'gmail_fetch_lock'",
+    );
+    assert(lockTable, "0010 fetch lock table missing");
+
+    stage = "legacy migration account listing";
+    const service = createGmailService({ imapClient: new FakeImapClient() });
+    const accounts = await service.list(env, userId);
+    expectEqual(accounts.length, 1, "legacy list size");
+    const survivorAccount = accounts[0];
+    assert(survivorAccount, "legacy list missing survivor account");
+    expectEqual(survivorAccount.id, survivorId, "legacy list account id");
+    expectEqual(
+      survivorAccount.gmailAddress,
+      survivorEmail,
+      "legacy list account email",
     );
   } finally {
     await proxy.dispose();
@@ -316,7 +693,7 @@ async function runMigrationGuard(): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  await runMigrationGuard();
+  await runLegacyMigrationTest();
 
   const proxy = await getPlatformProxy<AppEnv["Bindings"]>({
     configPath: "test/wrangler.jsonc",
@@ -325,2569 +702,1302 @@ async function main(): Promise<void> {
     envFiles: ["empty.env"],
   });
   const env = proxy.env;
-  let server: Server<undefined> | undefined;
+  const fakeImap = new FakeImapClient();
 
   try {
     stage = "migrations";
     Object.assign(env, {
-      GOOGLE_CLIENT_ID,
-      GOOGLE_CLIENT_SECRET,
-      GOOGLE_REDIRECT_URI,
-      GMAIL_CLIENT_ID,
-      GMAIL_CLIENT_SECRET,
-      GMAIL_REDIRECT_URI,
+      GOOGLE_CLIENT_ID: "test-client-id",
+      GOOGLE_CLIENT_SECRET: "test-client-secret",
+      GOOGLE_REDIRECT_URI: "http://localhost/auth/google/callback",
       GMAIL_TOKEN_ENCRYPTION_KEY,
     });
-    for (const [index, file] of [
-      "0000_initial_schema.sql",
-      "0001_google_oauth.sql",
-      "0002_openid_client_nonce.sql",
-      "0003_special_iron_patriot.sql",
-      "0004_early_nightcrawler.sql",
-    ].entries()) {
-      await applyMigration(env.DB, `database/migrations/${file}`);
-      if (index === 4) {
-        const tables = await env.DB.prepare(
-          "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('gmail_credentials','gmail_oauth_flow_states') ORDER BY name",
-        ).all<{ name: string }>();
-        expectJsonEqual(
-          tables.results.map((row) => row.name),
-          ["gmail_credentials", "gmail_oauth_flow_states"],
-          "Fresh database did not apply the Gmail migration",
-        );
-      }
-    }
+    await applyAllMigrations(env.DB);
 
-    stage = "key generation";
-    const { publicKey, privateKey } = await crypto.subtle.generateKey(
-      {
-        name: "RSASSA-PKCS1-v1_5",
-        modulusLength: 2048,
-        publicExponent: new Uint8Array([1, 0, 1]),
-        hash: "SHA-256",
-      },
-      true,
-      ["sign", "verify"],
-    );
-    const exportedJwk = await crypto.subtle.exportKey("jwk", publicKey);
-    const publicJwk = {
-      ...exportedJwk,
-      kid: "test-key",
-      alg: "RS256",
-      use: "sig",
-    };
-
-    let currentIdToken = "";
-    let nextRefreshToken: string | undefined;
-    let nextAccessToken = "gmail-access-token";
-    let nextProfileAddress = "profile@example.test";
-    let profileMode: "ok" | "fail" | "invalid" = "ok";
-    let revocationMode: "success" | "fail" | "invalid_token" = "success";
-    let tokenRequestCount = 0;
-    let revocationCount = 0;
-    let profileRequestCount = 0;
-    let lastTokenForm: URLSearchParams | undefined;
-    let lastRevocationForm: URLSearchParams | undefined;
-    let lastProfileAuthorization: string | null = null;
-
-    server = Bun.serve({
-      port: 0,
-      fetch: async (request) => {
-        const url = new URL(request.url);
-        if (url.pathname === "/jwks") {
-          return Response.json({ keys: [publicJwk] });
-        }
-        if (url.pathname === "/token" && request.method === "POST") {
-          tokenRequestCount += 1;
-          lastTokenForm = new URLSearchParams(await request.text());
-          if (!currentIdToken) {
-            return Response.json(
-              { error: "invalid_grant" },
-              { status: 400 },
-            );
-          }
-          const payload: Record<string, unknown> = {
-            access_token: nextAccessToken,
-            id_token: currentIdToken,
-            token_type: "Bearer",
-            expires_in: 3600,
-          };
-          if (nextRefreshToken !== undefined) {
-            payload.refresh_token = nextRefreshToken;
-          }
-          return Response.json(payload);
-        }
-        if (url.pathname === "/gmail/profile" && request.method === "GET") {
-          profileRequestCount += 1;
-          lastProfileAuthorization = request.headers.get("authorization");
-          if (profileMode === "fail") {
-            return new Response("profile unavailable", { status: 500 });
-          }
-          if (profileMode === "invalid") {
-            return Response.json({ emailAddress: "not-an-email" });
-          }
-          return Response.json({ emailAddress: nextProfileAddress });
-        }
-        if (url.pathname === "/revoke" && request.method === "POST") {
-          revocationCount += 1;
-          lastRevocationForm = new URLSearchParams(await request.text());
-          if (revocationMode === "fail") {
-            return Response.json(
-              { error: "server_error" },
-              { status: 400 },
-            );
-          }
-          if (revocationMode === "invalid_token") {
-            return Response.json(
-              { error: "invalid_token" },
-              { status: 400 },
-            );
-          }
-          return new Response(null, { status: 200 });
-        }
-        return new Response("Not Found", { status: 404 });
-      },
-    });
-
-    const mockOrigin = `http://127.0.0.1:${server.port}`;
-    const gmailEndpoints: GmailEndpoints = {
-      authorizationEndpoint: `${mockOrigin}/authorize`,
-      tokenEndpoint: `${mockOrigin}/token`,
-      jwksUri: `${mockOrigin}/jwks`,
-      issuer: `${mockOrigin}/issuer`,
-      revocationEndpoint: `${mockOrigin}/revoke`,
-      gmailProfileEndpoint: `${mockOrigin}/gmail/profile`,
-    };
-
-    const db = createDatabase(env.DB);
-    const app = createApp({
-      googleEndpoints: gmailEndpoints,
-      gmailEndpoints,
-    });
-
-    const sensitiveValues: string[] = [GMAIL_TOKEN_ENCRYPTION_KEY];
-    const gmailBodies: { pathname: string; text: string }[] = [];
+    stage = "fixtures";
     const now = Date.now();
-
+    const nowAt = isoFromEpoch(now);
     const userA = {
       id: crypto.randomUUID(),
       googleSub: "gmail-integration-user-a",
       email: "gmail-user-a@example.test",
-      createdAt: now,
-      updatedAt: now,
     };
     const userB = {
       id: crypto.randomUUID(),
       googleSub: "gmail-integration-user-b",
       email: "gmail-user-b@example.test",
-      createdAt: now,
-      updatedAt: now,
     };
-    await db.insert(users).values([userA, userB]);
+    const tokenA = "gmail-integration-token-a";
+    const tokenB = "gmail-integration-token-b";
+    await execute(
+      env.DB,
+      "INSERT INTO users (id, google_sub, email, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+      userA.id,
+      userA.googleSub,
+      userA.email,
+      nowAt,
+      nowAt,
+    );
+    await execute(
+      env.DB,
+      "INSERT INTO users (id, google_sub, email, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+      userB.id,
+      userB.googleSub,
+      userB.email,
+      nowAt,
+      nowAt,
+    );
+    await execute(
+      env.DB,
+      "INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
+      await sha256Hex(tokenA),
+      userA.id,
+      isoFromEpoch(now + 3_600_000),
+      nowAt,
+    );
+    await execute(
+      env.DB,
+      "INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
+      await sha256Hex(tokenB),
+      userB.id,
+      isoFromEpoch(now + 3_600_000),
+      nowAt,
+    );
 
-    const sessionTokenA = "gmail-integration-session-a";
-    const sessionTokenB = "gmail-integration-session-b";
-    await db.insert(sessions).values([
-      {
-        tokenHash: await sha256Hex(sessionTokenA),
-        userId: userA.id,
-        expiresAt: now + 3_600_000,
-        createdAt: now,
-      },
-      {
-        tokenHash: await sha256Hex(sessionTokenB),
-        userId: userB.id,
-        expiresAt: now + 3_600_000,
-        createdAt: now,
-      },
-    ]);
-    sensitiveValues.push(sessionTokenA, sessionTokenB);
+    const app = createApp({ imapClient: fakeImap });
+    const fetchService = createGmailService({ imapClient: fakeImap });
+    const responseTexts: string[] = [];
 
-    const callApp = async <T = unknown>(
-      targetApp: Hono<AppEnv>,
+    const request = async <T = unknown>(
       method: string,
       path: string,
-      options: { session?: string; cookie?: string; body?: unknown } = {},
+      token?: string,
+      requestBody?: unknown,
+      rawBody?: string,
     ): Promise<ApiResult<T>> => {
-      stage = `${method} ${path.split("?")[0]}`;
+      stage = `${method} ${path}`;
       const headers: Record<string, string> = {};
-      if (options.cookie !== undefined) {
-        headers.Cookie = options.cookie;
-      } else if (options.session !== undefined) {
-        headers.Cookie = `${SESSION_COOKIE_NAME}=${options.session}`;
+      if (token !== undefined) {
+        headers.Cookie = `${SESSION_COOKIE_NAME}=${token}`;
       }
-      let body: string | undefined;
-      if (options.body !== undefined) {
+      let body: string | undefined = rawBody;
+      if (requestBody !== undefined) {
         headers["Content-Type"] = "application/json";
         body =
-          typeof options.body === "string"
-            ? options.body
-            : JSON.stringify(options.body);
+          typeof requestBody === "string"
+            ? requestBody
+            : JSON.stringify(requestBody);
       }
-      const response = await targetApp.fetch(
+      const response = await app.fetch(
         new Request(`http://localhost${path}`, { method, headers, body }),
         env,
         proxy.ctx,
       );
-      const text = await response.text();
+      const text = await response.clone().text();
+      responseTexts.push(text);
       if (path.startsWith("/gmail")) {
         expectEqual(
           response.headers.get("cache-control"),
           "no-store",
-          `Missing no-store for ${path.split("?")[0]}`,
+          `${stage} cache control`,
         );
-        gmailBodies.push({ pathname: path.split("?")[0], text });
       }
-      const parsed: unknown = JSON.parse(text);
-      assert(
-        typeof parsed === "object" && parsed !== null && !Array.isArray(parsed),
-        `${stage} returned a non-object JSON body`,
-      );
-      const bodyObject = parsed as ApiEnvelope<T>;
-      expectEqual(
-        Object.keys(bodyObject).sort().join(","),
-        "code,data,message",
-        `${stage} envelope keys mismatch`,
-      );
-      expectEqual(
-        bodyObject.code,
-        response.status,
-        `${stage} envelope status mismatch`,
-      );
-      return { response, body: bodyObject, text };
+      let parsed: unknown = null;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = null;
+      }
+      return { response, body: parsed as ApiEnvelope<T>, text };
     };
 
-    const call = <T = unknown>(
-      method: string,
-      path: string,
-      options: { session?: string; cookie?: string; body?: unknown } = {},
-    ): Promise<ApiResult<T>> => callApp<T>(app, method, path, options);
-
-    const countTable = async (
-      table:
-        | "gmail_credentials"
-        | "gmail_oauth_flow_states"
-        | "oauth_flow_states",
-    ): Promise<number> => {
-      const row = await env.DB.prepare(
-        `SELECT COUNT(*) AS count FROM ${table}`,
-      ).first<{ count: number }>();
-      assert(row, `Missing ${table} count`);
-      return row.count;
-    };
-
-    const credentialRows = async (): Promise<CredentialRow[]> => {
-      const result = await env.DB.prepare(
-        "SELECT id, user_id, google_sub, gmail_address, refresh_token_enc, created_at, updated_at FROM gmail_credentials ORDER BY created_at, id",
-      ).all<CredentialRow>();
-      return result.results;
-    };
-
-    const credentialRow = async (id: string): Promise<CredentialRow> => {
-      const row = await env.DB.prepare(
-        "SELECT id, user_id, google_sub, gmail_address, refresh_token_enc, created_at, updated_at FROM gmail_credentials WHERE id = ?",
-      )
-        .bind(id)
-        .first<CredentialRow>();
+    const accountRow = async (id: string): Promise<CredentialRow> => {
+      const row = await queryOne<CredentialRow>(
+        env.DB,
+        "SELECT id, user_id, gmail_address, app_password_enc, created_at, updated_at FROM gmail_credentials WHERE id = ?",
+        id,
+      );
       assert(row, `Missing Gmail credential ${id}`);
       return row;
     };
 
-    const flowRows = async (): Promise<FlowRow[]> => {
-      const result = await env.DB.prepare(
-        "SELECT id, state_hash, browser_hash, nonce, code_verifier, user_id, gmail_account_id, purpose, expires_at, created_at FROM gmail_oauth_flow_states ORDER BY created_at",
-      ).all<FlowRow>();
-      return result.results;
-    };
-
-    const flowRowByState = async (
-      state: string,
-    ): Promise<FlowRow | null> => {
-      const row = await env.DB.prepare(
-        "SELECT id, state_hash, browser_hash, nonce, code_verifier, user_id, gmail_account_id, purpose, expires_at, created_at FROM gmail_oauth_flow_states WHERE state_hash = ?",
-      )
-        .bind(await sha256Hex(state))
-        .first<FlowRow>();
-      return row ?? null;
-    };
-
-    const flowsForAccount = async (accountId: string): Promise<FlowRow[]> => {
-      const result = await env.DB.prepare(
-        "SELECT id, state_hash, browser_hash, nonce, code_verifier, user_id, gmail_account_id, purpose, expires_at, created_at FROM gmail_oauth_flow_states WHERE gmail_account_id = ? ORDER BY created_at",
-      )
-        .bind(accountId)
-        .all<FlowRow>();
-      return result.results;
-    };
-
-    const syncRows = async (): Promise<SyncRow[]> => {
-      const result = await env.DB.prepare(
-        "SELECT user_id, source, cursor, updated_at FROM sync_state ORDER BY user_id, source",
-      ).all<SyncRow>();
-      return result.results;
+    const credentialCount = async (): Promise<number> => {
+      const row = await queryOne<CountRow>(
+        env.DB,
+        "SELECT COUNT(*) AS count FROM gmail_credentials",
+      );
+      assert(row, "Missing credential count");
+      return row.count;
     };
 
     const syncRow = async (
       userId: string,
       source: string,
-    ): Promise<SyncRow> => {
-      const row = await env.DB.prepare(
+    ): Promise<SyncRow | null> =>
+      queryOne<SyncRow>(
+        env.DB,
         "SELECT user_id, source, cursor, updated_at FROM sync_state WHERE user_id = ? AND source = ?",
-      )
-        .bind(userId, source)
-        .first<SyncRow>();
-      assert(row, `Missing sync state ${userId}/${source}`);
-      return row;
-    };
+        userId,
+        source,
+      );
 
-    const seedSync = async (
+    const insertSync = async (
       userId: string,
       source: string,
-      cursor: string,
+      cursor: string | null,
     ): Promise<void> => {
-      await env.DB.prepare(
-        "INSERT INTO sync_state (user_id, source, cursor, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, source) DO UPDATE SET cursor = excluded.cursor, updated_at = excluded.updated_at",
-      )
-        .bind(userId, source, cursor, Date.now())
-        .run();
-    };
-
-    const setCiphertext = async (
-      accountId: string,
-      ciphertext: string,
-    ): Promise<void> => {
-      await env.DB.prepare(
-        "UPDATE gmail_credentials SET refresh_token_enc = ? WHERE id = ?",
-      )
-        .bind(ciphertext, accountId)
-        .run();
-    };
-
-    const expectBrowserCookie = (
-      cookies: string[],
-      maxAge: number,
-      secure: boolean,
-    ): string => {
-      const cookie = cookies.find((value) =>
-        value.startsWith(`${GMAIL_OAUTH_BROWSER_COOKIE_NAME}=`),
-      );
-      assert(cookie, "Missing Gmail browser cookie");
-      assert(cookie.includes("HttpOnly"), "Browser cookie missing HttpOnly");
-      assert(
-        cookie.includes("SameSite=Lax"),
-        "Browser cookie missing SameSite=Lax",
-      );
-      assert(
-        cookie.includes("; Path=/gmail;"),
-        "Browser cookie path mismatch",
-      );
-      assert(
-        cookie.includes(`; Max-Age=${maxAge};`),
-        "Browser cookie Max-Age mismatch",
-      );
-      if (secure) {
-        assert(cookie.includes("; Secure"), "Browser cookie missing Secure");
-      } else {
-        assert(!cookie.includes("; Secure"), "Browser cookie unexpectedly Secure");
-      }
-      const value = cookie.slice(GMAIL_OAUTH_BROWSER_COOKIE_NAME.length + 1);
-      const token = value.split(";", 1)[0];
-      assert(token.length > 0, "Empty browser token");
-      if (maxAge > 0) {
-        sensitiveValues.push(token);
-      }
-      return token;
-    };
-
-    const expectClearedBrowserCookie = (
-      cookies: string[],
-      label: string,
-    ): void => {
-      const cookie = cookies.find((value) =>
-        value.startsWith(`${GMAIL_OAUTH_BROWSER_COOKIE_NAME}=`),
-      );
-      assert(cookie, `${label} did not clear the browser cookie`);
-      for (const attribute of [
-        "HttpOnly",
-        "SameSite=Lax",
-        "; Path=/gmail;",
-        "; Max-Age=0;",
-      ]) {
-        assert(
-          cookie.includes(attribute),
-          `${label} browser cookie missing ${attribute}`,
-        );
-      }
-      assert(
-        !cookie.includes("; Secure"),
-        `${label} browser cookie unexpectedly Secure`,
+      await execute(
+        env.DB,
+        "INSERT OR REPLACE INTO sync_state (user_id, source, cursor, updated_at) VALUES (?, ?, ?, ?)",
+        userId,
+        source,
+        cursor,
+        nowIso(),
       );
     };
 
-    const startFlow = async (
-      kind: "connect" | "reconnect",
-      session: string,
-      accountId?: string,
-    ): Promise<StartFlow> => {
-      const path =
-        kind === "connect"
-          ? "/gmail/accounts/connect"
-          : `/gmail/accounts/${accountId}/reconnect`;
-      const { response, body } = await call<AuthorizationData>(
-        "POST",
-        path,
-        { session },
-      );
-      expectEqual(
-        response.status,
-        200,
-        `${kind} authorization status mismatch`,
-      );
-      expectEqual(
-        body.message,
-        "Google authorization URL",
-        `${kind} authorization message mismatch`,
-      );
-      const authorizationUrl = body.data?.authorizationUrl;
-      assert(authorizationUrl, `${kind} missing authorization URL`);
-      const url = new URL(authorizationUrl);
-      expectEqual(
-        `${url.origin}${url.pathname}`,
-        gmailEndpoints.authorizationEndpoint,
-        `${kind} authorization endpoint mismatch`,
-      );
-      expectEqual(
-        url.searchParams.get("client_id"),
-        GMAIL_CLIENT_ID,
-        `${kind} client ID mismatch`,
-      );
-      expectEqual(
-        url.searchParams.get("redirect_uri"),
-        GMAIL_REDIRECT_URI,
-        `${kind} redirect URI mismatch`,
-      );
-      expectEqual(
-        url.searchParams.get("response_type"),
-        "code",
-        `${kind} response type mismatch`,
-      );
-      expectEqual(
-        url.searchParams.get("scope"),
-        GMAIL_SCOPE,
-        `${kind} scope mismatch`,
-      );
-      expectEqual(
-        url.searchParams.get("access_type"),
-        "offline",
-        `${kind} access type mismatch`,
-      );
-      expectEqual(
-        url.searchParams.get("prompt"),
-        "consent",
-        `${kind} prompt mismatch`,
-      );
-      expectEqual(
-        url.searchParams.get("code_challenge_method"),
-        "S256",
-        `${kind} PKCE method mismatch`,
-      );
-      const state = url.searchParams.get("state");
-      const nonce = url.searchParams.get("nonce");
-      const codeChallenge = url.searchParams.get("code_challenge");
-      assert(state, `${kind} missing state`);
-      assert(nonce, `${kind} missing nonce`);
-      assert(codeChallenge, `${kind} missing PKCE challenge`);
-      const browserToken = expectBrowserCookie(
-        response.headers.getSetCookie(),
-        600,
-        false,
-      );
-      const storedFlow = await flowRowByState(state);
-      assert(storedFlow, `${kind} start did not store a flow`);
-      sensitiveValues.push(storedFlow.code_verifier);
-      return {
-        authorizationUrl,
-        state,
-        nonce,
-        codeChallenge,
-        browserToken,
-      };
-    };
-
-    const completeCallback = async <T = GmailAccountData>(
-      flow: StartFlow,
-      options: CallbackOptions,
-    ): Promise<ApiResult<T>> => {
-      const nowSeconds = Math.floor(Date.now() / 1000);
-      currentIdToken = await makeIdToken(privateKey, {
-        iss: gmailEndpoints.issuer,
-        aud: GMAIL_CLIENT_ID,
-        sub: options.sub,
-        email: "oidc-email@example.test",
-        email_verified: true,
-        exp: nowSeconds + 3600,
-        iat: nowSeconds,
-        nonce: flow.nonce,
-      });
-      sensitiveValues.push(currentIdToken);
-      nextRefreshToken = options.refreshToken;
-      nextAccessToken = options.accessToken ?? "gmail-access-token";
-      nextProfileAddress = options.gmailAddress ?? "profile@example.test";
-      profileMode = options.profileMode ?? "ok";
-      if (options.refreshToken !== undefined) {
-        sensitiveValues.push(options.refreshToken);
-      }
-      sensitiveValues.push(nextAccessToken);
-      const browserToken = options.browserToken ?? flow.browserToken;
-      return call<T>(
-        "GET",
-        `/gmail/oauth/callback?code=${encodeURIComponent(
-          options.code ?? "test-code",
-        )}&state=${encodeURIComponent(flow.state)}`,
-        { cookie: `${GMAIL_OAUTH_BROWSER_COOKIE_NAME}=${browserToken}` },
-      );
-    };
-
-    const expectError = <T>(
-      result: ApiResult<T>,
-      status: number,
-      message: string,
-      reason: string,
-      label: string,
-    ): void => {
-      expectEqual(result.response.status, status, `${label} status mismatch`);
-      expectEqual(result.body.message, message, `${label} message mismatch`);
-      const data = result.body.data as ErrorData;
-      expectEqual(data?.reason, reason, `${label} reason mismatch`);
-    };
-
-    const expectAccountShape = (
-      account: GmailAccountJson,
-      label: string,
-    ): void => {
-      expectJsonEqual(
-        Object.keys(account).sort(),
-        ["createdAt", "gmailAddress", "id", "updatedAt"],
-        `${label} account fields mismatch`,
-      );
-      assert(
-        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-          account.id,
-        ),
-        `${label} account ID is not a UUID`,
-      );
-      expectEqual(
-        new Date(account.createdAt).toISOString(),
-        account.createdAt,
-        `${label} createdAt is not ISO 8601`,
-      );
-      expectEqual(
-        new Date(account.updatedAt).toISOString(),
-        account.updatedAt,
-        `${label} updatedAt is not ISO 8601`,
-      );
-    };
-
-    const createAccount = async (
-      session: string,
-      label: string,
-      options: CallbackOptions,
-    ): Promise<{ flow: StartFlow; account: GmailAccountJson }> => {
-      const flow = await startFlow("connect", session);
-      const result = await completeCallback<GmailAccountData>(flow, options);
-      expectEqual(
-        result.response.status,
-        201,
-        `${label} connect status mismatch`,
-      );
-      expectEqual(
-        result.body.message,
-        "Gmail account connected",
-        `${label} connect message mismatch`,
-      );
-      const account = result.body.data?.account;
-      assert(account, `${label} missing connected account`);
-      expectAccountShape(account, label);
-      expectClearedBrowserCookie(
-        result.response.headers.getSetCookie(),
-        `${label} connect`,
-      );
-      return { flow, account };
-    };
-
-    stage = "unauthorized routes";
-    const probeAccountId = crypto.randomUUID();
-    const unauthorizedRoutes = [
-      { method: "GET", path: "/gmail/accounts" },
-      { method: "POST", path: "/gmail/accounts/connect" },
-      { method: "GET", path: `/gmail/accounts/${probeAccountId}` },
-      {
-        method: "POST",
-        path: `/gmail/accounts/${probeAccountId}/reconnect`,
-      },
-      { method: "DELETE", path: `/gmail/accounts/${probeAccountId}` },
-    ] as const;
-    for (const route of unauthorizedRoutes) {
-      for (const session of [undefined, "invalid-session"]) {
-        const { response, body } = await call<null>(
-          route.method,
-          route.path,
-          { session },
-        );
-        expectEqual(response.status, 401, `${stage} status mismatch`);
-        expectEqual(body.message, "Unauthorized", `${stage} message mismatch`);
-        expectEqual(body.data, null, `${stage} data mismatch`);
-      }
-    }
-    expectEqual(
-      await countTable("gmail_credentials"),
-      0,
-      "Unauthorized requests wrote accounts",
-    );
-    expectEqual(
-      await countTable("gmail_oauth_flow_states"),
-      0,
-      "Unauthorized requests wrote flows",
-    );
-
-    stage = "public callback";
-    const publicCallback = await call<ErrorData>("GET", "/gmail/oauth/callback");
-    expectEqual(publicCallback.response.status, 400, "Missing state status");
-    expectEqual(
-      publicCallback.body.message,
-      "Invalid OAuth callback",
-      "Missing state message mismatch",
-    );
-    expectClearedBrowserCookie(
-      publicCallback.response.headers.getSetCookie(),
-      "Missing state callback",
-    );
-    expectEqual(tokenRequestCount, 0, "Missing state reached token endpoint");
-
-    stage = "connect configuration validation";
-    for (const [key, value] of [
-      ["GMAIL_CLIENT_ID", ""],
-      ["GMAIL_CLIENT_SECRET", ""],
-      ["GMAIL_REDIRECT_URI", ""],
-      ["GMAIL_REDIRECT_URI", "http://localhost/gmail/callback?tenant=1"],
-      ["GMAIL_REDIRECT_URI", "http://localhost/gmail/callback#fragment"],
-    ] as const) {
-      const previous = env[key];
-      env[key] = value;
-      const result = await call<ErrorData>("POST", "/gmail/accounts/connect", {
-        session: sessionTokenA,
-      });
-      expectError(
-        result,
-        500,
-        "Gmail OAuth is not configured",
-        "gmail_oauth_not_configured",
-        `connect config ${key}`,
-      );
-      assert(
-        !result.response
-          .headers.getSetCookie()
-          .some((cookie) =>
-            cookie.startsWith(`${GMAIL_OAUTH_BROWSER_COOKIE_NAME}=`),
-          ),
-        `Rejected ${key} set a browser cookie`,
-      );
-      env[key] = previous;
-    }
-    expectEqual(
-      await countTable("gmail_oauth_flow_states"),
-      0,
-      "Rejected configuration wrote flows",
-    );
-
-    stage = "loopback endpoint rejection";
-    for (const endpoint of [
-      "authorizationEndpoint",
-      "tokenEndpoint",
-      "jwksUri",
-      "issuer",
-      "revocationEndpoint",
-      "gmailProfileEndpoint",
-    ] as const) {
-      const rejectingApp = createApp({
-        gmailEndpoints: {
-          ...gmailEndpoints,
-          [endpoint]: "http://example.com/rejected",
-        },
-      });
-      const result = await callApp<ErrorData>(
-        rejectingApp,
+    const connectAccount = async (
+      token: string,
+      email: string,
+      appPassword: string,
+    ): Promise<GmailAccountJson> => {
+      const { response, body } = await request<GmailAccountData>(
         "POST",
         "/gmail/accounts/connect",
-        { session: sessionTokenA },
+        token,
+        { email, appPassword },
       );
-      expectError(
-        result,
-        500,
-        "Gmail OAuth is not configured",
-        "gmail_oauth_not_configured",
-        `HTTP ${endpoint}`,
+      expectEqual(response.status, 201, `${stage} status`);
+      assert(body.data?.account, `${stage} missing account`);
+      return body.data.account;
+    };
+
+    stage = "missing session";
+    const credentialCountBeforeSessionTests = await credentialCount();
+    for (const [method, path] of [
+      ["GET", "/gmail/accounts"],
+      ["POST", "/gmail/accounts/connect"],
+      ["POST", "/gmail/accounts/any-id/reconnect"],
+      ["GET", "/gmail/accounts/any-id"],
+      ["DELETE", "/gmail/accounts/any-id"],
+    ] as const) {
+      const { response, body } = await request(method, path);
+      expectEqual(response.status, 401, `${stage} status`);
+      expectEqual(body.message, "Unauthorized", `${stage} message`);
+    }
+    await request("GET", "/gmail/accounts", "invalid-session-token");
+    expectEqual(
+      (await request("GET", "/gmail/accounts", "invalid-session-token"))
+        .response.status,
+      401,
+      "invalid session status",
+    );
+    expectEqual(
+      await credentialCount(),
+      credentialCountBeforeSessionTests,
+      "unauthorized requests wrote credentials",
+    );
+
+    stage = "connect validation";
+    const verifyCallsBeforeValidation = fakeImap.verifyCalls.length;
+    const validationCases: { label: string; body?: unknown; raw?: string }[] = [
+      { label: "missing body" },
+      { label: "non-json body", raw: "not-json" },
+      { label: "empty object", body: {} },
+      { label: "missing app password", body: { email: "primary@example.test" } },
+      { label: "missing email", body: { appPassword: "synthetic-validation-password" } },
+      {
+        label: "invalid email",
+        body: { email: "not-an-email", appPassword: "synthetic-validation-password" },
+      },
+      {
+        label: "blank app password",
+        body: { email: "primary@example.test", appPassword: "   " },
+      },
+      {
+        label: "oversized app password",
+        body: {
+          email: "primary@example.test",
+          appPassword: "x".repeat(129),
+        },
+      },
+      {
+        label: "oversized email",
+        body: {
+          email: `${"a".repeat(243)}@example.test`,
+          appPassword: "synthetic-validation-password",
+        },
+      },
+      {
+        label: "non-string app password",
+        body: { email: "primary@example.test", appPassword: 42 },
+      },
+    ];
+    for (const testCase of validationCases) {
+      const { response, body } = await request<ErrorData>(
+        "POST",
+        "/gmail/accounts/connect",
+        tokenA,
+        testCase.raw === undefined ? testCase.body : undefined,
+        testCase.raw,
       );
+      expectEqual(response.status, 400, `${testCase.label} status`);
+      expectEqual(body.message, "Invalid request", `${testCase.label} message`);
       assert(
-        !result.response
-          .headers.getSetCookie()
-          .some((cookie) =>
-            cookie.startsWith(`${GMAIL_OAUTH_BROWSER_COOKIE_NAME}=`),
-          ),
-        `Rejected ${endpoint} set a browser cookie`,
+        Array.isArray(body.data?.issues) && body.data.issues.length > 0,
+        `${testCase.label} missing issues`,
       );
     }
+    const { response: invalidReconnect } = await request(
+      "POST",
+      `/gmail/accounts/${crypto.randomUUID()}/reconnect`,
+      tokenA,
+      {},
+    );
+    expectEqual(invalidReconnect.status, 400, "reconnect validation status");
     expectEqual(
-      await countTable("gmail_oauth_flow_states"),
-      0,
-      "Rejected endpoints wrote flows",
+      fakeImap.verifyCalls.length,
+      verifyCallsBeforeValidation,
+      "invalid payload reached IMAP verification",
+    );
+    expectEqual(
+      await credentialCount(),
+      credentialCountBeforeSessionTests,
+      "invalid payload wrote credentials",
     );
 
-    stage = "secure cookie";
-    const secureStartResponse = await app.fetch(
-      new Request("https://localhost/gmail/accounts/connect", {
-        method: "POST",
-        headers: { Cookie: `${SESSION_COOKIE_NAME}=${sessionTokenA}` },
-      }),
-      env,
-      proxy.ctx,
+    stage = "connect";
+    const accountA = await connectAccount(
+      tokenA,
+      "Primary@Example.Test",
+      PRIMARY_PASSWORD,
     );
-    expectEqual(
-      secureStartResponse.headers.get("cache-control"),
-      "no-store",
-      "Secure start missing no-store",
-    );
-    expectEqual(secureStartResponse.status, 200, "Secure start status");
-    const secureCookie = secureStartResponse.headers
-      .getSetCookie()
-      .find((cookie) =>
-        cookie.startsWith(`${GMAIL_OAUTH_BROWSER_COOKIE_NAME}=`),
-      );
-    assert(secureCookie, "Secure start missing browser cookie");
-    assert(
-      secureCookie.includes("; Secure"),
-      "HTTPS start did not set Secure",
-    );
-    await secureStartResponse.text();
+    assertAccount(accountA, "primary@example.test", "connected primary");
+    const verifyCall = fakeImap.verifyCalls.at(-1);
+    assert(verifyCall, "connect did not verify IMAP credentials");
+    expectEqual(verifyCall.email, "primary@example.test", "verify email");
+    expectEqual(verifyCall.appPassword, PRIMARY_PASSWORD, "verify password");
 
-    stage = "create Gmail account A";
-    const createA = await createAccount(sessionTokenA, "A", {
-      sub: "gmail-sub-a",
-      gmailAddress: "gmail.a@example.test",
-      refreshToken: "refresh-a-1",
-      accessToken: "gmail-access-a",
-    });
-    const accountA = createA.account;
-    const rowA = await credentialRow(accountA.id);
-    expectEqual(rowA.user_id, userA.id, "Account A owner mismatch");
-    expectEqual(rowA.google_sub, "gmail-sub-a", "Account A subject mismatch");
+    const primaryRow = await accountRow(accountA.id);
+    expectEqual(primaryRow.user_id, userA.id, "primary credential owner");
     expectEqual(
-      rowA.gmail_address,
-      "gmail.a@example.test",
-      "Account A address mismatch",
+      primaryRow.gmail_address,
+      "primary@example.test",
+      "primary stored email",
     );
-    expectEqual(
-      lastProfileAuthorization,
-      "Bearer gmail-access-a",
-      "Profile request authorization mismatch",
-    );
-    assert(profileRequestCount >= 1, "Profile endpoint was not called");
-    expectEqual(
-      lastTokenForm?.get("grant_type"),
-      "authorization_code",
-      "Token grant type mismatch",
-    );
-    expectEqual(lastTokenForm?.get("code"), "test-code", "Token code mismatch");
-    expectEqual(
-      lastTokenForm?.get("client_id"),
-      GMAIL_CLIENT_ID,
-      "Token client ID mismatch",
-    );
-    expectEqual(
-      lastTokenForm?.get("client_secret"),
-      GMAIL_CLIENT_SECRET,
-      "Token client secret mismatch",
-    );
-    expectEqual(
-      lastTokenForm?.get("redirect_uri"),
-      GMAIL_REDIRECT_URI,
-      "Token redirect URI mismatch",
-    );
-    const flowA = await flowRowByState(createA.flow.state);
-    expectEqual(flowA, null, "Create flow was not consumed");
+    assert(primaryRow.app_password_enc, "primary password not stored");
     assert(
-      ![rowA.refresh_token_enc].some((value) =>
-        value.includes("refresh-a-1"),
-      ),
-      "Refresh token was stored in plaintext",
+      primaryRow.app_password_enc.startsWith("v1."),
+      "primary password ciphertext format",
+    );
+    assert(
+      !primaryRow.app_password_enc.includes(PRIMARY_PASSWORD),
+      "primary password stored in plaintext",
     );
     expectEqual(
       await decryptSecret(
-        rowA.refresh_token_enc,
+        primaryRow.app_password_enc,
         GMAIL_TOKEN_ENCRYPTION_KEY,
         `gmail-account:${accountA.id}`,
       ),
-      "refresh-a-1",
-      "Stored ciphertext did not decrypt to the refresh token",
+      PRIMARY_PASSWORD,
+      "primary password decryption",
     );
-
-    stage = "callback replay";
-    const replay = await completeCallback(createA.flow, {
-      sub: "gmail-sub-a",
-      refreshToken: "refresh-a-replay",
-    });
-    expectError(
-      replay,
-      400,
-      "Invalid OAuth state",
-      "invalid_gmail_oauth_state",
-      "Replay",
-    );
-    expectEqual(tokenRequestCount, 1, "Replay reached token endpoint");
-    expectEqual(
-      (await credentialRows()).length,
-      1,
-      "Replay changed the account count",
-    );
-
-    stage = "profile failure";
-    const profileFailureFlow = await startFlow("connect", sessionTokenA);
-    const rowsBeforeProfileFailure = await credentialRows();
-    const countBeforeProfileFailure = tokenRequestCount;
-    const profileFailure = await completeCallback<ErrorData>(
-      profileFailureFlow,
-      {
-        sub: "gmail-sub-profile-failure",
-        gmailAddress: "profile-failure@example.test",
-        refreshToken: "refresh-profile-failure",
-        profileMode: "fail",
-      },
-    );
-    expectError(
-      profileFailure,
-      502,
-      "Google authentication failed",
-      "gmail_oauth_failed",
-      "Profile failure",
-    );
-    expectClearedBrowserCookie(
-      profileFailure.response.headers.getSetCookie(),
-      "Profile failure callback",
-    );
-    expectEqual(
-      tokenRequestCount,
-      countBeforeProfileFailure + 1,
-      "Profile failure did not reach token endpoint",
-    );
-    expectJsonEqual(
-      await credentialRows(),
-      rowsBeforeProfileFailure,
-      "Profile failure wrote an account",
-    );
-
-    stage = "missing refresh token on connect";
-    const missingRefreshFlow = await startFlow("connect", sessionTokenA);
-    const rowsBeforeMissingRefresh = await credentialRows();
-    const missingRefresh = await completeCallback<ErrorData>(
-      missingRefreshFlow,
-      {
-        sub: "gmail-sub-missing-refresh",
-        gmailAddress: "missing-refresh@example.test",
-      },
-    );
-    expectError(
-      missingRefresh,
-      400,
-      "Google did not return a refresh token",
-      "gmail_refresh_token_missing",
-      "Missing refresh token",
-    );
-    expectJsonEqual(
-      await credentialRows(),
-      rowsBeforeMissingRefresh,
-      "Missing refresh token wrote an account",
-    );
-
-    stage = "create Gmail account B";
-    await Bun.sleep(5);
-    const createB = await createAccount(sessionTokenA, "B", {
-      sub: "gmail-sub-b",
-      gmailAddress: "gmail.b@example.test",
-      refreshToken: "refresh-b-1",
-      accessToken: "gmail-access-b",
-    });
-    const accountB = createB.account;
-    assert(accountA.id !== accountB.id, "Accounts reused an ID");
-    const rowB = await credentialRow(accountB.id);
-
-    stage = "multiple read";
-    const listA = await call<GmailAccountListData>("GET", "/gmail/accounts", {
-      session: sessionTokenA,
-    });
-    expectEqual(listA.response.status, 200, "List A status mismatch");
-    expectEqual(listA.body.message, "Gmail accounts", "List A message mismatch");
-    expectJsonEqual(
-      listA.body.data.accounts.map((account) => account.id),
-      [accountA.id, accountB.id],
-      "List A ordering mismatch",
-    );
-    for (const account of listA.body.data.accounts) {
-      expectAccountShape(account, "List A");
-    }
-    const detailA = await call<GmailAccountData>(
-      "GET",
-      `/gmail/accounts/${accountA.id}`,
-      { session: sessionTokenA },
-    );
-    expectEqual(detailA.response.status, 200, "Detail A status mismatch");
-    expectEqual(detailA.body.message, "Gmail account", "Detail A message");
-    expectJsonEqual(
-      detailA.body.data.account,
-      accountA,
-      "Detail A returned the wrong account",
-    );
-    const detailB = await call<GmailAccountData>(
-      "GET",
-      `/gmail/accounts/${accountB.id}`,
-      { session: sessionTokenA },
-    );
-    expectJsonEqual(
-      detailB.body.data.account,
-      accountB,
-      "Detail B returned the wrong account",
-    );
-    const listB = await call<GmailAccountListData>("GET", "/gmail/accounts", {
-      session: sessionTokenB,
-    });
-    expectEqual(listB.response.status, 200, "List B status mismatch");
-    expectJsonEqual(listB.body.data.accounts, [], "User B saw Gmail accounts");
-    const crossDetail = await call<ErrorData>(
-      "GET",
-      `/gmail/accounts/${accountA.id}`,
-      { session: sessionTokenB },
-    );
-    expectError(
-      crossDetail,
-      404,
-      "Gmail account not found",
-      "gmail_account_not_found",
-      "Cross-tenant detail",
-    );
-
-    stage = "global uniqueness";
-    const rowsBeforeDuplicate = await credentialRows();
-    const revocationsBeforeDuplicate = revocationCount;
-    const duplicateFlow = await startFlow("connect", sessionTokenA);
-    const duplicate = await completeCallback<ErrorData>(duplicateFlow, {
-      sub: "gmail-sub-a",
-      gmailAddress: "duplicate-a@example.test",
-      refreshToken: "refresh-duplicate-a",
-    });
-    expectError(
-      duplicate,
-      409,
-      "Gmail account is already linked",
-      "gmail_account_already_linked",
-      "Duplicate Gmail account",
-    );
-    expectJsonEqual(
-      await credentialRows(),
-      rowsBeforeDuplicate,
-      "Duplicate Gmail account changed rows",
-    );
-    expectEqual(
-      revocationCount,
-      revocationsBeforeDuplicate,
-      "Duplicate Gmail account revoked a token",
-    );
-    const crossDuplicateFlow = await startFlow("connect", sessionTokenB);
-    const crossDuplicate = await completeCallback<ErrorData>(
-      crossDuplicateFlow,
-      {
-        sub: "gmail-sub-a",
-        gmailAddress: "duplicate-b@example.test",
-        refreshToken: "refresh-duplicate-b",
-      },
-    );
-    expectError(
-      crossDuplicate,
-      409,
-      "Gmail account is already linked",
-      "gmail_account_already_linked",
-      "Cross-user duplicate Gmail account",
-    );
-    expectJsonEqual(
-      await credentialRows(),
-      rowsBeforeDuplicate,
-      "Cross-user duplicate changed rows",
-    );
-    expectEqual(
-      revocationCount,
-      revocationsBeforeDuplicate,
-      "Cross-user duplicate revoked a token",
-    );
-
-    stage = "state safety";
-    const rowsBeforeStateSafety = await credentialRows();
-    const missingCookieFlow = await startFlow("connect", sessionTokenA);
-    const tokenCountBeforeStateChecks = tokenRequestCount;
-    const missingCookie = await call<ErrorData>(
-      "GET",
-      `/gmail/oauth/callback?code=test-code&state=${encodeURIComponent(
-        missingCookieFlow.state,
-      )}`,
-    );
-    expectError(
-      missingCookie,
-      400,
-      "Invalid OAuth state",
-      "invalid_gmail_oauth_state",
-      "Missing browser cookie",
-    );
-    assert(
-      await flowRowByState(missingCookieFlow.state),
-      "Missing browser cookie consumed the flow",
-    );
-    expectEqual(
-      tokenRequestCount,
-      tokenCountBeforeStateChecks,
-      "Missing browser cookie reached token endpoint",
-    );
-
-    const wrongCookie = await call<ErrorData>(
-      "GET",
-      `/gmail/oauth/callback?code=test-code&state=${encodeURIComponent(
-        missingCookieFlow.state,
-      )}`,
-      { cookie: `${GMAIL_OAUTH_BROWSER_COOKIE_NAME}=wrong-browser` },
-    );
-    expectError(
-      wrongCookie,
-      400,
-      "Invalid OAuth state",
-      "invalid_gmail_oauth_state",
-      "Wrong browser cookie",
-    );
-    assert(
-      await flowRowByState(missingCookieFlow.state),
-      "Wrong browser cookie consumed the flow",
-    );
-
-    const unknownState = await call<ErrorData>(
-      "GET",
-      "/gmail/oauth/callback?code=test-code&state=unknown-state",
-      {
-        cookie: `${GMAIL_OAUTH_BROWSER_COOKIE_NAME}=${missingCookieFlow.browserToken}`,
-      },
-    );
-    expectError(
-      unknownState,
-      400,
-      "Invalid OAuth state",
-      "invalid_gmail_oauth_state",
-      "Unknown state",
-    );
-    expectEqual(
-      tokenRequestCount,
-      tokenCountBeforeStateChecks,
-      "Unknown state reached token endpoint",
-    );
-
-    const expiredFlow = await startFlow("connect", sessionTokenA);
-    await env.DB.prepare(
-      "UPDATE gmail_oauth_flow_states SET expires_at = 0 WHERE state_hash = ?",
-    )
-      .bind(await sha256Hex(expiredFlow.state))
-      .run();
-    const expired = await completeCallback<ErrorData>(expiredFlow, {
-      sub: "gmail-sub-expired",
-      refreshToken: "refresh-expired",
-    });
-    expectError(
-      expired,
-      400,
-      "Invalid OAuth state",
-      "invalid_gmail_oauth_state",
-      "Expired state",
-    );
-    expectEqual(
-      tokenRequestCount,
-      tokenCountBeforeStateChecks,
-      "Expired state reached token endpoint",
-    );
-
-    const swapGmailFlow = await startFlow("connect", sessionTokenA);
-    const ssoStart = await call<AuthorizationData>("GET", "/auth/google");
-    expectEqual(ssoStart.response.status, 200, "SSO start status mismatch");
-    const ssoAuthorizationUrl = ssoStart.body.data.authorizationUrl;
-    const ssoUrl = new URL(ssoAuthorizationUrl);
-    const ssoState = ssoUrl.searchParams.get("state");
-    assert(ssoState, "SSO start missing state");
-    const ssoBrowserToken = cookieValue(
-      ssoStart.response.headers.getSetCookie(),
-      "fintr_oauth_browser",
-    );
-    const swappedGmail = await call<ErrorData>(
-      "GET",
-      `/gmail/oauth/callback?code=test-code&state=${encodeURIComponent(
-        ssoState,
-      )}`,
-      {
-        cookie: `${GMAIL_OAUTH_BROWSER_COOKIE_NAME}=${swapGmailFlow.browserToken}`,
-      },
-    );
-    expectError(
-      swappedGmail,
-      400,
-      "Invalid OAuth state",
-      "invalid_gmail_oauth_state",
-      "SSO state on Gmail callback",
-    );
-    const swappedSso = await call<ErrorData>(
-      "GET",
-      `/auth/google/callback?code=test-code&state=${encodeURIComponent(
-        swapGmailFlow.state,
-      )}`,
-      { cookie: `fintr_oauth_browser=${ssoBrowserToken}` },
-    );
-    expectEqual(swappedSso.response.status, 400, "Gmail state on SSO callback status");
-    expectEqual(
-      swappedSso.body.message,
-      "Invalid OAuth state",
-      "Gmail state on SSO callback message",
-    );
-    expectEqual(
-      swappedSso.body.data,
-      null,
-      "Gmail state on SSO callback data",
-    );
-    expectEqual(
-      tokenRequestCount,
-      tokenCountBeforeStateChecks,
-      "Swapped states reached token endpoint",
-    );
-    expectEqual(
-      (await credentialRows()).length,
-      2,
-      "Swapped states changed the account count",
-    );
-    expectJsonEqual(
-      await credentialRows(),
-      rowsBeforeStateSafety,
-      "State safety checks changed the account rows",
-    );
-    await env.DB.prepare("DELETE FROM gmail_oauth_flow_states WHERE id = ?")
-      .bind((await flowRowByState(swapGmailFlow.state))?.id)
-      .run();
-    await env.DB.prepare("DELETE FROM oauth_flow_states WHERE state_hash = ?")
-      .bind(await sha256Hex(ssoState))
-      .run();
-
-    stage = "cursor and history fixtures";
-    const sourceA = "gmail:gmail-sub-a";
-    const sourceB = "gmail:gmail-sub-b";
-    const rawEventA = crypto.randomUUID();
-    const rawEventB = crypto.randomUUID();
-    const rawEventUserB = crypto.randomUUID();
-    const transactionA = crypto.randomUUID();
-    const fixtureNow = Date.now();
-    await seedSync(userA.id, sourceA, "cursor-a-1");
-    await seedSync(userA.id, sourceB, "cursor-b-1");
-    await seedSync(userB.id, sourceA, "user-b-cursor-a");
-    await seedSync(userB.id, sourceB, "user-b-cursor-b");
-    await db.insert(rawEvents).values([
-      {
-        id: rawEventA,
-        userId: userA.id,
-        source: sourceA,
-        externalId: "gmail-message-a-1",
-        receivedAt: fixtureNow,
-        rawEmail: "synthetic-gmail-email-a",
-        status: "received",
-        createdAt: fixtureNow,
-      },
-      {
-        id: rawEventB,
-        userId: userA.id,
-        source: sourceB,
-        externalId: "gmail-message-b-1",
-        receivedAt: fixtureNow,
-        rawEmail: "synthetic-gmail-email-b",
-        status: "received",
-        createdAt: fixtureNow,
-      },
-      {
-        id: rawEventUserB,
-        userId: userB.id,
-        source: sourceA,
-        externalId: "gmail-message-a-1",
-        receivedAt: fixtureNow,
-        rawEmail: "synthetic-user-b-email",
-        status: "received",
-        createdAt: fixtureNow,
-      },
-    ]);
-    await db.insert(transactions).values({
-      id: transactionA,
-      userId: userA.id,
-      categoryId: null,
-      rawEventId: rawEventA,
-      incomeScheduleId: null,
-      kind: "expense",
-      amount: 1_000,
-      currency: "IDR",
-      description: "Gmail transaction fixture",
-      merchant: null,
-      postedAt: fixtureNow,
-      origin: "gmail",
-      externalRef: "gmail:gmail-sub-a:gmail-message-a-1",
-      scheduledFor: null,
-      createdAt: fixtureNow,
-      updatedAt: fixtureNow,
-      deletedAt: null,
-    });
-
-    stage = "same-subject reconnect";
-    const cursorA1 = await syncRow(userA.id, sourceA);
-    const rawEventRowA1 = await env.DB.prepare(
-      "SELECT id, user_id, source, external_id, raw_email FROM raw_events WHERE id = ?",
-    )
-      .bind(rawEventA)
-      .first();
-    const reconnectFlow = await startFlow(
-      "reconnect",
-      sessionTokenA,
-      accountA.id,
-    );
-    const reconnectRecord = await flowRowByState(reconnectFlow.state);
-    assert(reconnectRecord, "Reconnect flow was not stored");
-    expectEqual(reconnectRecord.purpose, "reconnect", "Reconnect purpose");
-    expectEqual(
-      reconnectRecord.gmail_account_id,
-      accountA.id,
-      "Reconnect account scope mismatch",
-    );
-    expectEqual(
-      reconnectRecord.user_id,
-      userA.id,
-      "Reconnect owner mismatch",
-    );
-    expectEqual(
-      reconnectRecord.state_hash,
-      await sha256Hex(reconnectFlow.state),
-      "Reconnect state was stored raw",
-    );
-    expectEqual(
-      reconnectRecord.browser_hash,
-      await sha256Hex(reconnectFlow.browserToken),
-      "Reconnect browser hash mismatch",
-    );
-    expectEqual(
-      reconnectRecord.code_verifier.length > 0,
-      true,
-      "Reconnect missing verifier",
-    );
-    const expectedChallenge = base64UrlEncode(
-      new Uint8Array(
-        await crypto.subtle.digest(
-          "SHA-256",
-          new TextEncoder().encode(reconnectRecord.code_verifier),
-        ),
-      ),
-    );
-    expectEqual(
-      reconnectFlow.codeChallenge,
-      expectedChallenge,
-      "Reconnect PKCE challenge mismatch",
-    );
-    const revocationsBeforeSameSubject = revocationCount;
-    await Bun.sleep(5);
-    const sameSubject = await completeCallback<GmailAccountData>(
-      reconnectFlow,
-      {
-        sub: "gmail-sub-a",
-        gmailAddress: "gmail.a.reconnected@example.test",
-        refreshToken: "refresh-a-2",
-        accessToken: "gmail-access-a-2",
-      },
-    );
-    expectEqual(sameSubject.response.status, 200, "Same-subject reconnect status");
-    expectEqual(
-      sameSubject.body.message,
-      "Gmail account reconnected",
-      "Same-subject reconnect message",
-    );
-    const sameSubjectAccount = sameSubject.body.data.account;
-    const sameSubjectRow = await credentialRow(accountA.id);
-    expectEqual(sameSubjectAccount.id, accountA.id, "Reconnect changed the ID");
-    expectEqual(
-      sameSubjectRow.created_at,
-      rowA.created_at,
-      "Reconnect changed createdAt",
-    );
-    assert(
-      sameSubjectRow.updated_at > rowA.updated_at,
-      "Reconnect did not update updatedAt",
-    );
-    expectEqual(
-      sameSubjectRow.google_sub,
-      "gmail-sub-a",
-      "Same-subject reconnect changed the subject",
-    );
-    expectEqual(
-      sameSubjectRow.gmail_address,
-      "gmail.a.reconnected@example.test",
-      "Same-subject reconnect address mismatch",
-    );
-    expectEqual(
-      sameSubjectRow.refresh_token_enc === rowA.refresh_token_enc,
-      false,
-      "Same-subject reconnect kept the old ciphertext",
-    );
-    expectEqual(
-      await decryptSecret(
-        sameSubjectRow.refresh_token_enc,
-        GMAIL_TOKEN_ENCRYPTION_KEY,
-        `gmail-account:${accountA.id}`,
-      ),
-      "refresh-a-2",
-      "Same-subject reconnect ciphertext mismatch",
-    );
-    expectEqual(
-      revocationCount,
-      revocationsBeforeSameSubject,
-      "Same-subject reconnect revoked a token",
-    );
-    expectJsonEqual(
-      await syncRow(userA.id, sourceA),
-      cursorA1,
-      "Same-subject reconnect changed the cursor",
-    );
-    expectJsonEqual(
-      await env.DB.prepare(
-        "SELECT id, user_id, source, external_id, raw_email FROM raw_events WHERE id = ?",
-      )
-        .bind(rawEventA)
-        .first(),
-      rawEventRowA1,
-      "Same-subject reconnect removed raw events",
-    );
-
-    stage = "reconnect missing refresh token";
-    const rowsBeforeReconnectMissing = await credentialRows();
-    const syncBeforeReconnectMissing = await syncRows();
-    const revocationsBeforeReconnectMissing = revocationCount;
-    const reconnectMissingFlow = await startFlow(
-      "reconnect",
-      sessionTokenA,
-      accountA.id,
-    );
-    const reconnectMissing = await completeCallback<ErrorData>(
-      reconnectMissingFlow,
-      {
-        sub: "gmail-sub-a",
-        gmailAddress: "gmail.a.missing@example.test",
-      },
-    );
-    expectError(
-      reconnectMissing,
-      400,
-      "Google did not return a refresh token",
-      "gmail_refresh_token_missing",
-      "Reconnect missing refresh token",
-    );
-    expectJsonEqual(
-      await credentialRows(),
-      rowsBeforeReconnectMissing,
-      "Reconnect missing refresh token changed rows",
-    );
-    expectJsonEqual(
-      await syncRows(),
-      syncBeforeReconnectMissing,
-      "Reconnect missing refresh token changed cursors",
-    );
-    expectEqual(
-      revocationCount,
-      revocationsBeforeReconnectMissing,
-      "Reconnect missing refresh token revoked a token",
-    );
-
-    stage = "encryption validation";
-    const ciphertextA = (await credentialRow(accountA.id)).refresh_token_enc;
-    const ciphertextParts = ciphertextA.split(".");
-    expectEqual(ciphertextParts.length, 3, "Ciphertext part count mismatch");
-    expectEqual(ciphertextParts[0], "v1", "Ciphertext version mismatch");
-    assert(
-      /^[A-Za-z0-9_-]+$/.test(ciphertextParts[1]),
-      "Ciphertext IV is noncanonical",
-    );
-    assert(
-      /^[A-Za-z0-9_-]+$/.test(ciphertextParts[2]),
-      "Ciphertext body is noncanonical",
-    );
-    expectEqual(
-      decodeBase64Url(ciphertextParts[1]).length,
-      12,
-      "Ciphertext IV length mismatch",
-    );
-    expectEqual(
-      decodeBase64Url(ciphertextParts[2]).length,
-      new TextEncoder().encode("refresh-a-2").length + 16,
-      "Ciphertext tag length mismatch",
-    );
-    let wrongAssociatedDataRejected = false;
+    let wrongAssociatedData = false;
     try {
       await decryptSecret(
-        ciphertextA,
+        primaryRow.app_password_enc,
         GMAIL_TOKEN_ENCRYPTION_KEY,
-        `gmail-account:${accountB.id}`,
-      );
-    } catch (error) {
-      assert(error instanceof EncryptionError, "Wrong AD error type mismatch");
-      expectEqual(
-        error.code,
-        "decryption_failed",
-        "Wrong AD error code mismatch",
-      );
-      wrongAssociatedDataRejected = true;
-    }
-    assert(wrongAssociatedDataRejected, "Wrong associated data decrypted");
-    let noncanonicalRejected = false;
-    try {
-      await decryptSecret(
-        `${ciphertextA}=`,
-        GMAIL_TOKEN_ENCRYPTION_KEY,
-        `gmail-account:${accountA.id}`,
+        `gmail-account:${crypto.randomUUID()}`,
       );
     } catch (error) {
       assert(
         error instanceof EncryptionError,
-        "Noncanonical payload error type mismatch",
+        "wrong associated data error type",
       );
-      expectEqual(
-        error.code,
-        "invalid_payload",
-        "Noncanonical payload error code mismatch",
-      );
-      noncanonicalRejected = true;
+      wrongAssociatedData = true;
     }
-    assert(noncanonicalRejected, "Noncanonical ciphertext payload was accepted");
+    assert(wrongAssociatedData, "wrong associated data decrypted");
 
-    const rowBBeforeEncryption = await credentialRow(accountB.id);
-    const revocationsBeforeEncryption = revocationCount;
-    const tamperedCiphertext = `${ciphertextParts[0]}.${ciphertextParts[1]}.${
-      ciphertextParts[2].slice(0, 3) +
-      (ciphertextParts[2][3] === "A" ? "B" : "A") +
-      ciphertextParts[2].slice(4)
-    }`;
-
-    const encryptionCases: {
-      label: string;
-      key?: string;
-      ciphertext?: string;
-      status: number;
-      message: string;
-      reason: string;
-    }[] = [
-      {
-        label: "Malformed payload",
-        ciphertext: "not-a-valid-ciphertext",
-        status: 500,
-        message: "Gmail credential decryption failed",
-        reason: "gmail_credential_invalid",
-      },
-      {
-        label: "Tampered ciphertext",
-        ciphertext: tamperedCiphertext,
-        status: 500,
-        message: "Gmail credential decryption failed",
-        reason: "gmail_credential_invalid",
-      },
-      {
-        label: "Noncanonical payload",
-        ciphertext: `${rowBBeforeEncryption.refresh_token_enc}=`,
-        status: 500,
-        message: "Gmail credential decryption failed",
-        reason: "gmail_credential_invalid",
-      },
-      {
-        label: "Wrong associated data",
-        ciphertext: ciphertextA,
-        status: 500,
-        message: "Gmail credential decryption failed",
-        reason: "gmail_credential_invalid",
-      },
-      {
-        label: "Wrong encryption key",
-        key: btoa(
-          String.fromCharCode(
-            ...Array.from({ length: 32 }, (_, index) => index + 32),
-          ),
-        ),
-        status: 500,
-        message: "Gmail credential decryption failed",
-        reason: "gmail_credential_invalid",
-      },
-      {
-        label: "Missing encryption key",
-        key: "",
-        status: 500,
-        message: "Gmail OAuth is not configured",
-        reason: "gmail_oauth_not_configured",
-      },
-      {
-        label: "Malformed encryption key",
-        key: "not-a-base64-key",
-        status: 500,
-        message: "Gmail OAuth is not configured",
-        reason: "gmail_oauth_not_configured",
-      },
-    ];
-
-    for (const testCase of encryptionCases) {
-      env.GMAIL_TOKEN_ENCRYPTION_KEY = testCase.key ?? GMAIL_TOKEN_ENCRYPTION_KEY;
-      if (testCase.ciphertext !== undefined) {
-        await setCiphertext(accountB.id, testCase.ciphertext);
-      }
-      const result = await call<ErrorData>(
-        "DELETE",
-        `/gmail/accounts/${accountB.id}`,
-        { session: sessionTokenA },
-      );
-      expectError(
-        result,
-        testCase.status,
-        testCase.message,
-        testCase.reason,
-        testCase.label,
-      );
-      const bodyText = result.text;
-      assert(
-        !bodyText.includes("refresh-b-1"),
-        `${testCase.label} leaked the refresh token`,
-      );
-      expectJsonEqual(
-        await credentialRow(accountB.id),
-        testCase.ciphertext === undefined
-          ? rowBBeforeEncryption
-          : { ...rowBBeforeEncryption, refresh_token_enc: testCase.ciphertext },
-        `${testCase.label} changed the account row`,
-      );
-      expectEqual(
-        revocationCount,
-        revocationsBeforeEncryption,
-        `${testCase.label} revoked a token`,
-      );
-      env.GMAIL_TOKEN_ENCRYPTION_KEY = GMAIL_TOKEN_ENCRYPTION_KEY;
-      await setCiphertext(accountB.id, rowBBeforeEncryption.refresh_token_enc);
-    }
-    expectJsonEqual(
-      await credentialRow(accountB.id),
-      rowBBeforeEncryption,
-      "Encryption validation did not restore account B",
+    stage = "duplicate connect";
+    const accountCountBeforeDuplicate = await credentialCount();
+    const duplicateResponse = await request<ErrorData>(
+      "POST",
+      "/gmail/accounts/connect",
+      tokenA,
+      { email: "PRIMARY@example.test", appPassword: "another-password" },
     );
-
-    stage = "missing encryption key on create";
-    for (const [label, key] of [
-      ["Missing", ""],
-      ["Malformed", "still-not-base64"],
-    ] as const) {
-      env.GMAIL_TOKEN_ENCRYPTION_KEY = key;
-      const rowsBeforeKeyFailure = await credentialRows();
-      const flow = await startFlow("connect", sessionTokenA);
-      const result = await completeCallback<ErrorData>(flow, {
-        sub: `gmail-sub-key-${label}`,
-        gmailAddress: `key-${label.toLowerCase()}@example.test`,
-        refreshToken: `refresh-key-${label}`,
-      });
-      expectError(
-        result,
-        500,
-        "Gmail OAuth is not configured",
-        "gmail_oauth_not_configured",
-        `${label} encryption key on create`,
-      );
-      expectJsonEqual(
-        await credentialRows(),
-        rowsBeforeKeyFailure,
-        `${label} encryption key wrote an account`,
-      );
-      env.GMAIL_TOKEN_ENCRYPTION_KEY = GMAIL_TOKEN_ENCRYPTION_KEY;
-    }
-
-    stage = "changed-subject reconnect";
-    const sourceC = "gmail:gmail-sub-c";
-    await seedSync(userA.id, sourceC, "cursor-a-c");
-    await seedSync(userB.id, sourceC, "user-b-cursor-c");
-    const syncBeforeChange = await syncRows();
-    const revocationsBeforeChange = revocationCount;
-    const changeFlow = await startFlow(
-      "reconnect",
-      sessionTokenA,
-      accountA.id,
-    );
-    await Bun.sleep(5);
-    const changed = await completeCallback<GmailAccountData>(changeFlow, {
-      sub: "gmail-sub-c",
-      gmailAddress: "gmail.c@example.test",
-      refreshToken: "refresh-a-3",
-      accessToken: "gmail-access-a-3",
-    });
-    expectEqual(changed.response.status, 200, "Changed-subject status");
+    expectEqual(duplicateResponse.response.status, 409, "duplicate status");
     expectEqual(
-      changed.body.message,
-      "Gmail account reconnected",
-      "Changed-subject message",
-    );
-    expectEqual(
-      changed.body.data.account.id,
-      accountA.id,
-      "Changed-subject changed the ID",
-    );
-    const changedRow = await credentialRow(accountA.id);
-    expectEqual(changedRow.google_sub, "gmail-sub-c", "Changed subject mismatch");
-    expectEqual(
-      changedRow.gmail_address,
-      "gmail.c@example.test",
-      "Changed address mismatch",
-    );
-    expectEqual(
-      await decryptSecret(
-        changedRow.refresh_token_enc,
-        GMAIL_TOKEN_ENCRYPTION_KEY,
-        `gmail-account:${accountA.id}`,
-      ),
-      "refresh-a-3",
-      "Changed-subject ciphertext mismatch",
-    );
-    expectEqual(
-      revocationCount,
-      revocationsBeforeChange + 1,
-      "Changed-subject revocation count mismatch",
-    );
-    expectEqual(
-      lastRevocationForm?.get("token"),
-      "refresh-a-2",
-      "Changed-subject revoked the wrong token",
-    );
-    const syncAfterChange = await syncRows();
-    assert(
-      !syncAfterChange.some(
-        (row) =>
-          row.user_id === userA.id &&
-          (row.source === sourceA || row.source === sourceC),
-      ),
-      "Changed-subject reconnect kept old or new cursors",
-    );
-    for (const row of syncBeforeChange.filter(
-      (item) => item.user_id === userB.id,
-    )) {
-      assert(
-        syncAfterChange.some((item) => JSON.stringify(item) === JSON.stringify(row)),
-        `Changed-subject reconnect changed user B cursor ${row.source}`,
-      );
-    }
-    expectJsonEqual(
-      await syncRow(userB.id, sourceA),
-      syncBeforeChange.find(
-        (row) => row.user_id === userB.id && row.source === sourceA,
-      ),
-      "Changed-subject reconnect changed cross-tenant old cursor",
-    );
-    expectJsonEqual(
-      await syncRow(userB.id, sourceC),
-      syncBeforeChange.find(
-        (row) => row.user_id === userB.id && row.source === sourceC,
-      ),
-      "Changed-subject reconnect changed cross-tenant new cursor",
-    );
-    expectEqual(
-      (
-        await env.DB.prepare(
-          "SELECT COUNT(*) AS count FROM raw_events WHERE user_id = ?",
-        )
-          .bind(userA.id)
-          .first<{ count: number }>()
-      )?.count,
-      2,
-      "Changed-subject reconnect removed raw events",
-    );
-    expectEqual(
-      (
-        await env.DB.prepare(
-          "SELECT COUNT(*) AS count FROM transactions WHERE user_id = ?",
-        )
-          .bind(userA.id)
-          .first<{ count: number }>()
-      )?.count,
-      1,
-      "Changed-subject reconnect removed transactions",
-    );
-
-    stage = "reconnect unique conflict";
-    const rowsBeforeConflict = await credentialRows();
-    const syncBeforeConflict = await syncRows();
-    const revocationsBeforeConflict = revocationCount;
-    const conflictFlow = await startFlow(
-      "reconnect",
-      sessionTokenA,
-      accountA.id,
-    );
-    const conflict = await completeCallback<ErrorData>(conflictFlow, {
-      sub: "gmail-sub-b",
-      gmailAddress: "conflict@example.test",
-      refreshToken: "refresh-conflict",
-    });
-    expectError(
-      conflict,
-      409,
+      duplicateResponse.body.message,
       "Gmail account is already linked",
+      "duplicate message",
+    );
+    expectEqual(
+      duplicateResponse.body.data?.reason,
       "gmail_account_already_linked",
-      "Reconnect unique conflict",
-    );
-    expectJsonEqual(
-      await credentialRows(),
-      rowsBeforeConflict,
-      "Reconnect unique conflict changed rows",
-    );
-    expectJsonEqual(
-      await syncRows(),
-      syncBeforeConflict,
-      "Reconnect unique conflict changed cursors",
+      "duplicate reason",
     );
     expectEqual(
-      revocationCount,
-      revocationsBeforeConflict,
-      "Reconnect unique conflict revoked a token",
+      await credentialCount(),
+      accountCountBeforeDuplicate,
+      "duplicate connect wrote a row",
     );
 
-    stage = "reconnect revocation failure";
-    const rowsBeforeRevocationFailure = await credentialRows();
-    const syncBeforeRevocationFailure = await syncRows();
-    const revocationsBeforeFailure = revocationCount;
-    revocationMode = "fail";
-    const failureFlow = await startFlow(
-      "reconnect",
-      sessionTokenA,
+    stage = "list and get";
+    const accountB = await connectAccount(
+      tokenB,
+      "User-B@Example.Test",
+      USER_B_PASSWORD,
+    );
+    const userBList = await request<GmailAccountListData>(
+      "GET",
+      "/gmail/accounts",
+      tokenB,
+    );
+    expectEqual(userBList.response.status, 200, "user B list status");
+    expectEqual(userBList.body.data?.accounts.length, 1, "user B list size");
+    const userBAccount = userBList.body.data?.accounts[0];
+    assert(userBAccount, "user B list missing account");
+    expectEqual(userBAccount.id, accountB.id, "user B list account id");
+
+    const listResponse = await request<GmailAccountListData>(
+      "GET",
+      "/gmail/accounts",
+      tokenA,
+    );
+    expectEqual(listResponse.response.status, 200, "list status");
+    const listedAccounts = listResponse.body.data?.accounts ?? [];
+    const expectedListIds = await queryAll<{ id: string }>(
+      env.DB,
+      "SELECT id FROM gmail_credentials WHERE user_id = ? ORDER BY created_at, id",
+      userA.id,
+    );
+    expectJsonEqual(
+      listedAccounts.map((account) => account.id),
+      expectedListIds.map((row) => row.id),
+      "list order",
+    );
+    expectEqual(listedAccounts.length, 1, "user A list size");
+    const listedPrimary = listedAccounts.find(
+      (account) => account.id === accountA.id,
+    );
+    assert(listedPrimary, "list missing primary account");
+    assertAccount(listedPrimary, "primary@example.test", "listed primary");
+
+    const getResponse = await request<GmailAccountData>(
+      "GET",
+      `/gmail/accounts/${accountA.id}`,
+      tokenA,
+    );
+    expectEqual(getResponse.response.status, 200, "get status");
+    assert(getResponse.body.data?.account, "get missing account");
+    expectEqual(
+      getResponse.body.data.account.id,
       accountA.id,
+      "get account id",
     );
-    const revocationFailure = await completeCallback<ErrorData>(failureFlow, {
-      sub: "gmail-sub-d",
-      gmailAddress: "gmail.d@example.test",
-      refreshToken: "refresh-a-4",
-    });
-    revocationMode = "success";
-    expectError(
-      revocationFailure,
-      502,
-      "Google token revocation failed",
-      "gmail_revocation_failed",
-      "Reconnect revocation failure",
+    const crossUserGet = await request<ErrorData>(
+      "GET",
+      `/gmail/accounts/${accountB.id}`,
+      tokenA,
     );
+    expectEqual(crossUserGet.response.status, 404, "cross user get status");
     expectEqual(
-      revocationCount,
-      revocationsBeforeFailure + 1,
-      "Revocation failure was not attempted",
+      crossUserGet.body.data?.reason,
+      "gmail_account_not_found",
+      "cross user get reason",
     );
-    expectEqual(
-      lastRevocationForm?.get("token"),
-      "refresh-a-3",
-      "Revocation failure used the wrong token",
+    const missingGet = await request<ErrorData>(
+      "GET",
+      `/gmail/accounts/${crypto.randomUUID()}`,
+      tokenA,
     );
-    expectJsonEqual(
-      await credentialRows(),
-      rowsBeforeRevocationFailure,
-      "Revocation failure changed rows",
-    );
-    expectJsonEqual(
-      await syncRows(),
-      syncBeforeRevocationFailure,
-      "Revocation failure changed cursors",
-    );
+    expectEqual(missingGet.response.status, 404, "missing get status");
 
-    stage = "forced reconnect unique failure";
-    await env.DB.prepare(
-      "CREATE TRIGGER force_gmail_unique BEFORE UPDATE ON gmail_credentials WHEN OLD.google_sub <> NEW.google_sub BEGIN SELECT RAISE(ABORT, 'UNIQUE constraint failed: gmail_credentials.google_sub'); END",
-    ).run();
-    try {
-      const rowsBeforeForcedUnique = await credentialRows();
-      const syncBeforeForcedUnique = await syncRows();
-      const revocationsBeforeForcedUnique = revocationCount;
-      const forcedUniqueFlow = await startFlow(
-        "reconnect",
-        sessionTokenA,
-        accountA.id,
-      );
-      const forcedUnique = await completeCallback<ErrorData>(forcedUniqueFlow, {
-        sub: "gmail-sub-e",
-        gmailAddress: "gmail.e@example.test",
-        refreshToken: "refresh-a-5",
-      });
-      expectError(
-        forcedUnique,
-        409,
-        "Gmail account is already linked",
-        "gmail_account_already_linked",
-        "Forced unique reconnect failure",
-      );
-      expectJsonEqual(
-        await credentialRows(),
-        rowsBeforeForcedUnique,
-        "Forced unique failure did not roll back the account",
-      );
-      expectJsonEqual(
-        await syncRows(),
-        syncBeforeForcedUnique,
-        "Forced unique failure changed cursors",
-      );
-      expectEqual(
-        revocationCount,
-        revocationsBeforeForcedUnique + 1,
-        "Forced unique failure did not follow revocation",
-      );
-      expectEqual(
-        lastRevocationForm?.get("token"),
-        "refresh-a-3",
-        "Forced unique failure revoked the wrong token",
-      );
-    } finally {
-      await env.DB.prepare("DROP TRIGGER force_gmail_unique").run();
-    }
-
-    stage = "forced reconnect cursor failure";
-    const sourceF = "gmail:gmail-sub-f";
-    await seedSync(userA.id, sourceF, "cursor-a-f");
-    await env.DB.prepare(
-      "CREATE TRIGGER force_gmail_cursor BEFORE DELETE ON sync_state WHEN OLD.source = 'gmail:gmail-sub-f' BEGIN SELECT RAISE(ABORT, 'forced cursor delete failure'); END",
-    ).run();
-    try {
-      const rowsBeforeForcedCursor = await credentialRows();
-      const syncBeforeForcedCursor = await syncRows();
-      const forcedCursorFlow = await startFlow(
-        "reconnect",
-        sessionTokenA,
-        accountA.id,
-      );
-      const forcedCursor = await completeCallback<ErrorData>(forcedCursorFlow, {
-        sub: "gmail-sub-f",
-        gmailAddress: "gmail.f@example.test",
-        refreshToken: "refresh-a-6",
-      });
-      expectEqual(
-        forcedCursor.response.status,
-        500,
-        "Forced cursor failure status",
-      );
-      expectEqual(
-        forcedCursor.body.message,
-        "Internal Server Error",
-        "Forced cursor failure message",
-      );
-      expectEqual(
-        (forcedCursor.body.data as ErrorData)?.reason,
-        undefined,
-        "Forced cursor failure returned a Gmail reason",
-      );
-      expectJsonEqual(
-        await credentialRows(),
-        rowsBeforeForcedCursor,
-        "Forced cursor failure did not roll back the account",
-      );
-      expectJsonEqual(
-        await syncRows(),
-        syncBeforeForcedCursor,
-        "Forced cursor failure changed cursors",
-      );
-      expectEqual(
-        lastRevocationForm?.get("token"),
-        "refresh-a-3",
-        "Forced cursor failure revoked the wrong token",
-      );
-    } finally {
-      await env.DB.prepare("DROP TRIGGER force_gmail_cursor").run();
-    }
-    await env.DB.prepare(
-      "DELETE FROM sync_state WHERE user_id = ? AND source = ?",
-    )
-      .bind(userA.id, sourceF)
-      .run();
-
-    stage = "successful changed-subject reconnect";
-    const sourceG = "gmail:gmail-sub-g";
-    await seedSync(userA.id, sourceC, "cursor-a-c-2");
-    await seedSync(userA.id, sourceG, "cursor-a-g");
-    await seedSync(userB.id, sourceC, "user-b-cursor-c-2");
-    await seedSync(userB.id, sourceG, "user-b-cursor-g");
-    const syncBeforeSuccessChange = await syncRows();
-    const revocationsBeforeSuccessChange = revocationCount;
-    const successChangeFlow = await startFlow(
-      "reconnect",
-      sessionTokenA,
-      accountA.id,
-    );
-    await Bun.sleep(5);
-    const successChange = await completeCallback<GmailAccountData>(
-      successChangeFlow,
-      {
-        sub: "gmail-sub-g",
-        gmailAddress: "gmail.g@example.test",
-        refreshToken: "refresh-a-7",
-        accessToken: "gmail-access-a-7",
-      },
-    );
-    expectEqual(successChange.response.status, 200, "Success change status");
-    const rowG = await credentialRow(accountA.id);
-    expectEqual(rowG.google_sub, "gmail-sub-g", "Success change subject");
-    expectEqual(
-      rowG.gmail_address,
-      "gmail.g@example.test",
-      "Success change address",
-    );
-    expectEqual(
-      await decryptSecret(
-        rowG.refresh_token_enc,
-        GMAIL_TOKEN_ENCRYPTION_KEY,
-        `gmail-account:${accountA.id}`,
-      ),
-      "refresh-a-7",
-      "Success change ciphertext mismatch",
-    );
-    expectEqual(
-      revocationCount,
-      revocationsBeforeSuccessChange + 1,
-      "Success change revocation count mismatch",
-    );
-    expectEqual(
-      lastRevocationForm?.get("token"),
-      "refresh-a-3",
-      "Success change revoked the wrong token",
-    );
-    const syncAfterSuccessChange = await syncRows();
-    for (const source of [sourceC, sourceG]) {
-      assert(
-        !syncAfterSuccessChange.some(
-          (row) => row.user_id === userA.id && row.source === source,
-        ),
-        `Success change kept user A cursor ${source}`,
-      );
-      const before = syncBeforeSuccessChange.find(
-        (row) => row.user_id === userB.id && row.source === source,
-      );
-      const after = syncAfterSuccessChange.find(
-        (row) => row.user_id === userB.id && row.source === source,
-      );
-      assert(before && after, `Success change removed user B cursor ${source}`);
-      expectJsonEqual(
-        after,
-        before,
-        `Success change changed user B cursor ${source}`,
-      );
-    }
-
-    stage = "reconnect cross-tenant";
-    const crossReconnect = await call<ErrorData>(
+    stage = "reconnect";
+    const reconnectSame = await request<GmailAccountData>(
       "POST",
       `/gmail/accounts/${accountA.id}/reconnect`,
-      { session: sessionTokenB },
+      tokenA,
+      { email: "primary@example.test", appPassword: ROTATED_PASSWORD },
     );
-    expectError(
-      crossReconnect,
-      404,
-      "Gmail account not found",
-      "gmail_account_not_found",
-      "Cross-tenant reconnect",
-    );
+    expectEqual(reconnectSame.response.status, 200, "reconnect same status");
+    assert(reconnectSame.body.data?.account, "reconnect missing account");
     expectEqual(
-      (await flowsForAccount(accountA.id)).length,
-      0,
-      "Cross-tenant reconnect created a flow",
-    );
-
-    stage = "delete cross-tenant";
-    const sourceGForDelete = "gmail:gmail-sub-g";
-    const deleteSourceB = "gmail:gmail-sub-b";
-    await seedSync(userA.id, sourceGForDelete, "cursor-a-g-delete");
-    await seedSync(userA.id, deleteSourceB, "cursor-b-delete");
-    const pendingAFlow = await startFlow(
-      "reconnect",
-      sessionTokenA,
+      reconnectSame.body.data.account.id,
       accountA.id,
+      "reconnect account id",
     );
-    const pendingBFlow = await startFlow(
-      "reconnect",
-      sessionTokenA,
-      accountB.id,
+    expectEqual(
+      reconnectSame.body.data.account.createdAt,
+      accountA.createdAt,
+      "reconnect changed createdAt",
     );
-    const rowsBeforeCrossDelete = await credentialRows();
-    const syncBeforeCrossDelete = await syncRows();
-    const flowsABeforeCrossDelete = await flowsForAccount(accountA.id);
-    const flowsBBeforeCrossDelete = await flowsForAccount(accountB.id);
-    const revocationsBeforeCrossDelete = revocationCount;
-    const crossDelete = await call<ErrorData>(
-      "DELETE",
-      `/gmail/accounts/${accountA.id}`,
-      { session: sessionTokenB },
+    const sameRow = await accountRow(accountA.id);
+    assert(sameRow.app_password_enc, "reconnect password missing");
+    expectEqual(
+      await decryptSecret(
+        sameRow.app_password_enc,
+        GMAIL_TOKEN_ENCRYPTION_KEY,
+        `gmail-account:${accountA.id}`,
+      ),
+      ROTATED_PASSWORD,
+      "reconnect same password decryption",
     );
-    expectError(
-      crossDelete,
+
+    await insertSync(userA.id, "gmail:primary@example.test", '{"uidValidity":1,"lastUid":4}');
+    await insertSync(userA.id, "gmail:rotated@example.test", '{"uidValidity":2,"lastUid":7}');
+    await insertSync(userA.id, "bca", '{"lastUid":11}');
+    const reconnectChanged = await request<GmailAccountData>(
+      "POST",
+      `/gmail/accounts/${accountA.id}/reconnect`,
+      tokenA,
+      { email: "Rotated@Example.Test", appPassword: FINAL_PASSWORD },
+    );
+    expectEqual(
+      reconnectChanged.response.status,
+      200,
+      "reconnect changed status",
+    );
+    assert(reconnectChanged.body.data?.account, "reconnect changed account");
+    assertAccount(
+      reconnectChanged.body.data.account,
+      "rotated@example.test",
+      "reconnected account",
+    );
+    expectEqual(
+      await syncRow(userA.id, "gmail:primary@example.test"),
+      null,
+      "reconnect kept old cursor",
+    );
+    expectEqual(
+      await syncRow(userA.id, "gmail:rotated@example.test"),
+      null,
+      "reconnect kept new cursor",
+    );
+    const retainedBca = await syncRow(userA.id, "bca");
+    assert(retainedBca, "reconnect deleted bca cursor");
+    expectEqual(retainedBca.cursor, '{"lastUid":11}', "bca cursor changed");
+    const changedRow = await accountRow(accountA.id);
+    expectEqual(
+      changedRow.gmail_address,
+      "rotated@example.test",
+      "reconnect address",
+    );
+    assert(changedRow.app_password_enc, "reconnect changed password missing");
+    expectEqual(
+      await decryptSecret(
+        changedRow.app_password_enc,
+        GMAIL_TOKEN_ENCRYPTION_KEY,
+        `gmail-account:${accountA.id}`,
+      ),
+      FINAL_PASSWORD,
+      "reconnect changed password decryption",
+    );
+
+    const reconnectConflict = await request<ErrorData>(
+      "POST",
+      `/gmail/accounts/${accountA.id}/reconnect`,
+      tokenA,
+      { email: "user-b@example.test", appPassword: "conflict-password" },
+    );
+    expectEqual(reconnectConflict.response.status, 409, "reconnect conflict status");
+    expectEqual(
+      reconnectConflict.body.data?.reason,
+      "gmail_account_already_linked",
+      "reconnect conflict reason",
+    );
+    expectEqual(
+      (await accountRow(accountA.id)).gmail_address,
+      "rotated@example.test",
+      "failed reconnect changed the address",
+    );
+
+    const reconnectMissing = await request<ErrorData>(
+      "POST",
+      `/gmail/accounts/${crypto.randomUUID()}/reconnect`,
+      tokenA,
+      { email: "rotated@example.test", appPassword: "missing-password" },
+    );
+    expectEqual(
+      reconnectMissing.response.status,
       404,
-      "Gmail account not found",
+      "reconnect missing status",
+    );
+    expectEqual(
+      reconnectMissing.body.data?.reason,
       "gmail_account_not_found",
-      "Cross-tenant delete",
-    );
-    expectEqual(
-      revocationCount,
-      revocationsBeforeCrossDelete,
-      "Cross-tenant delete revoked a token",
-    );
-    expectJsonEqual(
-      await credentialRows(),
-      rowsBeforeCrossDelete,
-      "Cross-tenant delete changed accounts",
-    );
-    expectJsonEqual(
-      await syncRows(),
-      syncBeforeCrossDelete,
-      "Cross-tenant delete changed cursors",
-    );
-    expectJsonEqual(
-      await flowsForAccount(accountA.id),
-      flowsABeforeCrossDelete,
-      "Cross-tenant delete changed user A flows",
-    );
-    expectJsonEqual(
-      await flowsForAccount(accountB.id),
-      flowsBBeforeCrossDelete,
-      "Cross-tenant delete changed user B flows",
+      "reconnect missing reason",
     );
 
-    stage = "delete revocation failure";
-    const rowsBeforeDeleteFailure = await credentialRows();
-    const syncBeforeDeleteFailure = await syncRows();
-    revocationMode = "fail";
-    const deleteFailure = await call<ErrorData>(
-      "DELETE",
-      `/gmail/accounts/${accountB.id}`,
-      { session: sessionTokenA },
+    fakeImap.setVerifyHandler((_email, appPassword) => {
+      if (appPassword === "reconnect-auth-fail") {
+        throw new ImapError("authentication_failed");
+      }
+    });
+    const reconnectAuthFail = await request<ErrorData>(
+      "POST",
+      `/gmail/accounts/${accountA.id}/reconnect`,
+      tokenA,
+      { email: "rotated@example.test", appPassword: "reconnect-auth-fail" },
     );
-    revocationMode = "success";
-    expectError(
-      deleteFailure,
+    expectEqual(
+      reconnectAuthFail.response.status,
+      401,
+      "reconnect auth failure status",
+    );
+    expectEqual(
+      reconnectAuthFail.body.data?.reason,
+      "gmail_authentication_failed",
+      "reconnect auth failure reason",
+    );
+    const afterAuthFailRow = await accountRow(accountA.id);
+    assert(afterAuthFailRow.app_password_enc, "auth failure cleared password");
+    expectEqual(
+      await decryptSecret(
+        afterAuthFailRow.app_password_enc,
+        GMAIL_TOKEN_ENCRYPTION_KEY,
+        `gmail-account:${accountA.id}`,
+      ),
+      FINAL_PASSWORD,
+      "auth failure changed password",
+    );
+    fakeImap.resetVerifyHandler();
+
+    stage = "imap failures";
+    fakeImap.setVerifyHandler((_email, appPassword) => {
+      if (appPassword === "imap-auth-failure") {
+        throw new ImapError("authentication_failed");
+      }
+      if (appPassword === "imap-connection-failure") {
+        throw new ImapError("connection_failed");
+      }
+      if (appPassword === "imap-protocol-failure") {
+        throw new ImapError("protocol_failed");
+      }
+    });
+    const countBeforeImapFailures = await credentialCount();
+    const authFailure = await request<ErrorData>(
+      "POST",
+      "/gmail/accounts/connect",
+      tokenA,
+      { email: "imap-auth@example.test", appPassword: "imap-auth-failure" },
+    );
+    expectEqual(authFailure.response.status, 401, "IMAP auth failure status");
+    expectEqual(
+      authFailure.body.data?.reason,
+      "gmail_authentication_failed",
+      "IMAP auth failure reason",
+    );
+    const connectionFailure = await request<ErrorData>(
+      "POST",
+      "/gmail/accounts/connect",
+      tokenA,
+      {
+        email: "imap-connection@example.test",
+        appPassword: "imap-connection-failure",
+      },
+    );
+    expectEqual(
+      connectionFailure.response.status,
       502,
-      "Google token revocation failed",
-      "gmail_revocation_failed",
-      "Delete revocation failure",
+      "IMAP connection failure status",
     );
-    expectJsonEqual(
-      await credentialRows(),
-      rowsBeforeDeleteFailure,
-      "Delete failure changed accounts",
+    expectEqual(
+      connectionFailure.body.data?.reason,
+      "gmail_imap_failed",
+      "IMAP connection failure reason",
     );
-    expectJsonEqual(
-      await syncRows(),
-      syncBeforeDeleteFailure,
-      "Delete failure changed cursors",
+    const protocolFailure = await request<ErrorData>(
+      "POST",
+      "/gmail/accounts/connect",
+      tokenA,
+      {
+        email: "imap-protocol@example.test",
+        appPassword: "imap-protocol-failure",
+      },
     );
-    const listAfterDeleteFailure = await call<GmailAccountListData>(
-      "GET",
-      "/gmail/accounts",
-      { session: sessionTokenA },
+    expectEqual(
+      protocolFailure.response.status,
+      502,
+      "IMAP protocol failure status",
     );
-    assert(
-      listAfterDeleteFailure.body.data.accounts.some(
-        (account) => account.id === accountB.id,
-      ),
-      "Delete failure removed the account",
+    expectEqual(
+      await credentialCount(),
+      countBeforeImapFailures,
+      "IMAP failures wrote credentials",
     );
+    fakeImap.resetVerifyHandler();
 
-    stage = "delete success with empty revocation";
-    const userBCursorB = await syncRow(userB.id, deleteSourceB);
-    const deleteSuccess = await call<null>(
-      "DELETE",
-      `/gmail/accounts/${accountB.id}`,
-      { session: sessionTokenA },
-    );
-    expectEqual(deleteSuccess.response.status, 200, "Delete status mismatch");
-    expectEqual(
-      deleteSuccess.body.message,
-      "Gmail account disconnected",
-      "Delete message mismatch",
-    );
-    expectEqual(deleteSuccess.body.data, null, "Delete data mismatch");
-    expectEqual(
-      lastRevocationForm?.get("token"),
-      "refresh-b-1",
-      "Delete revoked the wrong token",
-    );
-    const rowsAfterDeleteB = await credentialRows();
-    assert(
-      !rowsAfterDeleteB.some((row) => row.id === accountB.id),
-      "Delete kept account B",
-    );
-    assert(
-      !(await syncRows()).some(
-        (row) => row.user_id === userA.id && row.source === deleteSourceB,
-      ),
-      "Delete kept the account cursor",
+    stage = "encryption not configured";
+    const originalKey = env.GMAIL_TOKEN_ENCRYPTION_KEY;
+    env.GMAIL_TOKEN_ENCRYPTION_KEY = "not-a-valid-encryption-key";
+    const encryptionFailure = await request<ErrorData>(
+      "POST",
+      "/gmail/accounts/connect",
+      tokenA,
+      {
+        email: "encryption@example.test",
+        appPassword: "synthetic-encryption-password",
+      },
     );
     expectEqual(
-      (await flowsForAccount(accountB.id)).length,
-      0,
-      "Delete kept pending account flows",
-    );
-    expectJsonEqual(
-      await syncRow(userB.id, deleteSourceB),
-      userBCursorB,
-      "Delete changed a cross-tenant cursor",
+      encryptionFailure.response.status,
+      500,
+      "encryption failure status",
     );
     expectEqual(
-      (
-        await env.DB.prepare(
-          "SELECT COUNT(*) AS count FROM raw_events WHERE user_id = ?",
-        )
-          .bind(userA.id)
-          .first<{ count: number }>()
-      )?.count,
-      2,
-      "Delete removed raw events",
+      encryptionFailure.body.data?.reason,
+      "gmail_encryption_not_configured",
+      "encryption failure reason",
     );
     expectEqual(
-      (
-        await env.DB.prepare(
-          "SELECT COUNT(*) AS count FROM transactions WHERE user_id = ?",
-        )
-          .bind(userA.id)
-          .first<{ count: number }>()
-      )?.count,
-      1,
-      "Delete removed transactions",
+      await credentialCount(),
+      countBeforeImapFailures,
+      "encryption failure wrote credentials",
     );
+    env.GMAIL_TOKEN_ENCRYPTION_KEY = originalKey;
 
-    stage = "delete success with invalid_token";
-    const newestRefreshToken = "refresh-a-7";
-    revocationMode = "invalid_token";
-    const deleteInvalidToken = await call<null>(
+    stage = "disconnect";
+    await insertSync(userA.id, "gmail:rotated@example.test", '{"uidValidity":3,"lastUid":9}');
+    const disconnect = await request(
       "DELETE",
       `/gmail/accounts/${accountA.id}`,
-      { session: sessionTokenA },
+      tokenA,
     );
-    revocationMode = "success";
+    expectEqual(disconnect.response.status, 200, "disconnect status");
     expectEqual(
-      deleteInvalidToken.response.status,
-      200,
-      "invalid_token delete status mismatch",
-    );
-    expectEqual(
-      deleteInvalidToken.body.message,
+      disconnect.body.message,
       "Gmail account disconnected",
-      "invalid_token delete message mismatch",
+      "disconnect message",
     );
-    expectEqual(deleteInvalidToken.body.data, null, "invalid_token delete data");
     expectEqual(
-      lastRevocationForm?.get("token"),
-      newestRefreshToken,
-      "Delete did not revoke the newest stored token",
-    );
-    assert(
-      !(await credentialRows()).some((row) => row.id === accountA.id),
-      "invalid_token delete kept account A",
-    );
-    assert(
-      !(await syncRows()).some(
-        (row) => row.user_id === userA.id && row.source === sourceGForDelete,
+      await queryOne<CredentialRow>(
+        env.DB,
+        "SELECT id FROM gmail_credentials WHERE id = ?",
+        accountA.id,
       ),
-      "invalid_token delete kept the account cursor",
+      null,
+      "disconnect kept credential",
     );
     expectEqual(
-      (await flowsForAccount(accountA.id)).length,
-      0,
-      "invalid_token delete kept pending account flows",
+      await syncRow(userA.id, "gmail:rotated@example.test"),
+      null,
+      "disconnect kept cursor",
+    );
+    const getDisconnected = await request<ErrorData>(
+      "GET",
+      `/gmail/accounts/${accountA.id}`,
+      tokenA,
     );
     expectEqual(
-      (await flowsForAccount(accountB.id)).length,
-      0,
-      "invalid_token delete resurrected account B flows",
+      getDisconnected.response.status,
+      404,
+      "disconnected get status",
+    );
+    const disconnectAgain = await request<ErrorData>(
+      "DELETE",
+      `/gmail/accounts/${accountA.id}`,
+      tokenA,
     );
     expectEqual(
-      (
-        await env.DB.prepare(
-          "SELECT COUNT(*) AS count FROM raw_events WHERE user_id = ?",
-        )
-          .bind(userA.id)
-          .first<{ count: number }>()
-      )?.count,
-      2,
-      "Final delete removed raw events",
-    );
-    expectEqual(
-      (
-        await env.DB.prepare(
-          "SELECT COUNT(*) AS count FROM transactions WHERE user_id = ?",
-        )
-          .bind(userA.id)
-          .first<{ count: number }>()
-      )?.count,
-      1,
-      "Final delete removed transactions",
+      disconnectAgain.response.status,
+      404,
+      "second disconnect status",
     );
 
-    stage = "post-delete state";
-    const emptyList = await call<GmailAccountListData>(
-      "GET",
-      "/gmail/accounts",
-      { session: sessionTokenA },
+    stage = "removed OAuth callback";
+    for (const method of ["GET", "POST"] as const) {
+      const removed = await request(method, "/gmail/oauth/callback", tokenA);
+      expectEqual(removed.response.status, 404, `${method} callback status`);
+      expectEqual(
+        removed.body.message,
+        "Route not found",
+        `${method} callback message`,
+      );
+    }
+    const oauthTable = await queryOne<{ name: string }>(
+      env.DB,
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('gmail_oauth_flow_states')",
     );
-    expectEqual(emptyList.response.status, 200, "Empty list status mismatch");
-    expectJsonEqual(emptyList.body.data.accounts, [], "List is not empty");
-    const meA = await call<{ user: { id: string; email: string } }>(
-      "GET",
-      "/auth/me",
-      { session: sessionTokenA },
-    );
-    expectEqual(meA.response.status, 200, "Session A was invalidated");
-    expectEqual(meA.body.data.user.id, userA.id, "Session A user mismatch");
+    expectEqual(oauthTable, null, "gmail_oauth_flow_states table still exists");
 
-    stage = "SSO regression";
-    const ssoStartRegression = await call<AuthorizationData>(
-      "GET",
-      "/auth/google",
-    );
-    expectEqual(
-      ssoStartRegression.response.status,
-      200,
-      "SSO regression start status",
-    );
-    const ssoUrlRegression = new URL(
-      ssoStartRegression.body.data.authorizationUrl,
-    );
-    expectEqual(
-      ssoUrlRegression.searchParams.get("scope"),
-      "openid email",
-      "SSO regression scope mismatch",
-    );
-    expectEqual(
-      ssoUrlRegression.searchParams.get("client_id"),
-      GOOGLE_CLIENT_ID,
-      "SSO regression client ID mismatch",
-    );
-    expectEqual(
-      ssoUrlRegression.searchParams.get("redirect_uri"),
-      GOOGLE_REDIRECT_URI,
-      "SSO regression redirect URI mismatch",
-    );
-    const ssoStateRegression = ssoUrlRegression.searchParams.get("state");
-    const ssoNonceRegression = ssoUrlRegression.searchParams.get("nonce");
-    assert(ssoStateRegression, "SSO regression missing state");
-    assert(ssoNonceRegression, "SSO regression missing nonce");
-    const ssoRegressionBrowserToken = cookieValue(
-      ssoStartRegression.response.headers.getSetCookie(),
-      "fintr_oauth_browser",
-    );
-    const ssoNowSeconds = Math.floor(Date.now() / 1000);
-    currentIdToken = await makeIdToken(privateKey, {
-      iss: gmailEndpoints.issuer,
-      aud: GOOGLE_CLIENT_ID,
-      sub: "sso-regression-user",
-      email: "sso-regression@example.test",
-      email_verified: true,
-      exp: ssoNowSeconds + 3600,
-      iat: ssoNowSeconds,
-      nonce: ssoNonceRegression,
+    stage = "fetch encryption and cursor";
+    fakeImap.resetFetchHandlers();
+    const fetchAccountA = await fetchService.connect(env, userA.id, {
+      email: "fetch-a@example.test",
+      appPassword: FETCH_PASSWORD_A,
     });
-    sensitiveValues.push(currentIdToken);
-    nextRefreshToken = undefined;
-    const ssoCallback = await call<{
-      user: { id: string; email: string };
-      token: string;
-    }>(
-      "GET",
-      `/auth/google/callback?code=sso-code&state=${encodeURIComponent(
-        ssoStateRegression,
-      )}`,
-      { cookie: `fintr_oauth_browser=${ssoRegressionBrowserToken}` },
-    );
-    expectEqual(ssoCallback.response.status, 200, "SSO callback status");
-    expectEqual(ssoCallback.body.message, "Authenticated", "SSO message");
-    expectEqual(
-      ssoCallback.body.data.user.email,
-      "sso-regression@example.test",
-      "SSO user email mismatch",
-    );
-    const ssoSessionToken =
-      ssoCallback.body.data.token;
-    sensitiveValues.push(ssoSessionToken);
-    const ssoMe = await call<{ user: { id: string; email: string } }>(
-      "GET",
-      "/auth/me",
-      { session: ssoSessionToken },
-    );
-    expectEqual(ssoMe.response.status, 200, "SSO /auth/me status");
-    expectEqual(
-      ssoMe.body.data.user.email,
-      "sso-regression@example.test",
-      "SSO /auth/me email mismatch",
-    );
-    expectEqual(
-      await countTable("gmail_credentials"),
-      0,
-      "SSO created a Gmail account",
-    );
-
-    stage = "OpenAPI";
-    const docsResponse = await app.fetch(
-      new Request("http://localhost/docs/openapi.json"),
-      env,
-      proxy.ctx,
-    );
-    const docsText = await docsResponse.text();
-    expectEqual(docsResponse.status, 200, "Docs status mismatch");
-    const document = JSON.parse(docsText) as OpenApiDocument;
-    assert(
-      document.tags?.some(
-        (tag) =>
-          tag.name === "gmail" &&
-          tag.description ===
-            "Gmail account connection and reconnection endpoints.",
-      ),
-      "Gmail docs tag missing",
-    );
-    const operations = [
-      {
-        id: "listGmailAccounts",
-        path: "/gmail/accounts",
-        method: "get",
-        statuses: ["200", "401", "500"],
-        secured: true,
-      },
-      {
-        id: "startGmailAccountConnection",
-        path: "/gmail/accounts/connect",
-        method: "post",
-        statuses: ["200", "401", "500"],
-        secured: true,
-      },
-      {
-        id: "completeGmailAccountOAuth",
-        path: "/gmail/oauth/callback",
-        method: "get",
-        statuses: ["200", "201", "400", "404", "409", "500", "502"],
-        secured: false,
-      },
-      {
-        id: "getGmailAccount",
-        path: "/gmail/accounts/{id}",
-        method: "get",
-        statuses: ["200", "401", "404", "500"],
-        secured: true,
-      },
-      {
-        id: "startGmailAccountReconnection",
-        path: "/gmail/accounts/{id}/reconnect",
-        method: "post",
-        statuses: ["200", "401", "404", "500"],
-        secured: true,
-      },
-      {
-        id: "deleteGmailAccount",
-        path: "/gmail/accounts/{id}",
-        method: "delete",
-        statuses: ["200", "401", "404", "500", "502"],
-        secured: true,
-      },
-    ] as const;
-
-    for (const item of operations) {
-      const operation = document.paths?.[item.path]?.[item.method];
-      assert(operation, `${item.id} operation missing`);
-      expectEqual(operation.operationId, item.id, `${item.id} ID mismatch`);
-      if (item.secured) {
-        expectJsonEqual(
-          operation.security,
-          [{ cookieAuth: [] }],
-          `${item.id} security mismatch`,
-        );
-      } else {
-        expectEqual(operation.security, undefined, `${item.id} security leak`);
+    const rawA = bcaEmail({ reference: "BCA-REF-FETCH-A", amount: "IDR 125,000.00" });
+    let fetchACalls = 0;
+    fakeImap.setFetchHandler("fetch-a@example.test", () => {
+      fetchACalls += 1;
+      if (fetchACalls === 1) {
+        return batch(77, 106, 101, [{ uid: 101, rawEmail: rawA }]);
       }
-      expectJsonEqual(
-        Object.keys(operation.responses ?? {}).sort(),
-        [...item.statuses].sort(),
-        `${item.id} statuses mismatch`,
-      );
-      for (const status of item.statuses) {
-        const schema =
-          operation.responses?.[status]?.content?.["application/json"]?.schema;
-        assert(schema, `${item.id} missing schema for ${status}`);
-        for (const key of ["code", "message", "data"]) {
-          assert(
-            schema.required?.includes(key),
-            `${item.id} ${status} missing envelope key ${key}`,
-          );
-        }
-        if (status !== "200" && status !== "201") {
-          const dataSchema = schema.properties?.data;
-          assert(
-            schemaIncludesType(dataSchema, "object"),
-            `${item.id} ${status} error data excludes objects`,
-          );
-          assert(
-            schemaIncludesType(dataSchema, "null"),
-            `${item.id} ${status} error data excludes null`,
-          );
-          expectJsonEqual(
-            dataSchema?.properties?.reason?.enum,
-            [...GMAIL_ERROR_CODES],
-            `${item.id} ${status} reason enum mismatch`,
-          );
-        }
-      }
-    }
+      return batch(77, 106, 105, []);
+    });
 
-    const expectAccountSchema = (schema: Schema | undefined, label: string) => {
-      assert(schema, `${label} missing account schema`);
-      expectJsonEqual(
-        Object.keys(schema.properties ?? {}).sort(),
-        ["createdAt", "gmailAddress", "id", "updatedAt"],
-        `${label} account properties mismatch`,
-      );
-      for (const key of ["id", "gmailAddress", "createdAt", "updatedAt"]) {
-        assert(schema.required?.includes(key), `${label} missing ${key}`);
-      }
-      expectEqual(schema.properties?.id?.format, "uuid", `${label} ID format`);
-      expectEqual(
-        schema.properties?.gmailAddress?.format,
-        "email",
-        `${label} address format`,
-      );
-      expectEqual(
-        schema.properties?.createdAt?.format,
-        "date-time",
-        `${label} createdAt format`,
-      );
-      expectEqual(
-        schema.properties?.updatedAt?.format,
-        "date-time",
-        `${label} updatedAt format`,
-      );
-    };
+    const expectedAccounts = await credentialCount();
+    const fetchSummaryA = await fetchService.fetchAll(env);
+    expectEqual(fetchSummaryA.accounts, expectedAccounts, "fetch A account count");
+    expectEqual(fetchSummaryA.messages, 1, "fetch A message count");
+    expectEqual(fetchSummaryA.failed, 0, "fetch A failed count");
 
-    const listSchema =
-      document.paths?.["/gmail/accounts"]?.get?.responses?.["200"]?.content?.[
-        "application/json"
-      ]?.schema;
-    assert(
-      listSchema?.properties?.data?.required?.includes("accounts"),
-      "List docs missing accounts",
+    const firstFetchCall = fakeImap.fetchCallsFor("fetch-a@example.test")[0];
+    assert(firstFetchCall, "fetch A never called IMAP");
+    expectEqual(firstFetchCall.email, "fetch-a@example.test", "fetch A email");
+    expectEqual(
+      firstFetchCall.appPassword,
+      FETCH_PASSWORD_A,
+      "fetch A decrypted password",
     );
-    expectAccountSchema(
-      listSchema?.properties?.data?.properties?.accounts?.items,
-      "List docs",
-    );
-    const detailSchema =
-      document.paths?.["/gmail/accounts/{id}"]?.get?.responses?.["200"]
-        ?.content?.["application/json"]?.schema;
-    assert(
-      detailSchema?.properties?.data?.required?.includes("account"),
-      "Detail docs missing account",
-    );
-    expectAccountSchema(
-      detailSchema?.properties?.data?.properties?.account,
-      "Detail docs",
-    );
-    const callbackSchema =
-      document.paths?.["/gmail/oauth/callback"]?.get?.responses?.["200"]
-        ?.content?.["application/json"]?.schema;
-    assert(
-      callbackSchema?.properties?.data?.required?.includes("account"),
-      "Callback docs missing account",
-    );
-    expectAccountSchema(
-      callbackSchema?.properties?.data?.properties?.account,
-      "Callback docs",
-    );
-    const connectSchema =
-      document.paths?.["/gmail/accounts/connect"]?.post?.responses?.["200"]
-        ?.content?.["application/json"]?.schema;
-    assert(
-      connectSchema?.properties?.data?.required?.includes("authorizationUrl"),
-      "Connect docs missing authorizationUrl",
-    );
-    const reconnectSchema =
-      document.paths?.["/gmail/accounts/{id}/reconnect"]?.post?.responses?.[
-        "200"
-      ]?.content?.["application/json"]?.schema;
-    assert(
-      reconnectSchema?.properties?.data?.required?.includes(
-        "authorizationUrl",
-      ),
-      "Reconnect docs missing authorizationUrl",
-    );
-    const deleteSchema =
-      document.paths?.["/gmail/accounts/{id}"]?.delete?.responses?.["200"]
-        ?.content?.["application/json"]?.schema;
-    assert(
-      schemaIncludesType(deleteSchema?.properties?.data, "null"),
-      "Delete docs data is not null",
-    );
-    const callbackParameters = (
-      document.paths?.["/gmail/oauth/callback"]?.get?.parameters ?? []
-    ).map((parameter) => parameter.name);
+    expectEqual(firstFetchCall.cursor, null, "fetch A initial cursor");
     expectJsonEqual(
-      callbackParameters.sort(),
-      ["code", "state"],
-      "Callback docs parameters mismatch",
+      firstFetchCall.options,
+      { senderDomain: "bca.co.id", limit: 20 },
+      "fetch A options",
     );
-    for (const forbidden of [
-      "accessToken",
-      "refreshToken",
-      "idToken",
-      "browserToken",
-      "codeVerifier",
-      "googleSub",
-      "refresh_token_enc",
-      "app_password_enc",
-    ]) {
-      assert(
-        !docsText.includes(forbidden),
-        `OpenAPI leaked forbidden field ${forbidden}`,
+
+    const rawAEvent = await queryOne<RawEventRow>(
+      env.DB,
+      "SELECT id, user_id, source, external_id, received_at, raw_email, status, parser_version, error_reason, processed_at, created_at FROM raw_events WHERE user_id = ? AND source = ? AND external_id = ?",
+      userA.id,
+      "gmail:fetch-a@example.test",
+      "77:101",
+    );
+    assert(rawAEvent, "fetch A raw event missing");
+    expectEqual(rawAEvent.status, "parsed", "fetch A raw status");
+    expectEqual(rawAEvent.parser_version, "bca-html-v2", "fetch A parser version");
+    assert(rawAEvent.processed_at, "fetch A processedAt missing");
+    expectEqual(rawAEvent.error_reason, null, "fetch A error reason");
+    assert(rawAEvent.raw_email, "fetch A raw email missing");
+    assert(
+      !rawAEvent.raw_email.includes("BCA-REF-FETCH-A") &&
+        !rawAEvent.raw_email.includes("PT Synthetic Merchant"),
+      "fetch A stored raw email in plaintext",
+    );
+    expectEqual(
+      await decryptSecret(
+        rawAEvent.raw_email,
+        GMAIL_TOKEN_ENCRYPTION_KEY,
+        `gmail-raw-event:${rawAEvent.id}`,
+      ),
+      rawA,
+      "fetch A raw email decryption",
+    );
+
+    const transactionA = await queryOne<TransactionRow>(
+      env.DB,
+      "SELECT id, user_id, category_id, raw_event_id, income_schedule_id, kind, amount, currency, description, merchant, posted_at, origin, external_ref, scheduled_for, created_at, updated_at, deleted_at FROM transactions WHERE user_id = ? AND external_ref = ?",
+      userA.id,
+      "BCA-REF-FETCH-A",
+    );
+    assert(transactionA, "fetch A transaction missing");
+    expectEqual(transactionA.origin, "gmail", "fetch A transaction origin");
+    expectEqual(transactionA.kind, "expense", "fetch A transaction kind");
+    expectEqual(transactionA.amount, 125000, "fetch A transaction amount");
+    expectEqual(transactionA.currency, "IDR", "fetch A transaction currency");
+    expectEqual(
+      transactionA.merchant,
+      "PT Synthetic Merchant",
+      "fetch A transaction merchant",
+    );
+    expectEqual(
+      transactionA.description,
+      "PT Synthetic Merchant",
+      "fetch A transaction description",
+    );
+    expectEqual(
+      transactionA.posted_at,
+      "2026-02-05T07:03:09.000Z",
+      "fetch A transaction postedAt",
+    );
+    expectEqual(
+      transactionA.raw_event_id,
+      rawAEvent.id,
+      "fetch A transaction raw link",
+    );
+    expectEqual(transactionA.category_id, null, "fetch A category");
+    expectEqual(transactionA.income_schedule_id, null, "fetch A schedule");
+    expectEqual(transactionA.scheduled_for, null, "fetch A scheduledFor");
+    expectEqual(transactionA.deleted_at, null, "fetch A deletedAt");
+
+    const cursorA = await syncRow(userA.id, "gmail:fetch-a@example.test");
+    assert(cursorA, "fetch A cursor missing");
+    expectJsonEqual(
+      JSON.parse(cursorA.cursor ?? "null"),
+      { uidValidity: 77, lastUid: 101 },
+      "fetch A cursor value",
+    );
+
+    const summaryARepeat = await fetchService.fetchAll(env);
+    expectEqual(summaryARepeat.messages, 0, "fetch A repeat message count");
+    const secondFetchCall = fakeImap.fetchCallsFor("fetch-a@example.test")[1];
+    assert(secondFetchCall, "fetch A repeat never called IMAP");
+    expectJsonEqual(
+      secondFetchCall.cursor,
+      { uidValidity: 77, lastUid: 101 },
+      "fetch A incremental cursor",
+    );
+    const cursorARefreshed = await syncRow(userA.id, "gmail:fetch-a@example.test");
+    assert(cursorARefreshed, "fetch A refreshed cursor missing");
+    expectJsonEqual(
+      JSON.parse(cursorARefreshed.cursor ?? "null"),
+      { uidValidity: 77, lastUid: 105 },
+      "fetch A drained cursor value",
+    );
+    const rawACount = await queryOne<CountRow>(
+      env.DB,
+      "SELECT COUNT(*) AS count FROM raw_events WHERE user_id = ? AND source = ?",
+      userA.id,
+      "gmail:fetch-a@example.test",
+    );
+    expectEqual(rawACount?.count, 1, "fetch A duplicated raw events");
+    const transactionACount = await queryOne<CountRow>(
+      env.DB,
+      "SELECT COUNT(*) AS count FROM transactions WHERE user_id = ? AND external_ref = ?",
+      userA.id,
+      "BCA-REF-FETCH-A",
+    );
+    expectEqual(transactionACount?.count, 1, "fetch A duplicated transaction");
+
+    stage = "fetch irrelevant and retry";
+    const fetchAccountMixed = await fetchService.connect(env, userA.id, {
+      email: "fetch-mixed@example.test",
+      appPassword: FETCH_PASSWORD_MIXED,
+    });
+    const irrelevant = irrelevantEmail();
+    const malformed = bcaEmail({
+      reference: "BCA-REF-MALFORMED",
+      amount: "IDR 125.000,00",
+    });
+    const retryEmail = bcaEmail({
+      reference: "BCA-REF-RETRY",
+      amount: "IDR 42,500.00",
+    });
+    const retryNextEmail = bcaEmail({
+      reference: "BCA-REF-NEXT",
+      amount: "IDR 9,000.00",
+      date: "06 Feb 2026 10:00:00",
+    });
+    let mixedCalls = 0;
+    fakeImap.setFetchHandler("fetch-mixed@example.test", () => {
+      mixedCalls += 1;
+      if (mixedCalls === 1) {
+        return batch(90, 210, 202, [
+          { uid: 201, rawEmail: irrelevant },
+          { uid: 202, rawEmail: malformed },
+        ]);
+      }
+      if (mixedCalls === 2) {
+        return batch(90, 211, 203, [
+          { uid: 203, rawEmail: retryNextEmail },
+        ]);
+      }
+      return batch(90, 211, 210, []);
+    });
+
+    const summaryMixed = await fetchService.fetchAll(env);
+    expectEqual(summaryMixed.messages, 0, "mixed first message count");
+    expectEqual(summaryMixed.failed, 0, "mixed first failed count");
+
+    const ignoredRaw = await queryOne<RawEventRow>(
+      env.DB,
+      "SELECT id FROM raw_events WHERE user_id = ? AND source = ? AND external_id = ?",
+      userA.id,
+      "gmail:fetch-mixed@example.test",
+      "90:201",
+    );
+    expectEqual(ignoredRaw, null, "irrelevant message was stored");
+
+    const failedRaw = await queryOne<RawEventRow>(
+      env.DB,
+      "SELECT id, user_id, source, external_id, received_at, raw_email, status, parser_version, error_reason, processed_at, created_at FROM raw_events WHERE user_id = ? AND source = ? AND external_id = ?",
+      userA.id,
+      "gmail:fetch-mixed@example.test",
+      "90:202",
+    );
+    assert(failedRaw, "failed parse raw event missing");
+    expectEqual(failedRaw.status, "failed", "failed parse status");
+    expectEqual(
+      failedRaw.error_reason,
+      "bca_email_parse_failed",
+      "failed parse reason",
+    );
+    expectEqual(failedRaw.parser_version, null, "failed parse parser version");
+    expectEqual(failedRaw.processed_at, null, "failed parse processedAt");
+    assert(failedRaw.raw_email, "failed parse raw email discarded");
+    expectEqual(
+      await decryptSecret(
+        failedRaw.raw_email,
+        GMAIL_TOKEN_ENCRYPTION_KEY,
+        `gmail-raw-event:${failedRaw.id}`,
+      ),
+      malformed,
+      "failed parse raw email decryption",
+    );
+    const mixedCursor = await syncRow(userA.id, "gmail:fetch-mixed@example.test");
+    assert(mixedCursor, "mixed cursor missing after failed parse");
+    expectJsonEqual(
+      JSON.parse(mixedCursor.cursor ?? "null"),
+      { uidValidity: 90, lastUid: 202 },
+      "failed parse advanced cursor",
+    );
+
+    await execute(
+      env.DB,
+      "UPDATE raw_events SET raw_email = ? WHERE id = ?",
+      await encryptSecret(
+        retryEmail,
+        GMAIL_TOKEN_ENCRYPTION_KEY,
+        `gmail-raw-event:${failedRaw.id}`,
+      ),
+      failedRaw.id,
+    );
+    const summaryMixedRetry = await fetchService.fetchAll(env);
+    expectEqual(summaryMixedRetry.messages, 2, "mixed retry message count");
+    expectEqual(summaryMixedRetry.failed, 0, "mixed retry failed count");
+
+    const retriedRaw = await queryOne<RawEventRow>(
+      env.DB,
+      "SELECT id, user_id, source, external_id, received_at, raw_email, status, parser_version, error_reason, processed_at, created_at FROM raw_events WHERE id = ?",
+      failedRaw.id,
+    );
+    assert(retriedRaw, "retried raw event disappeared");
+    expectEqual(retriedRaw.status, "parsed", "retried raw status");
+    expectEqual(
+      retriedRaw.parser_version,
+      "bca-html-v2",
+      "retried raw parser version",
+    );
+    assert(retriedRaw.processed_at, "retried raw processedAt missing");
+    expectEqual(retriedRaw.error_reason, null, "retried raw error reason");
+
+    const retryTransaction = await queryOne<TransactionRow>(
+      env.DB,
+      "SELECT id, user_id, category_id, raw_event_id, income_schedule_id, kind, amount, currency, description, merchant, posted_at, origin, external_ref, scheduled_for, created_at, updated_at, deleted_at FROM transactions WHERE user_id = ? AND external_ref = ?",
+      userA.id,
+      "BCA-REF-RETRY",
+    );
+    assert(retryTransaction, "retry transaction missing");
+    expectEqual(retryTransaction.amount, 42500, "retry transaction amount");
+    expectEqual(
+      retryTransaction.raw_event_id,
+      failedRaw.id,
+      "retry transaction raw link",
+    );
+    const nextTransaction = await queryOne<TransactionRow>(
+      env.DB,
+      "SELECT id FROM transactions WHERE user_id = ? AND external_ref = ?",
+      userA.id,
+      "BCA-REF-NEXT",
+    );
+    assert(nextTransaction, "new message blocked by failed row");
+
+    stage = "fetch deduplication";
+    const fetchAccountDedupe = await fetchService.connect(env, userA.id, {
+      email: "fetch-dedupe@example.test",
+      appPassword: FETCH_PASSWORD_DEDUPE,
+    });
+    const dedupeFirst = bcaEmail({
+      reference: "BCA-REF-DUPLICATE",
+      amount: "IDR 111,000.00",
+    });
+    const dedupeSecond = bcaEmail({
+      reference: "BCA-REF-DUPLICATE",
+      amount: "IDR 222,000.00",
+      date: "07 Feb 2026 09:00:00",
+    });
+    let dedupeCalls = 0;
+    fakeImap.setFetchHandler("fetch-dedupe@example.test", () => {
+      dedupeCalls += 1;
+      if (dedupeCalls === 1) {
+        return batch(100, 305, 302, [
+          { uid: 301, rawEmail: dedupeFirst },
+          { uid: 302, rawEmail: dedupeSecond },
+        ]);
+      }
+      if (dedupeCalls === 3) {
+        return batch(100, 305, 301, [
+          { uid: 301, rawEmail: dedupeFirst },
+        ]);
+      }
+      return batch(100, 305, 304, []);
+    });
+
+    const summaryDedupe = await fetchService.fetchAll(env);
+    expectEqual(summaryDedupe.messages, 2, "dedupe first message count");
+    const duplicateTransactions = await queryOne<CountRow>(
+      env.DB,
+      "SELECT COUNT(*) AS count FROM transactions WHERE user_id = ? AND external_ref = ?",
+      userA.id,
+      "BCA-REF-DUPLICATE",
+    );
+    expectEqual(duplicateTransactions?.count, 1, "duplicate transaction count");
+    const duplicateRaw = await queryOne<CountRow>(
+      env.DB,
+      "SELECT COUNT(*) AS count FROM raw_events WHERE user_id = ? AND source = ?",
+      userA.id,
+      "gmail:fetch-dedupe@example.test",
+    );
+    expectEqual(duplicateRaw?.count, 2, "dedupe raw event count");
+    const duplicateRawRows = await queryAll<{ status: string }>(
+      env.DB,
+      "SELECT status FROM raw_events WHERE user_id = ? AND source = ? ORDER BY external_id",
+      userA.id,
+      "gmail:fetch-dedupe@example.test",
+    );
+    expectJsonEqual(
+      duplicateRawRows.map((row) => row.status),
+      ["parsed", "parsed"],
+      "duplicate raw statuses",
+    );
+
+    await execute(
+      env.DB,
+      "DELETE FROM sync_state WHERE user_id = ? AND source = ?",
+      userA.id,
+      "gmail:fetch-dedupe@example.test",
+    );
+    const summaryDedupeRepeat = await fetchService.fetchAll(env);
+    expectEqual(summaryDedupeRepeat.messages, 0, "dedupe repeat message count");
+    const duplicateRawAfter = await queryOne<CountRow>(
+      env.DB,
+      "SELECT COUNT(*) AS count FROM raw_events WHERE user_id = ? AND source = ?",
+      userA.id,
+      "gmail:fetch-dedupe@example.test",
+    );
+    expectEqual(duplicateRawAfter?.count, 2, "dedupe repeat raw count");
+    const duplicateTransactionsAfter = await queryOne<CountRow>(
+      env.DB,
+      "SELECT COUNT(*) AS count FROM transactions WHERE user_id = ? AND external_ref = ?",
+      userA.id,
+      "BCA-REF-DUPLICATE",
+    );
+    expectEqual(
+      duplicateTransactionsAfter?.count,
+      1,
+      "dedupe repeat transaction count",
+    );
+
+    stage = "fetch account isolation";
+    fakeImap.resetFetchHandlers();
+    const failAccount = await fetchService.connect(env, userA.id, {
+      email: "fetch-fail@example.test",
+      appPassword: FETCH_PASSWORD_FAIL,
+    });
+    const okAccount = await fetchService.connect(env, userA.id, {
+      email: "fetch-ok@example.test",
+      appPassword: FETCH_PASSWORD_OK,
+    });
+    const corruptAccount = await fetchService.connect(env, userA.id, {
+      email: "fetch-corrupt@example.test",
+      appPassword: FETCH_PASSWORD_CORRUPT,
+    });
+    await execute(
+      env.DB,
+      "UPDATE gmail_credentials SET app_password_enc = ? WHERE id = ?",
+      "v1.invalid.payload",
+      corruptAccount.id,
+    );
+    const okEmail = bcaEmail({
+      reference: "BCA-REF-ISOLATED",
+      amount: "IDR 9,000.00",
+      date: "06 Feb 2026 10:00:00",
+    });
+    fakeImap.setFetchHandler("fetch-fail@example.test", () => {
+      throw new ImapError("authentication_failed");
+    });
+    fakeImap.setFetchHandler("fetch-ok@example.test", () =>
+      batch(120, 402, 401, [{ uid: 401, rawEmail: okEmail }]),
+    );
+    const expectedIsolationAccounts = await credentialCount();
+    const summaryIsolation = await fetchService.fetchAll(env);
+    expectEqual(
+      summaryIsolation.accounts,
+      expectedIsolationAccounts,
+      "isolation account count",
+    );
+    expectEqual(summaryIsolation.messages, 1, "isolation message count");
+    expectEqual(summaryIsolation.failed, 2, "isolation failed count");
+
+    const isolatedTransaction = await queryOne<TransactionRow>(
+      env.DB,
+      "SELECT id, amount FROM transactions WHERE user_id = ? AND external_ref = ?",
+      userA.id,
+      "BCA-REF-ISOLATED",
+    );
+    assert(isolatedTransaction, "isolated healthy account was not processed");
+    expectEqual(isolatedTransaction.amount, 9000, "isolated transaction amount");
+    const okCursor = await syncRow(userA.id, "gmail:fetch-ok@example.test");
+    assert(okCursor, "healthy account cursor missing");
+    expectJsonEqual(
+      JSON.parse(okCursor.cursor ?? "null"),
+      { uidValidity: 120, lastUid: 401 },
+      "healthy account cursor",
+    );
+    expectEqual(
+      await syncRow(userA.id, "gmail:fetch-fail@example.test"),
+      null,
+      "failed account cursor should not exist",
+    );
+    expectEqual(
+      await syncRow(userA.id, "gmail:fetch-corrupt@example.test"),
+      null,
+      "corrupt account cursor should not exist",
+    );
+
+    const failRow = await accountRow(failAccount.id);
+    expectEqual(failRow.gmail_address, "fetch-fail@example.test", "fail account email");
+    const okRow = await accountRow(okAccount.id);
+    expectEqual(okRow.gmail_address, "fetch-ok@example.test", "ok account email");
+
+    stage = "non-transaction retry exclusion";
+    const notRetryId = crypto.randomUUID();
+    const notRetryEmail = bcaEmail({
+      reference: "BCA-REF-NOT-RETRY",
+      amount: "IDR 7,000.00",
+    });
+    await execute(
+      env.DB,
+      "INSERT INTO raw_events (id, user_id, source, external_id, received_at, raw_email, status, parser_version, error_reason, processed_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      notRetryId,
+      userA.id,
+      "gmail:fetch-ok@example.test",
+      "120:999",
+      nowIso(),
+      await encryptSecret(
+        notRetryEmail,
+        GMAIL_TOKEN_ENCRYPTION_KEY,
+        `gmail-raw-event:${notRetryId}`,
+      ),
+      "failed",
+      null,
+      "bca_email_not_transaction",
+      null,
+      nowIso(),
+    );
+    await fetchService.fetchAll(env);
+    const notRetried = await queryOne<RawEventRow>(
+      env.DB,
+      "SELECT id, user_id, source, external_id, received_at, raw_email, status, parser_version, error_reason, processed_at, created_at FROM raw_events WHERE id = ?",
+      notRetryId,
+    );
+    assert(notRetried, "non-transaction raw event disappeared");
+    expectEqual(notRetried.status, "failed", "non-transaction retry status");
+    expectEqual(
+      notRetried.error_reason,
+      "bca_email_not_transaction",
+      "non-transaction retry reason",
+    );
+    expectEqual(notRetried.parser_version, null, "non-transaction parser version");
+    const notRetryTransaction = await queryOne<CountRow>(
+      env.DB,
+      "SELECT COUNT(*) AS count FROM transactions WHERE user_id = ? AND external_ref = ?",
+      userA.id,
+      "BCA-REF-NOT-RETRY",
+    );
+    expectEqual(notRetryTransaction?.count, 0, "non-transaction retry transaction");
+
+    stage = "fetch lock";
+    const fetchStarted = Promise.withResolvers<void>();
+    const fetchGate = Promise.withResolvers<void>();
+    fakeImap.setFetchHandler("fetch-ok@example.test", async () => {
+      fetchStarted.resolve();
+      await fetchGate.promise;
+      return batch(120, 402, 401, []);
+    });
+
+    const firstFetch = fetchService.fetchAll(env);
+    await Promise.race([
+      fetchStarted.promise,
+      firstFetch.then(() => {
+        throw new Error("fetch ended before the IMAP handler");
+      }),
+    ]);
+
+    try {
+      const overlappingFetch = await fetchService.fetchAll(env);
+      expectEqual(overlappingFetch.lockSkipped, true, "overlap lock skipped");
+      expectEqual(overlappingFetch.accounts, 0, "overlap account count");
+      expectEqual(overlappingFetch.messages, 0, "overlap message count");
+      expectEqual(overlappingFetch.failed, 0, "overlap failure count");
+      const heldLock = await queryOne<{ owner: string }>(
+        env.DB,
+        "SELECT owner FROM gmail_fetch_lock WHERE id = 'default'",
       );
+      assert(heldLock, "overlapping fetch released the active lock");
+    } finally {
+      fetchGate.resolve();
     }
 
-    stage = "response safety";
-    for (const body of gmailBodies) {
-      for (const value of sensitiveValues) {
-        assert(value.length > 0, "Empty sensitive value registered");
+    const firstSummary = await firstFetch;
+    expectEqual(firstSummary.lockSkipped, false, "first fetch lock skipped");
+    const releasedLock = await queryOne<{ owner: string }>(
+      env.DB,
+      "SELECT owner FROM gmail_fetch_lock WHERE id = 'default'",
+    );
+    expectEqual(releasedLock, null, "completed fetch lock release");
+
+    await execute(
+      env.DB,
+      "INSERT INTO gmail_fetch_lock (id, owner, expires_at, acquired_at) VALUES ('default', 'stale-owner', '2000-01-01T00:00:00.000Z', '2000-01-01T00:00:00.000Z')",
+    );
+    const staleSummary = await fetchService.fetchAll(env);
+    expectEqual(staleSummary.lockSkipped, false, "stale lock takeover");
+    const staleLock = await queryOne<{ owner: string }>(
+      env.DB,
+      "SELECT owner FROM gmail_fetch_lock WHERE id = 'default'",
+    );
+    expectEqual(staleLock, null, "stale takeover lock release");
+
+    stage = "response redaction";
+    const storedCiphertexts = await queryAll<{ app_password_enc: string | null }>(
+      env.DB,
+      "SELECT app_password_enc FROM gmail_credentials WHERE app_password_enc IS NOT NULL",
+    );
+    const rawCiphertexts = await queryAll<{ raw_email: string | null }>(
+      env.DB,
+      "SELECT raw_email FROM raw_events WHERE raw_email IS NOT NULL",
+    );
+    const forbidden = [
+      PRIMARY_PASSWORD,
+      ROTATED_PASSWORD,
+      FINAL_PASSWORD,
+      USER_B_PASSWORD,
+      FETCH_PASSWORD_A,
+      FETCH_PASSWORD_MIXED,
+      FETCH_PASSWORD_DEDUPE,
+      FETCH_PASSWORD_FAIL,
+      FETCH_PASSWORD_OK,
+      FETCH_PASSWORD_CORRUPT,
+      "legacy-refresh-token-cipher",
+      ...storedCiphertexts.flatMap((row) =>
+        row.app_password_enc ? [row.app_password_enc] : [],
+      ),
+      ...rawCiphertexts.flatMap((row) =>
+        row.raw_email ? [row.raw_email] : [],
+      ),
+    ];
+    for (const text of responseTexts) {
+      for (const secret of forbidden) {
         assert(
-          !body.text.includes(value),
-          `Sensitive value leaked in ${body.pathname}`,
-        );
-      }
-      for (const forbidden of [
-        "refreshToken",
-        "accessToken",
-        "idToken",
-        "browserToken",
-        "codeVerifier",
-        "googleSub",
-        "refresh_token_enc",
-      ]) {
-        assert(
-          !body.text.includes(forbidden),
-          `Forbidden field ${forbidden} leaked in ${body.pathname}`,
+          !text.includes(secret),
+          `response leaked a credential or ciphertext: ${secret.slice(0, 12)}`,
         );
       }
     }
+
+    console.log("gmail accounts integration passed");
   } finally {
-    await server?.stop(true);
     await proxy.dispose();
   }
-
-  console.log("gmail accounts integration passed");
 }
 
 main().catch((error: unknown) => {
-  console.error(
-    `${stage}: ${error instanceof Error ? error.message : "UnknownError"}`,
-  );
+  console.error(`gmail accounts integration failed during ${stage}`);
+  console.error(error);
   process.exit(1);
 });

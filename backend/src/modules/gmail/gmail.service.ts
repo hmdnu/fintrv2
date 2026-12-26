@@ -1,40 +1,64 @@
-import { and, asc, eq, ne } from "drizzle-orm";
-import { ResponseBodyError } from "openid-client";
+import { and, asc, eq, isNotNull, ne, sql } from "drizzle-orm";
 import { createDatabase } from "../../../database/client";
 import { gmailCredentials } from "../../../database/schema/gmail-credentials.schema";
-import { gmailOauthFlowStates } from "../../../database/schema/gmail-oauth-flow-states.schema";
+import { rawEvents } from "../../../database/schema/raw-events.schema";
 import { syncState } from "../../../database/schema/sync-state.schema";
-import { GMAIL_SOURCE_PREFIX } from "../../constants/gmail.constants";
-import type { AuthBindings } from "../../libs/app-env";
-import { randomBase64Url, sha256Hex } from "../../libs/auth.lib";
+import { transactions } from "../../../database/schema/transactions.schema";
+import type { AuthBindings } from "../../types/app-env.types";
 import {
   decryptSecret,
   encryptSecret,
   EncryptionError,
 } from "../../libs/encryption.lib";
+import { nowIso } from "../../libs/time.lib";
+import { gmailCredentialsSchema, type GmailCredentialsInput } from "./gmail.dto";
 import { GmailError } from "./gmail-error";
-import type {
-  GmailOAuthFlowService,
-  GmailOauthPurpose,
-} from "./services/gmail-oauth-flow.service";
-import type { GmailOAuthService } from "./services/gmail-oauth.service";
+import {
+  type BcaTransaction,
+  BcaEmailParseError,
+  BcaEmailParser,
+  BCA_PARSER_VERSION,
+} from "./services/bca-email-parser.service";
+import {
+  ImapError,
+  type ImapClient,
+  type ImapCursor,
+  type ImapFetchBatch,
+} from "./services/imap-client.service";
+import { GmailFetchLockService } from "./services/gmail-fetch-lock.service";
 
-export { GmailError } from "./gmail-error";
-export type { GmailErrorCode } from "./gmail-error";
+const SENDER_DOMAIN = "bca.co.id";
+const FETCH_LIMIT = 20;
 
 type GmailCredentialRow = typeof gmailCredentials.$inferSelect;
+type RawEventRow = typeof rawEvents.$inferSelect;
 
-interface GmailIdentity {
-  googleSub: string;
-  gmailAddress: string;
-  refreshToken: string;
-}
+type StoredRawEvent = {
+  readonly id: string;
+};
+
+type IngestOutcome = {
+  readonly counted: boolean;
+  readonly advancing: boolean;
+};
+
+type AccountFetchResult = {
+  readonly messages: number;
+  readonly failed: boolean;
+};
 
 export interface GmailAccount {
   readonly id: string;
   readonly gmailAddress: string;
   readonly createdAt: string;
   readonly updatedAt: string;
+}
+
+export interface GmailFetchSummary {
+  readonly accounts: number;
+  readonly messages: number;
+  readonly failed: number;
+  readonly lockSkipped: boolean;
 }
 
 function isUniqueViolation(error: unknown): boolean {
@@ -53,15 +77,50 @@ function isUniqueViolation(error: unknown): boolean {
   return cause !== error && isUniqueViolation(cause);
 }
 
-export function gmailSource(googleSub: string): string {
-  return `${GMAIL_SOURCE_PREFIX}${googleSub}`;
+export function gmailSource(email: string): string {
+  return `gmail:${email.toLowerCase()}`;
+}
+
+function readCursor(text: string | null): ImapCursor | null {
+  if (text === null) {
+    return null;
+  }
+
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return null;
+  }
+
+  if (typeof value !== "object" || value === null) {
+    return null;
+  }
+
+  const { uidValidity, lastUid } = value as {
+    uidValidity?: unknown;
+    lastUid?: unknown;
+  };
+  if (
+    typeof uidValidity !== "number" ||
+    typeof lastUid !== "number" ||
+    !Number.isSafeInteger(uidValidity) ||
+    !Number.isSafeInteger(lastUid) ||
+    uidValidity < 0 ||
+    lastUid < 0
+  ) {
+    return null;
+  }
+
+  return { uidValidity, lastUid };
 }
 
 export class GmailService {
   constructor(
     private readonly createDb: typeof createDatabase,
-    private readonly flows: GmailOAuthFlowService,
-    private readonly oauth: GmailOAuthService,
+    private readonly imap: ImapClient,
+    private readonly fetchLock: GmailFetchLockService,
+    private readonly parser: BcaEmailParser = new BcaEmailParser(),
   ) {}
 
   private db(bindings: AuthBindings) {
@@ -95,24 +154,46 @@ export class GmailService {
     return rows[0] ?? null;
   }
 
+  private throwImapError(error: unknown): never {
+    if (error instanceof ImapError) {
+      if (error.code === "authentication_failed") {
+        throw new GmailError("gmail_authentication_failed");
+      }
+      throw new GmailError("gmail_imap_failed");
+    }
+    throw error;
+  }
+
   private throwEncryptionError(error: unknown): never {
     if (error instanceof EncryptionError) {
       if (error.code === "invalid_key") {
-        throw new GmailError("gmail_oauth_not_configured");
+        throw new GmailError("gmail_encryption_not_configured");
       }
       throw new GmailError("gmail_credential_invalid");
     }
     throw error;
   }
 
-  private async encryptToken(
+  private async verifyCredentials(
+    bindings: AuthBindings,
+    email: string,
+    appPassword: string,
+  ): Promise<void> {
+    try {
+      await this.imap.verifyCredentials(email, appPassword);
+    } catch (error) {
+      this.throwImapError(error);
+    }
+  }
+
+  private async encryptAppPassword(
     bindings: AuthBindings,
     accountId: string,
-    refreshToken: string,
+    appPassword: string,
   ): Promise<string> {
     try {
       return await encryptSecret(
-        refreshToken,
+        appPassword,
         bindings.GMAIL_TOKEN_ENCRYPTION_KEY,
         `gmail-account:${accountId}`,
       );
@@ -121,7 +202,7 @@ export class GmailService {
     }
   }
 
-  private async decryptToken(
+  private async decryptAppPassword(
     bindings: AuthBindings,
     accountId: string,
     ciphertext: string,
@@ -137,23 +218,153 @@ export class GmailService {
     }
   }
 
-  private async revoke(
+  private async findAddressConflict(
     bindings: AuthBindings,
-    refreshToken: string,
-  ): Promise<void> {
+    email: string,
+    excludeAccountId: string | null,
+  ): Promise<boolean> {
+    const condition =
+      excludeAccountId === null
+        ? sql`lower(${gmailCredentials.gmailAddress}) = ${email}`
+        : and(
+            sql`lower(${gmailCredentials.gmailAddress}) = ${email}`,
+            ne(gmailCredentials.id, excludeAccountId),
+          );
+    const rows = await this.db(bindings)
+      .select({ id: gmailCredentials.id })
+      .from(gmailCredentials)
+      .where(condition)
+      .limit(1);
+    return rows.length > 0;
+  }
+
+  async connect(
+    bindings: AuthBindings,
+    userId: string,
+    input: GmailCredentialsInput,
+  ): Promise<GmailAccount> {
+    const { email, appPassword } = gmailCredentialsSchema.parse(input);
+    await this.verifyCredentials(bindings, email, appPassword);
+
+    if (await this.findAddressConflict(bindings, email, null)) {
+      throw new GmailError("gmail_account_already_linked");
+    }
+
+    const accountId = crypto.randomUUID();
+    const now = nowIso();
+    const appPasswordEnc = await this.encryptAppPassword(
+      bindings,
+      accountId,
+      appPassword,
+    );
+
     try {
-      await this.oauth.revokeRefreshToken(bindings, refreshToken);
+      const rows = await this.db(bindings)
+        .insert(gmailCredentials)
+        .values({
+          id: accountId,
+          userId,
+          gmailAddress: email,
+          appPasswordEnc,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning();
+      const row = rows[0];
+      if (!row) {
+        throw new Error("Gmail account insert returned no row");
+      }
+      return this.toAccount(row);
     } catch (error) {
-      if (
-        error instanceof ResponseBodyError &&
-        error.error === "invalid_token"
-      ) {
-        return;
+      if (isUniqueViolation(error)) {
+        throw new GmailError("gmail_account_already_linked");
       }
-      if (error instanceof GmailError) {
-        throw error;
+      throw error;
+    }
+  }
+
+  async reconnect(
+    bindings: AuthBindings,
+    userId: string,
+    accountId: string,
+    input: GmailCredentialsInput,
+  ): Promise<GmailAccount> {
+    const existing = await this.findRow(bindings, userId, accountId);
+    if (!existing) {
+      throw new GmailError("gmail_account_not_found");
+    }
+
+    const { email, appPassword } = gmailCredentialsSchema.parse(input);
+    await this.verifyCredentials(bindings, email, appPassword);
+
+    if (await this.findAddressConflict(bindings, email, accountId)) {
+      throw new GmailError("gmail_account_already_linked");
+    }
+
+    const appPasswordEnc = await this.encryptAppPassword(
+      bindings,
+      accountId,
+      appPassword,
+    );
+    const changes = {
+      gmailAddress: email,
+      appPasswordEnc,
+      updatedAt: nowIso(),
+    };
+    const db = this.db(bindings);
+    const accountFilter = and(
+      eq(gmailCredentials.id, accountId),
+      eq(gmailCredentials.userId, userId),
+    );
+    const mailboxChanged = existing.gmailAddress.toLowerCase() !== email;
+
+    try {
+      if (!mailboxChanged) {
+        const rows = await db
+          .update(gmailCredentials)
+          .set(changes)
+          .where(accountFilter)
+          .returning();
+        const row = rows[0];
+        if (!row) {
+          throw new GmailError("gmail_account_not_found");
+        }
+        return this.toAccount(row);
       }
-      throw new GmailError("gmail_revocation_failed");
+
+      const [updatedRows] = await db.batch([
+        db
+          .update(gmailCredentials)
+          .set(changes)
+          .where(accountFilter)
+          .returning(),
+        db
+          .delete(syncState)
+          .where(
+            and(
+              eq(syncState.userId, userId),
+              eq(syncState.source, gmailSource(existing.gmailAddress)),
+            ),
+          ),
+        db
+          .delete(syncState)
+          .where(
+            and(
+              eq(syncState.userId, userId),
+              eq(syncState.source, gmailSource(email)),
+            ),
+          ),
+      ]);
+      const row = updatedRows[0];
+      if (!row) {
+        throw new GmailError("gmail_account_not_found");
+      }
+      return this.toAccount(row);
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw new GmailError("gmail_account_already_linked");
+      }
+      throw error;
     }
   }
 
@@ -175,257 +386,6 @@ export class GmailService {
     return row ? this.toAccount(row) : null;
   }
 
-  private async begin(
-    bindings: AuthBindings,
-    userId: string,
-    purpose: GmailOauthPurpose,
-    gmailAccountId: string | null,
-  ): Promise<{ authorizationUrl: string; browserToken: string }> {
-    const request = await this.oauth.createAuthorizationRequest(bindings);
-    const browserToken = randomBase64Url();
-    const browserHash = await sha256Hex(browserToken);
-    await this.flows.deleteExpired(bindings);
-    await this.flows.create(bindings, {
-      userId,
-      gmailAccountId,
-      purpose,
-      stateHash: request.stateHash,
-      browserHash,
-      nonce: request.nonce,
-      codeVerifier: request.codeVerifier,
-      expiresAt: request.expiresAt,
-    });
-
-    return {
-      authorizationUrl: request.authorizationUrl,
-      browserToken,
-    };
-  }
-
-  async beginConnect(
-    bindings: AuthBindings,
-    userId: string,
-  ): Promise<{ authorizationUrl: string; browserToken: string }> {
-    return this.begin(bindings, userId, "connect", null);
-  }
-
-  async beginReconnect(
-    bindings: AuthBindings,
-    userId: string,
-    accountId: string,
-  ): Promise<{ authorizationUrl: string; browserToken: string }> {
-    const existing = await this.findRow(bindings, userId, accountId);
-    if (!existing) {
-      throw new GmailError("gmail_account_not_found");
-    }
-    return this.begin(bindings, userId, "reconnect", accountId);
-  }
-
-  private async createAccount(
-    bindings: AuthBindings,
-    userId: string,
-    identity: GmailIdentity,
-  ): Promise<GmailAccount> {
-    const db = this.db(bindings);
-    const existing = await db
-      .select({ id: gmailCredentials.id })
-      .from(gmailCredentials)
-      .where(eq(gmailCredentials.googleSub, identity.googleSub))
-      .limit(1);
-    if (existing.length > 0) {
-      throw new GmailError("gmail_account_already_linked");
-    }
-
-    const accountId = crypto.randomUUID();
-    const now = Date.now();
-    const refreshTokenEnc = await this.encryptToken(
-      bindings,
-      accountId,
-      identity.refreshToken,
-    );
-
-    try {
-      const rows = await db
-        .insert(gmailCredentials)
-        .values({
-          id: accountId,
-          userId,
-          googleSub: identity.googleSub,
-          gmailAddress: identity.gmailAddress,
-          refreshTokenEnc,
-          createdAt: now,
-          updatedAt: now,
-        })
-        .returning();
-      const row = rows[0];
-      if (!row) {
-        throw new Error("Gmail account insert returned no row");
-      }
-      return this.toAccount(row);
-    } catch (error) {
-      if (isUniqueViolation(error)) {
-        throw new GmailError("gmail_account_already_linked");
-      }
-      throw error;
-    }
-  }
-
-  private async reconnectAccount(
-    bindings: AuthBindings,
-    userId: string,
-    accountId: string,
-    identity: GmailIdentity,
-  ): Promise<GmailAccount> {
-    const existing = await this.findRow(bindings, userId, accountId);
-    if (!existing) {
-      throw new GmailError("gmail_account_not_found");
-    }
-
-    const db = this.db(bindings);
-    const conflicts = await db
-      .select({ id: gmailCredentials.id })
-      .from(gmailCredentials)
-      .where(
-        and(
-          eq(gmailCredentials.googleSub, identity.googleSub),
-          ne(gmailCredentials.id, accountId),
-        ),
-      )
-      .limit(1);
-    if (conflicts.length > 0) {
-      throw new GmailError("gmail_account_already_linked");
-    }
-
-    const refreshTokenEnc = await this.encryptToken(
-      bindings,
-      accountId,
-      identity.refreshToken,
-    );
-    const previousSource = gmailSource(existing.googleSub);
-    const nextSource = gmailSource(identity.googleSub);
-    const changedMailbox = existing.googleSub !== identity.googleSub;
-
-    if (changedMailbox) {
-      const previousRefreshToken = await this.decryptToken(
-        bindings,
-        accountId,
-        existing.refreshTokenEnc,
-      );
-      await this.revoke(bindings, previousRefreshToken);
-    }
-
-    const changes = {
-      googleSub: identity.googleSub,
-      gmailAddress: identity.gmailAddress,
-      refreshTokenEnc,
-      updatedAt: Date.now(),
-    };
-
-    try {
-      if (!changedMailbox) {
-        const rows = await db
-          .update(gmailCredentials)
-          .set(changes)
-          .where(
-            and(
-              eq(gmailCredentials.id, accountId),
-              eq(gmailCredentials.userId, userId),
-            ),
-          )
-          .returning();
-        const row = rows[0];
-        if (!row) {
-          throw new GmailError("gmail_account_not_found");
-        }
-        return this.toAccount(row);
-      }
-
-      const [updatedRows] = await db.batch([
-        db
-          .update(gmailCredentials)
-          .set(changes)
-          .where(
-            and(
-              eq(gmailCredentials.id, accountId),
-              eq(gmailCredentials.userId, userId),
-            ),
-          )
-          .returning(),
-        db
-          .delete(syncState)
-          .where(
-            and(
-              eq(syncState.userId, userId),
-              eq(syncState.source, previousSource),
-            ),
-          ),
-        db
-          .delete(syncState)
-          .where(
-            and(
-              eq(syncState.userId, userId),
-              eq(syncState.source, nextSource),
-            ),
-          ),
-      ]);
-      const row = updatedRows[0];
-      if (!row) {
-        throw new GmailError("gmail_account_not_found");
-      }
-      return this.toAccount(row);
-    } catch (error) {
-      if (isUniqueViolation(error)) {
-        throw new GmailError("gmail_account_already_linked");
-      }
-      throw error;
-    }
-  }
-
-  async completeOAuth(
-    bindings: AuthBindings,
-    input: {
-      code: string;
-      state: string;
-      browserToken: string | undefined;
-    },
-  ): Promise<{ account: GmailAccount; created: boolean }> {
-    const flow = await this.flows.consume(
-      bindings,
-      input.state,
-      input.browserToken,
-    );
-    if (!flow) {
-      throw new GmailError("invalid_gmail_oauth_state");
-    }
-
-    const identity = await this.oauth.authenticateCallback(bindings, {
-      code: input.code,
-      state: input.state,
-      codeVerifier: flow.codeVerifier,
-      expectedNonce: flow.nonce,
-    });
-
-    if (flow.purpose === "connect") {
-      const account = await this.createAccount(
-        bindings,
-        flow.userId,
-        identity,
-      );
-      return { account, created: true };
-    }
-
-    if (!flow.gmailAccountId) {
-      throw new GmailError("invalid_gmail_oauth_state");
-    }
-    const account = await this.reconnectAccount(
-      bindings,
-      flow.userId,
-      flow.gmailAccountId,
-      identity,
-    );
-    return { account, created: false };
-  }
-
   async disconnect(
     bindings: AuthBindings,
     userId: string,
@@ -436,29 +396,14 @@ export class GmailService {
       throw new GmailError("gmail_account_not_found");
     }
 
-    const refreshToken = await this.decryptToken(
-      bindings,
-      accountId,
-      existing.refreshTokenEnc,
-    );
-    await this.revoke(bindings, refreshToken);
-
     const db = this.db(bindings);
     await db.batch([
-      db
-        .delete(gmailOauthFlowStates)
-        .where(
-          and(
-            eq(gmailOauthFlowStates.userId, userId),
-            eq(gmailOauthFlowStates.gmailAccountId, accountId),
-          ),
-        ),
       db
         .delete(syncState)
         .where(
           and(
             eq(syncState.userId, userId),
-            eq(syncState.source, gmailSource(existing.googleSub)),
+            eq(syncState.source, gmailSource(existing.gmailAddress)),
           ),
         ),
       db
@@ -470,5 +415,496 @@ export class GmailService {
           ),
         ),
     ]);
+  }
+
+  async fetchAll(bindings: AuthBindings): Promise<GmailFetchSummary> {
+    const owner = await this.fetchLock.acquire(bindings);
+    if (owner === null) {
+      return { accounts: 0, messages: 0, failed: 0, lockSkipped: true };
+    }
+
+    try {
+      return await this.fetchAllUnlocked(bindings);
+    } finally {
+      await this.fetchLock.release(bindings, owner);
+    }
+  }
+
+  private async fetchAllUnlocked(
+    bindings: AuthBindings,
+  ): Promise<GmailFetchSummary> {
+    const rows = await this.db(bindings)
+      .select()
+      .from(gmailCredentials)
+      .orderBy(asc(gmailCredentials.createdAt), asc(gmailCredentials.id));
+
+    let accounts = 0;
+    let messages = 0;
+    let failed = 0;
+
+    for (const row of rows) {
+      const appPasswordEnc = row.appPasswordEnc;
+      accounts += 1;
+      try {
+        const result = await this.fetchAccount(bindings, row, appPasswordEnc);
+        messages += result.messages;
+        if (result.failed) {
+          failed += 1;
+        }
+      } catch {
+        failed += 1;
+      }
+    }
+
+    return { accounts, messages, failed, lockSkipped: false };
+  }
+
+  private async fetchAccount(
+    bindings: AuthBindings,
+    row: GmailCredentialRow,
+    appPasswordEnc: string,
+  ): Promise<AccountFetchResult> {
+    const appPassword = await this.decryptAppPassword(
+      bindings,
+      row.id,
+      appPasswordEnc,
+    );
+    const source = gmailSource(row.gmailAddress);
+    let messages = await this.retryFailedRows(bindings, row, source);
+
+    let cursor = await this.readCursor(bindings, row.userId, source);
+    for (;;) {
+      const batch = await this.fetchBatch(
+        bindings,
+        row.gmailAddress,
+        appPassword,
+        cursor,
+      );
+
+      if (batch.messages.length === 0) {
+        const drained: ImapCursor = {
+          uidValidity: batch.uidValidity,
+          lastUid: batch.scannedThroughUid,
+        };
+        if (
+          cursor === null ||
+          cursor.uidValidity !== drained.uidValidity ||
+          drained.lastUid > cursor.lastUid
+        ) {
+          await this.saveCursor(bindings, row.userId, source, drained);
+        }
+        return { messages, failed: false };
+      }
+
+      let handled = 0;
+      for (const message of batch.messages) {
+        if (
+          cursor !== null &&
+          cursor.uidValidity === batch.uidValidity &&
+          message.uid <= cursor.lastUid
+        ) {
+          continue;
+        }
+
+        const outcome = await this.ingest(
+          bindings,
+          row,
+          source,
+          batch.uidValidity,
+          message.uid,
+          message.rawEmail,
+        );
+        if (outcome.counted) {
+          messages += 1;
+        }
+        if (!outcome.advancing) {
+          return { messages, failed: true };
+        }
+
+        handled += 1;
+        cursor = { uidValidity: batch.uidValidity, lastUid: message.uid };
+        await this.saveCursor(bindings, row.userId, source, cursor);
+      }
+
+      if (handled === 0 || batch.messages.length < FETCH_LIMIT) {
+        return { messages, failed: false };
+      }
+    }
+  }
+
+  private async fetchBatch(
+    bindings: AuthBindings,
+    email: string,
+    appPassword: string,
+    cursor: ImapCursor | null,
+  ): Promise<ImapFetchBatch> {
+    try {
+      return await this.imap.fetchBatch(email, appPassword, cursor, {
+        senderDomain: SENDER_DOMAIN,
+        limit: FETCH_LIMIT,
+      });
+    } catch (error) {
+      this.throwImapError(error);
+    }
+  }
+
+  private async readCursor(
+    bindings: AuthBindings,
+    userId: string,
+    source: string,
+  ): Promise<ImapCursor | null> {
+    const rows = await this.db(bindings)
+      .select({ cursor: syncState.cursor })
+      .from(syncState)
+      .where(and(eq(syncState.userId, userId), eq(syncState.source, source)))
+      .limit(1);
+    return readCursor(rows[0]?.cursor ?? null);
+  }
+
+  private async saveCursor(
+    bindings: AuthBindings,
+    userId: string,
+    source: string,
+    cursor: ImapCursor,
+  ): Promise<void> {
+    const now = nowIso();
+    const value = JSON.stringify(cursor);
+    await this.db(bindings)
+      .insert(syncState)
+      .values({ userId, source, cursor: value, updatedAt: now })
+      .onConflictDoUpdate({
+        target: [syncState.userId, syncState.source],
+        set: { cursor: value, updatedAt: now },
+      });
+  }
+
+  private async retryFailedRows(
+    bindings: AuthBindings,
+    row: GmailCredentialRow,
+    source: string,
+  ): Promise<number> {
+    const rows = await this.db(bindings)
+      .select()
+      .from(rawEvents)
+      .where(
+        and(
+          eq(rawEvents.userId, row.userId),
+          eq(rawEvents.source, source),
+          eq(rawEvents.status, "failed"),
+          ne(rawEvents.errorReason, "bca_email_not_transaction"),
+          isNotNull(rawEvents.rawEmail),
+        ),
+      )
+      .orderBy(asc(rawEvents.createdAt), asc(rawEvents.id));
+
+    let parsed = 0;
+    for (const failed of rows) {
+      try {
+        if (await this.processStoredRaw(bindings, failed)) {
+          parsed += 1;
+        }
+      } catch {
+        await this.markFailed(bindings, failed.id, "bca_email_parse_failed");
+      }
+    }
+    return parsed;
+  }
+
+  private async processStoredRaw(
+    bindings: AuthBindings,
+    stored: RawEventRow,
+  ): Promise<boolean> {
+    const ciphertext = stored.rawEmail;
+    if (ciphertext === null) {
+      return false;
+    }
+
+    let rawEmail: string;
+    try {
+      rawEmail = await decryptSecret(
+        ciphertext,
+        bindings.GMAIL_TOKEN_ENCRYPTION_KEY,
+        `gmail-raw-event:${stored.id}`,
+      );
+    } catch (error) {
+      if (!(error instanceof EncryptionError)) {
+        throw error;
+      }
+      await this.markFailed(bindings, stored.id, "raw_email_encryption_failed");
+      return false;
+    }
+
+    let transaction: BcaTransaction | null;
+    try {
+      transaction = this.parser.parse(rawEmail);
+    } catch (error) {
+      if (!(error instanceof BcaEmailParseError)) {
+        throw error;
+      }
+      await this.markFailed(bindings, stored.id, "bca_email_parse_failed");
+      return false;
+    }
+    if (transaction === null) {
+      await this.markFailed(bindings, stored.id, "bca_email_not_transaction");
+      return false;
+    }
+
+    const saved = await this.storeTransaction(
+      bindings,
+      stored.userId,
+      stored.id,
+      transaction,
+    );
+    if (!saved) {
+      await this.markFailed(bindings, stored.id, "transaction_store_failed");
+      return false;
+    }
+
+    await this.markParsed(bindings, stored.id);
+    return true;
+  }
+
+  private async ingest(
+    bindings: AuthBindings,
+    row: GmailCredentialRow,
+    source: string,
+    uidValidity: number,
+    uid: number,
+    rawEmail: string,
+  ): Promise<IngestOutcome> {
+    const externalId = `${uidValidity}:${uid}`;
+    const db = this.db(bindings);
+    const existingRows = await db
+      .select()
+      .from(rawEvents)
+      .where(
+        and(
+          eq(rawEvents.userId, row.userId),
+          eq(rawEvents.source, source),
+          eq(rawEvents.externalId, externalId),
+        ),
+      )
+      .limit(1);
+    const existing = existingRows[0];
+    if (existing) {
+      if (existing.status === "parsed" || existing.rawEmail === null) {
+        return { counted: false, advancing: true };
+      }
+      const parsed = await this.processStoredRaw(bindings, existing);
+      return { counted: parsed, advancing: true };
+    }
+
+    let transaction: BcaTransaction | null;
+    try {
+      transaction = this.parser.parse(rawEmail);
+    } catch (error) {
+      if (!(error instanceof BcaEmailParseError)) {
+        throw error;
+      }
+      await this.insertRawEvent(bindings, {
+        userId: row.userId,
+        source,
+        externalId,
+        rawEmail,
+        receivedAt: nowIso(),
+        errorReason: "bca_email_parse_failed",
+      });
+      return { counted: false, advancing: true };
+    }
+    if (transaction === null) {
+      return { counted: false, advancing: true };
+    }
+
+    let stored: StoredRawEvent;
+    try {
+      stored = await this.insertRawEvent(bindings, {
+        userId: row.userId,
+        source,
+        externalId,
+        rawEmail,
+        receivedAt: transaction.receivedAt,
+        errorReason: null,
+      });
+    } catch (error) {
+      if (!isUniqueViolation(error)) {
+        return { counted: false, advancing: false };
+      }
+      const racedRows = await db
+        .select()
+        .from(rawEvents)
+        .where(
+          and(
+            eq(rawEvents.userId, row.userId),
+            eq(rawEvents.source, source),
+            eq(rawEvents.externalId, externalId),
+          ),
+        )
+        .limit(1);
+      const raced = racedRows[0];
+      if (!raced) {
+        return { counted: false, advancing: false };
+      }
+      if (raced.status === "parsed" || raced.rawEmail === null) {
+        return { counted: false, advancing: true };
+      }
+      const parsed = await this.processStoredRaw(bindings, raced);
+      return { counted: parsed, advancing: true };
+    }
+
+    const saved = await this.storeTransaction(
+      bindings,
+      row.userId,
+      stored.id,
+      transaction,
+    );
+    if (!saved) {
+      await this.markFailed(
+        bindings,
+        stored.id,
+        "transaction_store_failed",
+      );
+    } else {
+      await this.markParsed(bindings, stored.id);
+    }
+
+    return { counted: saved, advancing: true };
+  }
+
+  private async insertRawEvent(
+    bindings: AuthBindings,
+    params: {
+      userId: string;
+      source: string;
+      externalId: string;
+      rawEmail: string;
+      receivedAt: string;
+      errorReason: string | null;
+    },
+  ): Promise<StoredRawEvent> {
+    const id = crypto.randomUUID();
+    const encrypted = await this.encryptRawEmail(bindings, id, params.rawEmail);
+    const status = params.errorReason === null ? "received" : "failed";
+
+    await this.db(bindings)
+      .insert(rawEvents)
+      .values({
+        id,
+        userId: params.userId,
+        source: params.source,
+        externalId: params.externalId,
+        receivedAt: params.receivedAt,
+        rawEmail: encrypted,
+        status,
+        parserVersion: null,
+        errorReason: params.errorReason,
+        processedAt: null,
+        createdAt: nowIso(),
+      });
+
+    return { id };
+  }
+
+  private async encryptRawEmail(
+    bindings: AuthBindings,
+    rawEventId: string,
+    rawEmail: string,
+  ): Promise<string> {
+    return await encryptSecret(
+      rawEmail,
+      bindings.GMAIL_TOKEN_ENCRYPTION_KEY,
+      `gmail-raw-event:${rawEventId}`,
+    );
+  }
+
+  private async markParsed(
+    bindings: AuthBindings,
+    rawEventId: string,
+  ): Promise<void> {
+    await this.db(bindings)
+      .update(rawEvents)
+      .set({
+        status: "parsed",
+        parserVersion: BCA_PARSER_VERSION,
+        errorReason: null,
+        processedAt: nowIso(),
+      })
+      .where(eq(rawEvents.id, rawEventId));
+  }
+
+  private async markFailed(
+    bindings: AuthBindings,
+    rawEventId: string,
+    errorReason: string,
+  ): Promise<void> {
+    await this.db(bindings)
+      .update(rawEvents)
+      .set({
+        status: "failed",
+        parserVersion: null,
+        errorReason,
+        processedAt: null,
+      })
+      .where(eq(rawEvents.id, rawEventId));
+  }
+
+  private async storeTransaction(
+    bindings: AuthBindings,
+    userId: string,
+    rawEventId: string,
+    transaction: BcaTransaction,
+  ): Promise<boolean> {
+    const db = this.db(bindings);
+    const duplicates = await db
+      .select({ id: transactions.id })
+      .from(transactions)
+      .where(
+        and(
+          eq(transactions.userId, userId),
+          eq(transactions.externalRef, transaction.externalRef),
+        ),
+      )
+      .limit(1);
+    if (duplicates.length > 0) {
+      return true;
+    }
+
+    const linked = await db
+      .select({ id: transactions.id })
+      .from(transactions)
+      .where(eq(transactions.rawEventId, rawEventId))
+      .limit(1);
+    if (linked.length > 0) {
+      return true;
+    }
+
+    const now = nowIso();
+    try {
+      await db.insert(transactions).values({
+        id: crypto.randomUUID(),
+        userId,
+        categoryId: null,
+        rawEventId,
+        incomeScheduleId: null,
+        kind: transaction.kind,
+        amount: transaction.amount,
+        currency: transaction.currency,
+        description: transaction.description,
+        merchant: transaction.merchant,
+        postedAt: transaction.postedAt,
+        origin: "gmail",
+        externalRef: transaction.externalRef,
+        scheduledFor: null,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      });
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        return true;
+      }
+      return false;
+    }
+
+    return true;
   }
 }

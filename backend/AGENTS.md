@@ -11,9 +11,11 @@ For the planned BCA Gmail import, `../bca-expense.eml` is the expense email exam
 ## Architecture & Data Flow
 
 - `src/index.ts` is the sole Worker entrypoint. It default-exports `createApp()`.
-- `src/app.ts` is the composition root. It constructs dependencies manually and registers middleware, routes, and Scalar.
+- `src/app.ts` is the composition root. It constructs `AppModule`, registers middleware and error handlers, and mounts Scalar.
+- `src/app.module.ts` constructs feature modules and registers their endpoints plus the root health route.
+- `src/modules/gmail/services/gmail-fetch-lock.service.ts` serializes scheduled Gmail fetches with a singleton D1 lease. Abandoned leases expire after 16 minutes.
 - `src/docs/index.ts` composes a static OpenAPI 3.1 document. Scalar serves `/docs` and `/docs/openapi.json`; routes do not generate the document.
-- `src/libs/app-env.ts` declares only `Bindings.DB`. Source code does not read D1 yet.
+- `src/types/app-env.types.ts` declares Worker bindings and request variables. Source code reads D1 through the injected database factory.
 
 ## Key Directories
 
@@ -21,8 +23,9 @@ For the planned BCA Gmail import, `../bca-expense.eml` is the expense email exam
 |---|---|
 | `src/modules/<feature>/` | Feature routes, controllers, `<feature>.dto.ts` Zod schemas, services, and additional flows under `services/`. Currently `auth/`. |
 | `src/constants/` | Shared constants used across the project, grouped by context in `<context>.constants.ts`. |
+| `src/types/` | Type declarations shared across the project, grouped by context in `<context>.types.ts`. |
 | `src/middlewares/` | Hono middleware. |
-| `src/libs/` | Types and utilities, including `AppEnv`. |
+| `src/libs/` | Utilities and module-owned helpers. |
 | `src/docs/` | Static OpenAPI documents grouped by endpoint module. |
 | `database/schema/` | Drizzle tables named `*.schema.ts`. |
 | `database/migrations/` | Generated SQL migrations. Currently empty except `.gitkeep`. |
@@ -47,10 +50,11 @@ No build, test, lint, or format script exists. Typecheck uses `tsc --noEmit`. Re
 ## Code Conventions & Common Patterns
 
 - **Formatting:** Use 2-space indentation, double quotes, semicolons, and trailing commas. No formatter is configured.
-- **Naming:** Use kebab-case filenames with role suffixes such as `.module.ts`, `.controller.ts`, `.dto.ts`, `.service.ts`, `.docs.ts`, and `.constants.ts`. Use PascalCase for classes, camelCase for functions and methods, and upper snake case for constants.
+- **Naming:** Use kebab-case filenames with role suffixes such as `.module.ts`, `.controller.ts`, `.dto.ts`, `.service.ts`, `.docs.ts`, `.constants.ts`, and `.types.ts`. Use PascalCase for classes, camelCase for functions and methods, and upper snake case for constants.
 - **Modules:** Modules register routes. Controllers validate input and return HTTP responses. Services own business logic. Put additional flows in `services/`.
 - **DTOs:** Define feature DTO schemas in `src/modules/<feature>/<feature>.dto.ts` using Zod. Export the schemas and inferred TypeScript types; controllers and services import them instead of declaring schemas inline.
 - **Constants:** Put constants shared across modules in `src/constants/<context>.constants.ts`. Use upper snake case names. Keep module-private constants with their owning module.
+- **Types:** Put project-wide type declarations in `src/types/<context>.types.ts`. Keep feature- or utility-owned types with their owning module, even when another module imports them.
 - **Dependency injection:** Construct dependencies in `src/app.ts` and inject them through `private readonly` constructor properties. Do not add a container, decorators, base classes, or repositories without a concrete need.
 - **Responses:** Use `apiResponse` from `src/libs/response.lib.ts` for every JSON API response. The body must be `{ code, message, data }`: `code` is the numeric HTTP status, `message` is a human-readable message, and `data` is an object, array, detailed error, or `null`. Do not return ad-hoc `c.json` payloads. Scalar HTML and OpenAPI documents are exempt.
 - **HTTP statuses:** Use `StatusCodes.*` from `http-status-codes` for application HTTP statuses. Do not hardcode numeric status codes in controllers, middleware, services, or error classes.
@@ -64,12 +68,14 @@ No build, test, lint, or format script exists. Typecheck uses `tsc --noEmit`. Re
 | Path | Role |
 |---|---|
 | `src/index.ts` | Worker entrypoint. |
-| `src/app.ts` | Composition root, root route, middleware, and Scalar mount. |
+| `src/app.ts` | Composition root, middleware, error handlers, and Scalar mount. |
+| `src/app.module.ts` | Feature module construction and endpoint registration. |
+| `src/modules/gmail/services/gmail-fetch-lock.service.ts` | Atomic D1 lease for scheduled Gmail fetches. |
 | `src/modules/auth/auth.controller.ts` | Auth validation and HTTP responses. |
 | `src/modules/auth/auth.dto.ts` | Auth Zod DTO schemas and inferred types. |
 | `src/constants/auth.constants.ts` | Shared auth endpoints, cookie names, and TTL constants. |
 | `src/libs/response.lib.ts` | Shared `{ code, message, data }` response envelope helper. |
-| `src/libs/app-env.ts` | Worker binding types. |
+| `src/types/app-env.types.ts` | Worker binding and request environment types. |
 | `src/docs/index.ts` | OpenAPI document composition. |
 | `database/client.ts` | Typed D1 client factory and schema registration. |
 | `database/database-config.ts` | Drizzle Kit schema and migration paths. |

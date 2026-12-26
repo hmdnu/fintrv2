@@ -2,7 +2,6 @@ import { sql } from "drizzle-orm";
 import {
   check,
   index,
-  integer,
   sqliteTable,
   text,
   uniqueIndex,
@@ -18,9 +17,9 @@ export const categories = sqliteTable(
       .references(() => users.id, { onDelete: "restrict" }),
     name: text("name").notNull(),
     kind: text("kind").notNull(),
-    createdAt: integer("created_at").notNull(),
-    updatedAt: integer("updated_at").notNull(),
-    deletedAt: integer("deleted_at"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+    deletedAt: text("deleted_at"),
   },
   (table) => [
     uniqueIndex("categories_user_name_active_unique")
@@ -29,9 +28,6 @@ export const categories = sqliteTable(
     index("categories_user_kind_active_idx")
       .on(table.userId, table.kind)
       .where(sql`${table.deletedAt} is null`),
-    check(
-      "categories_kind_check",
-      sql`${table.kind} in ('income', 'expense')`,
-    ),
+    check("categories_kind_check", sql`${table.kind} in ('income', 'expense')`),
   ],
 );

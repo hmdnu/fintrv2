@@ -36,6 +36,48 @@
       "when": 1798201371989,
       "tag": "0004_early_nightcrawler",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1798241491116,
+      "tag": "0005_handy_guardian",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1798241497043,
+      "tag": "0006_iso_timestamp_data",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1798272451440,
+      "tag": "0007_lucky_fixer",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1798272459234,
+      "tag": "0008_gmail_imap_data",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1798273211976,
+      "tag": "0009_worthless_shatterstar",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1798276197439,
+      "tag": "0010_round_leo",
+      "breakpoints": true
     }
   ]
 }

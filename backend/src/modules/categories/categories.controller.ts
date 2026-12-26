@@ -1,6 +1,6 @@
 import type { Context } from "hono";
 import { StatusCodes } from "http-status-codes";
-import type { AppEnv } from "../../libs/app-env";
+import type { AppEnv } from "../../types/app-env.types";
 import { apiResponse } from "../../libs/response.lib";
 import {
   categoryParamsSchema,

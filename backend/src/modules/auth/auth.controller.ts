@@ -2,7 +2,7 @@ import { getCookie, setCookie } from "hono/cookie";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { StatusCodes } from "http-status-codes";
-import type { AppEnv } from "../../libs/app-env";
+import type { AppEnv } from "../../types/app-env.types";
 import { AuthError } from "../../libs/auth.lib";
 import {
   OAUTH_BROWSER_COOKIE_NAME,

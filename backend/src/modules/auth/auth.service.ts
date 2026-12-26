@@ -1,5 +1,5 @@
 import { StatusCodes } from "http-status-codes";
-import type { AuthBindings } from "../../libs/app-env";
+import type { AuthBindings } from "../../types/app-env.types";
 import {
   AuthError,
   randomBase64Url,

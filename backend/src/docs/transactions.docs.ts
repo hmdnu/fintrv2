@@ -13,6 +13,11 @@ const transactionKindSchema = {
   enum: ["income", "expense"],
 } satisfies SchemaObject;
 
+const transactionOriginSchema = {
+  type: "string",
+  enum: ["manual", "gmail", "scheduled"],
+} satisfies SchemaObject;
+
 const currencySchema = {
   type: "string",
   pattern: "^[A-Z]{3}$",
@@ -70,7 +75,7 @@ const transactionSchema = {
     description: descriptionSchema,
     merchant: merchantSchema,
     postedAt: dateTimeSchema,
-    origin: { type: "string", enum: ["manual"] },
+    origin: transactionOriginSchema,
     createdAt: dateTimeSchema,
     updatedAt: dateTimeSchema,
   },
@@ -136,6 +141,7 @@ const transactionErrorDataSchema = {
       type: "string",
       enum: [
         "transaction_not_found",
+        "transaction_read_only",
         "invalid_category",
         "category_kind_mismatch",
       ],
@@ -180,7 +186,7 @@ const offsetParameter = {
 export const transactionsDocs = {
   tag: {
     name: "transactions",
-    description: "Manual income and expense entries.",
+    description: "Income and expense entries, including imported transactions.",
   },
   paths: {
     "/transactions": {
@@ -215,12 +221,12 @@ export const transactionsDocs = {
       get: {
         tags: ["transactions"],
         operationId: "listTransactions",
-        summary: "List manual transactions",
+        summary: "List transactions",
         security: [{ cookieAuth: [] }],
         parameters: [limitParameter, offsetParameter],
         responses: {
           "200": {
-            description: "Paginated manual transactions.",
+            description: "Paginated transactions.",
             content: json(transactionListResponseSchema),
           },
           "400": {
@@ -242,7 +248,7 @@ export const transactionsDocs = {
       get: {
         tags: ["transactions"],
         operationId: "getTransaction",
-        summary: "Get a manual transaction",
+        summary: "Get a transaction",
         security: [{ cookieAuth: [] }],
         parameters: [transactionIdParameter],
         responses: {
@@ -295,6 +301,11 @@ export const transactionsDocs = {
             description: "Transaction not found.",
             content: json(errorResponseSchema),
           },
+          "409": {
+            description:
+              "Transaction is read-only because it has a gmail or scheduled origin.",
+            content: json(errorResponseSchema),
+          },
           "500": {
             description: "Unexpected error.",
             content: json(errorResponseSchema),
@@ -322,6 +333,11 @@ export const transactionsDocs = {
           },
           "404": {
             description: "Transaction not found.",
+            content: json(errorResponseSchema),
+          },
+          "409": {
+            description:
+              "Transaction is read-only because it has a gmail or scheduled origin.",
             content: json(errorResponseSchema),
           },
           "500": {

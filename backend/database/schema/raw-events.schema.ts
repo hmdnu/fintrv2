@@ -2,7 +2,6 @@ import { sql } from "drizzle-orm";
 import {
   check,
   index,
-  integer,
   sqliteTable,
   text,
   uniqueIndex,
@@ -18,13 +17,13 @@ export const rawEvents = sqliteTable(
       .references(() => users.id, { onDelete: "restrict" }),
     source: text("source").notNull().default("bca"),
     externalId: text("external_id").notNull(),
-    receivedAt: integer("received_at").notNull(),
+    receivedAt: text("received_at").notNull(),
     rawEmail: text("raw_email"),
     status: text("status").notNull().default("received"),
     parserVersion: text("parser_version"),
     errorReason: text("error_reason"),
-    processedAt: integer("processed_at"),
-    createdAt: integer("created_at").notNull(),
+    processedAt: text("processed_at"),
+    createdAt: text("created_at").notNull(),
   },
   (table) => [
     uniqueIndex("raw_events_user_source_external_unique").on(

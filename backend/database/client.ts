@@ -1,7 +1,7 @@
 import { drizzle, type DrizzleD1Database } from "drizzle-orm/d1";
 import { categories } from "./schema/categories.schema";
 import { gmailCredentials } from "./schema/gmail-credentials.schema";
-import { gmailOauthFlowStates } from "./schema/gmail-oauth-flow-states.schema";
+import { gmailFetchLock } from "./schema/gmail-fetch-lock.schema";
 import { incomeSchedules } from "./schema/income-schedules.schema";
 import { oauthFlowStates } from "./schema/oauth-flow-states.schema";
 import { rawEvents } from "./schema/raw-events.schema";
@@ -13,7 +13,7 @@ import { users } from "./schema/users.schema";
 const schema = {
   users,
   gmailCredentials,
-  gmailOauthFlowStates,
+  gmailFetchLock,
   syncState,
   rawEvents,
   categories,

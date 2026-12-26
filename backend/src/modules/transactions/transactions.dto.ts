@@ -10,6 +10,8 @@ const postedAtSchema = z.iso
   .datetime({ offset: true })
   .transform((value) => Date.parse(value));
 
+export const transactionOriginSchema = z.enum(["manual", "gmail", "scheduled"]);
+
 export const transactionParamsSchema = z.object({
   id: z.string().min(1),
 });
@@ -52,3 +54,4 @@ export type UpdateTransactionInput = z.infer<
 export type ListTransactionsQuery = z.infer<
   typeof listTransactionsQuerySchema
 >;
+export type TransactionOrigin = z.infer<typeof transactionOriginSchema>;

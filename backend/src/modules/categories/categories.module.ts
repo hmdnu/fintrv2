@@ -1,5 +1,5 @@
 import type { Hono } from "hono";
-import type { AppEnv } from "../../libs/app-env";
+import type { AppEnv } from "../../types/app-env.types";
 import type { CategoriesController } from "./categories.controller";
 
 export class CategoriesModule {

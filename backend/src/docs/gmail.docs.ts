@@ -8,6 +8,26 @@ import {
   responseEnvelopeSchema,
 } from "./response.docs";
 
+const gmailCredentialsRequestSchema = {
+  type: "object",
+  required: ["email", "appPassword"],
+  properties: {
+    email: {
+      type: "string",
+      format: "email",
+      maxLength: 254,
+      description: "Gmail address. Normalized to lowercase.",
+    },
+    appPassword: {
+      type: "string",
+      minLength: 1,
+      maxLength: 128,
+      writeOnly: true,
+      description: "Google app password used for IMAP authentication.",
+    },
+  },
+} satisfies SchemaObject;
+
 const gmailAccountSchema = {
   type: "object",
   required: ["id", "gmailAddress", "createdAt", "updatedAt"],
@@ -38,14 +58,6 @@ const gmailAccountListDataSchema = {
   },
 } satisfies SchemaObject;
 
-const authorizationDataSchema = {
-  type: "object",
-  required: ["authorizationUrl"],
-  properties: {
-    authorizationUrl: { type: "string", format: "uri" },
-  },
-} satisfies SchemaObject;
-
 const gmailErrorDataSchema = {
   ...errorDataSchema,
   properties: {
@@ -56,14 +68,12 @@ const gmailErrorDataSchema = {
     reason: {
       type: "string",
       enum: [
-        "invalid_gmail_oauth_state",
-        "gmail_refresh_token_missing",
         "gmail_account_not_found",
         "gmail_account_already_linked",
-        "gmail_oauth_not_configured",
+        "gmail_authentication_failed",
+        "gmail_imap_failed",
         "gmail_credential_invalid",
-        "gmail_oauth_failed",
-        "gmail_revocation_failed",
+        "gmail_encryption_not_configured",
       ],
     },
   },
@@ -73,9 +83,6 @@ const gmailAccountResponseSchema =
   responseEnvelopeSchema(gmailAccountDataSchema);
 const gmailAccountListResponseSchema = responseEnvelopeSchema(
   gmailAccountListDataSchema,
-);
-const authorizationResponseSchema = responseEnvelopeSchema(
-  authorizationDataSchema,
 );
 const deleteGmailAccountResponseSchema = responseEnvelopeSchema({
   type: "null",
@@ -93,25 +100,10 @@ const gmailAccountIdParameter = {
   schema: { type: "string", minLength: 1 },
 } satisfies ParameterObject;
 
-const callbackParameters = [
-  {
-    in: "query",
-    name: "code",
-    required: true,
-    schema: { type: "string", minLength: 1 },
-  },
-  {
-    in: "query",
-    name: "state",
-    required: true,
-    schema: { type: "string", minLength: 1 },
-  },
-] satisfies ParameterObject[];
-
 export const gmailDocs = {
   tag: {
     name: "gmail",
-    description: "Gmail account connection and reconnection endpoints.",
+    description: "Gmail IMAP account connection and reconnection endpoints.",
   },
   paths: {
     "/gmail/accounts": {
@@ -139,58 +131,38 @@ export const gmailDocs = {
     "/gmail/accounts/connect": {
       post: {
         tags: ["gmail"],
-        operationId: "startGmailAccountConnection",
-        summary: "Start connecting a Gmail account",
+        operationId: "connectGmailAccount",
+        summary: "Connect a Gmail account with IMAP credentials",
         security: [{ cookieAuth: [] }],
-        responses: {
-          "200": {
-            description: "Google authorization URL created.",
-            content: json(authorizationResponseSchema),
-          },
-          "401": {
-            description: "Missing, invalid, or expired session.",
-            content: json(errorResponseSchema),
-          },
-          "500": {
-            description: "Gmail OAuth is not configured or an unexpected error occurred.",
-            content: json(errorResponseSchema),
-          },
+        requestBody: {
+          required: true,
+          content: json(gmailCredentialsRequestSchema),
         },
-      },
-    },
-    "/gmail/oauth/callback": {
-      get: {
-        tags: ["gmail"],
-        operationId: "completeGmailAccountOAuth",
-        summary: "Complete Gmail account connection or reconnection",
-        parameters: callbackParameters,
         responses: {
           "201": {
             description: "Gmail account connected.",
             content: json(gmailAccountResponseSchema),
           },
-          "200": {
-            description: "Gmail account reconnected.",
-            content: json(gmailAccountResponseSchema),
-          },
           "400": {
-            description: "Invalid callback, OAuth state, or missing refresh token.",
+            description: "Invalid request body.",
             content: json(errorResponseSchema),
           },
-          "404": {
-            description: "Gmail account no longer exists.",
+          "401": {
+            description:
+              "Missing, invalid, or expired session, or Gmail IMAP authentication failed.",
             content: json(errorResponseSchema),
           },
           "409": {
-            description: "Google account is already linked.",
+            description: "Gmail address is already linked.",
             content: json(errorResponseSchema),
           },
           "500": {
-            description: "Gmail OAuth is not configured, credential decryption failed, or an unexpected error occurred.",
+            description:
+              "Gmail credential encryption is not configured or an unexpected error occurred.",
             content: json(errorResponseSchema),
           },
           "502": {
-            description: "Google authentication, profile verification, or token revocation failed.",
+            description: "Gmail IMAP connection failed.",
             content: json(errorResponseSchema),
           },
         },
@@ -242,11 +214,7 @@ export const gmailDocs = {
             content: json(errorResponseSchema),
           },
           "500": {
-            description: "Gmail OAuth is not configured, credential decryption failed, or an unexpected error occurred.",
-            content: json(errorResponseSchema),
-          },
-          "502": {
-            description: "Google token revocation failed.",
+            description: "Unexpected error.",
             content: json(errorResponseSchema),
           },
         },
@@ -255,25 +223,43 @@ export const gmailDocs = {
     "/gmail/accounts/{id}/reconnect": {
       post: {
         tags: ["gmail"],
-        operationId: "startGmailAccountReconnection",
-        summary: "Start reconnecting a Gmail account",
+        operationId: "reconnectGmailAccount",
+        summary: "Reconnect a Gmail account with IMAP credentials",
         security: [{ cookieAuth: [] }],
         parameters: [gmailAccountIdParameter],
+        requestBody: {
+          required: true,
+          content: json(gmailCredentialsRequestSchema),
+        },
         responses: {
           "200": {
-            description: "Google authorization URL created.",
-            content: json(authorizationResponseSchema),
+            description: "Gmail account reconnected.",
+            content: json(gmailAccountResponseSchema),
+          },
+          "400": {
+            description: "Invalid account ID or request body.",
+            content: json(errorResponseSchema),
           },
           "401": {
-            description: "Missing, invalid, or expired session.",
+            description:
+              "Missing, invalid, or expired session, or Gmail IMAP authentication failed.",
             content: json(errorResponseSchema),
           },
           "404": {
             description: "Gmail account not found.",
             content: json(errorResponseSchema),
           },
+          "409": {
+            description: "Gmail address is already linked.",
+            content: json(errorResponseSchema),
+          },
           "500": {
-            description: "Gmail OAuth is not configured or an unexpected error occurred.",
+            description:
+              "Gmail credential encryption is not configured or an unexpected error occurred.",
+            content: json(errorResponseSchema),
+          },
+          "502": {
+            description: "Gmail IMAP connection failed.",
             content: json(errorResponseSchema),
           },
         },

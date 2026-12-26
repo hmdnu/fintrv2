@@ -1,4 +1,4 @@
-import type { PublicUser } from "./auth.lib";
+import type { PublicUser } from "../libs/auth.lib";
 
 export interface AppEnv {
   Bindings: {
@@ -6,9 +6,6 @@ export interface AppEnv {
     GOOGLE_CLIENT_ID: string;
     GOOGLE_CLIENT_SECRET: string;
     GOOGLE_REDIRECT_URI: string;
-    GMAIL_CLIENT_ID: string;
-    GMAIL_CLIENT_SECRET: string;
-    GMAIL_REDIRECT_URI: string;
     GMAIL_TOKEN_ENCRYPTION_KEY: string;
   };
   Variables: {

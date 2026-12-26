@@ -1,7 +1,7 @@
 import { getCookie } from "hono/cookie";
 import type { MiddlewareHandler } from "hono";
 import { StatusCodes } from "http-status-codes";
-import type { AppEnv } from "../libs/app-env";
+import type { AppEnv } from "../types/app-env.types";
 import { SESSION_COOKIE_NAME } from "../constants/auth.constants";
 import { apiResponse } from "../libs/response.lib";
 import type { AuthService } from "../modules/auth/auth.service";
