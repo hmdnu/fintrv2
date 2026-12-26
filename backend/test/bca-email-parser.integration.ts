@@ -2,6 +2,7 @@ import {
   BCA_PARSER_VERSION,
   BcaEmailParseError,
   BcaEmailParser,
+  type BcaParseResult,
   type BcaTransaction,
 } from "../src/modules/gmail/services/bca-email-parser.service";
 
@@ -72,10 +73,115 @@ function labeledEmail(rows: readonly (readonly [string, string])[]): string {
   );
 }
 
+function requireTransactions(email: string, message: string): BcaParseResult {
+  const transactions = parser.parse(email);
+  assert(transactions !== null, `${message}: expected transactions`);
+  assert(transactions.length > 0, `${message}: expected a non-empty result`);
+  return transactions;
+}
+
 function requireTransaction(email: string, message: string): BcaTransaction {
-  const transaction = parser.parse(email);
-  assert(transaction !== null, `${message}: expected a transaction`);
-  return transaction;
+  const transactions = requireTransactions(email, message);
+  expectEqual(transactions.length, 1, `${message}: expected exactly one row`);
+  return transactions[0];
+}
+
+function expectTransactionRows(
+  actual: readonly BcaTransaction[],
+  expected: readonly BcaTransaction[],
+  message: string,
+): void {
+  expectEqual(actual.length, expected.length, `${message}: tuple length`);
+  for (let index = 0; index < expected.length; index += 1) {
+    const actualRow = actual[index];
+    const expectedRow = expected[index];
+    assert(actualRow && expectedRow, `${message}: missing row ${index}`);
+    for (const field of [
+      "kind",
+      "amount",
+      "currency",
+      "merchant",
+      "postedAt",
+      "externalRef",
+      "receivedAt",
+    ] as const) {
+      expectEqual(
+        actualRow[field],
+        expectedRow[field],
+        `${message}: row ${index} ${field}`,
+      );
+    }
+  }
+}
+
+const WALLET_POSTED_AT = "2026-02-05T07:03:09.000Z";
+
+function walletEmail(options: {
+  merchant: string;
+  reference: string;
+  principal?: string;
+  transferType?: string;
+  adminFee?: string;
+  total?: string;
+}): string {
+  const rows: [string, string][] = [
+    ["Status", "Success"],
+    ["Transaction Date", "05 Feb 2026 14:03:09"],
+    [
+      "Transfer Type",
+      options.transferType ?? "Transfer to BCA Virtual Account",
+    ],
+    ["Company/Product Name", options.merchant],
+  ];
+  if (options.principal !== undefined) {
+    rows.push(["Pay Amount", options.principal]);
+  }
+  rows.push(
+    ["Admin Fee", options.adminFee ?? "IDR 1,000.00"],
+    ["Total Payment", options.total ?? "IDR 101,000.00"],
+    ["Reference No.", options.reference],
+  );
+  return labeledEmail(rows);
+}
+
+function expectWalletCase(options: {
+  merchant: string;
+  reference: string;
+  principal: string;
+  amount: number;
+  fee: number | null;
+  feeMerchant?: string;
+}): void {
+  const rows = requireTransactions(
+    walletEmail({
+      merchant: options.merchant,
+      reference: options.reference,
+      principal: options.principal,
+    }),
+    options.reference,
+  );
+  const principal: BcaTransaction = {
+    kind: "transfer",
+    amount: options.amount,
+    currency: "IDR",
+    merchant: options.merchant,
+    postedAt: WALLET_POSTED_AT,
+    externalRef: options.reference,
+    receivedAt: WALLET_POSTED_AT,
+  };
+  const expected: BcaTransaction[] = [principal];
+  if (options.fee !== null) {
+    const feeMerchant = options.feeMerchant;
+    assert(feeMerchant !== undefined, `${options.reference}: missing fee merchant`);
+    expected.push({
+      ...principal,
+      kind: "expense",
+      amount: options.fee,
+      merchant: feeMerchant,
+      externalRef: `${options.reference}:admin-fee`,
+    });
+  }
+  expectTransactionRows(rows, expected, options.reference);
 }
 
 function expectParseError(email: string, message: string): BcaEmailParseError {
@@ -89,17 +195,12 @@ function expectParseError(email: string, message: string): BcaEmailParseError {
 }
 
 function testValidEmail(): void {
-  expectEqual(BCA_PARSER_VERSION, "bca-html-v2", "parser version");
+  expectEqual(BCA_PARSER_VERSION, "bca-html-v3", "parser version");
   const transaction = requireTransaction(VALID_EMAIL, "valid email");
   expectEqual(transaction.kind, "expense", "kind");
   expectEqual(transaction.amount, 125000, "amount");
   expectEqual(transaction.currency, "IDR", "currency");
   expectEqual(transaction.merchant, "PT Synthetic Merchant", "merchant");
-  expectEqual(
-    transaction.description,
-    "PT Synthetic Merchant",
-    "description",
-  );
   expectEqual(transaction.postedAt, "2026-02-05T07:03:09.000Z", "postedAt");
   expectEqual(transaction.externalRef, "123456789012", "externalRef");
   expectEqual(transaction.receivedAt, "2026-02-05T07:03:30.000Z", "receivedAt");
@@ -125,6 +226,7 @@ function testVirtualAccount(): void {
     ]),
     "virtual account",
   );
+  expectEqual(transaction.kind, "expense", "virtual account kind");
   expectEqual(transaction.amount, 101000, "virtual account total");
   expectEqual(transaction.merchant, "Synthetic Biller", "virtual account merchant");
   expectEqual(transaction.externalRef, "VA-SYNTHETIC-001", "virtual account reference");
@@ -321,11 +423,6 @@ function testEntities(): void {
   const transaction = requireTransaction(email, "entity email");
   expectEqual(transaction.amount, 42500, "entity amount");
   expectEqual(transaction.merchant, "PT Synthetic & Co", "entity merchant");
-  expectEqual(
-    transaction.description,
-    "PT Synthetic & Co",
-    "entity description",
-  );
   expectEqual(transaction.externalRef, "123456789", "entity reference");
 }
 
@@ -349,10 +446,89 @@ function testLongMerchant(): void {
   expectParseError(email, "long merchant");
 }
 
+function testGopayWalletTransfers(): void {
+  const cases = [
+    {
+      merchant: "PT GOPAY INDONESIA",
+      principal: "IDR 100,000.00",
+      amount: 100_000,
+    },
+    {
+      merchant: "gopay",
+      principal: "IDR 60,000.00",
+      amount: 60_000,
+    },
+  ] as const;
+  for (const testCase of cases) {
+    expectWalletCase({
+      ...testCase,
+      reference: `GOPAY-${testCase.amount}`,
+      fee: 1_000,
+      feeMerchant: "Gopay admin fee",
+    });
+  }
+}
+
+function testShopeePayWalletTransfers(): void {
+  expectWalletCase({
+    merchant: "ShopeePay",
+    reference: "SHOPEEPAY-50000",
+    principal: "IDR 50,000.00",
+    amount: 50_000,
+    fee: 500,
+    feeMerchant: "ShopeePay admin fee",
+  });
+  expectWalletCase({
+    merchant: "shopee",
+    reference: "SHOPEE-50001",
+    principal: "IDR 50,001.00",
+    amount: 50_001,
+    fee: null,
+  });
+}
+
+function testWalletTransferTypeRequired(): void {
+  const reference = "GOPAY-BANK-TRANSFER";
+  const transaction = requireTransaction(
+    walletEmail({
+      merchant: "Gopay",
+      reference,
+      principal: "IDR 100,000.00",
+      transferType: "Transfer to Bank Synthetic",
+    }),
+    reference,
+  );
+  expectEqual(transaction.kind, "expense", "other transfer type kind");
+  expectEqual(transaction.amount, 101_000, "other transfer type amount");
+  expectEqual(transaction.merchant, "Gopay", "other transfer type merchant");
+  expectEqual(transaction.externalRef, reference, "other transfer type ref");
+}
+
+function testWalletPrincipalRequired(): void {
+  const error = expectParseError(
+    walletEmail({
+      merchant: "ShopeePay",
+      reference: "SHOPEEPAY-AMBIGUOUS-TOTAL",
+      adminFee: "IDR 500.00",
+      total: "IDR 50,500.00",
+    }),
+    "qualifying email without principal",
+  );
+  expectEqual(
+    error.message,
+    "Malformed BCA transaction email",
+    "missing principal error message",
+  );
+}
+
 function main(): void {
   testValidEmail();
   testFailedStatus();
   testVirtualAccount();
+  testGopayWalletTransfers();
+  testShopeePayWalletTransfers();
+  testWalletTransferTypeRequired();
+  testWalletPrincipalRequired();
   testBankTransferFee();
   testZeroFee();
   testTargetAmount();

@@ -1,6 +1,8 @@
 import { SESSION_COOKIE_NAME } from "../constants/auth.constants";
 import type { ScalarDocument } from "./docs.types";
 import { authDocs } from "./auth.docs";
+import { balancesDocs } from "./balances.docs";
+import { cashflowDocs } from "./cashflow.docs";
 import { categoriesDocs } from "./categories.docs";
 import { gmailDocs } from "./gmail.docs";
 import { systemDocs } from "./system.docs";
@@ -15,6 +17,8 @@ export const OPENAPI_DOCUMENT = {
   tags: [
     systemDocs.tag,
     authDocs.tag,
+    balancesDocs.tag,
+    cashflowDocs.tag,
     gmailDocs.tag,
     categoriesDocs.tag,
     transactionsDocs.tag,
@@ -22,6 +26,8 @@ export const OPENAPI_DOCUMENT = {
   paths: {
     ...systemDocs.paths,
     ...authDocs.paths,
+    ...balancesDocs.paths,
+    ...cashflowDocs.paths,
     ...gmailDocs.paths,
     ...categoriesDocs.paths,
     ...transactionsDocs.paths,

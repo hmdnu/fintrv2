@@ -5,10 +5,16 @@ import type {
 import type { DocsModule } from "./docs.types";
 import {
   errorDataSchema,
+  formattedMoneySchema,
   responseEnvelopeSchema,
 } from "./response.docs";
 
 const transactionKindSchema = {
+  type: "string",
+  enum: ["income", "expense", "transfer"],
+} satisfies SchemaObject;
+
+const manualTransactionKindSchema = {
   type: "string",
   enum: ["income", "expense"],
 } satisfies SchemaObject;
@@ -21,12 +27,6 @@ const transactionOriginSchema = {
 const currencySchema = {
   type: "string",
   pattern: "^[A-Z]{3}$",
-} satisfies SchemaObject;
-
-const descriptionSchema = {
-  type: "string",
-  minLength: 1,
-  maxLength: 500,
 } satisfies SchemaObject;
 
 const merchantSchema = {
@@ -58,8 +58,8 @@ const transactionSchema = {
     "categoryId",
     "kind",
     "amount",
+    "amountFormatted",
     "currency",
-    "description",
     "merchant",
     "postedAt",
     "origin",
@@ -71,8 +71,8 @@ const transactionSchema = {
     categoryId: categoryIdSchema,
     kind: transactionKindSchema,
     amount: amountSchema,
+    amountFormatted: formattedMoneySchema,
     currency: currencySchema,
-    description: descriptionSchema,
     merchant: merchantSchema,
     postedAt: dateTimeSchema,
     origin: transactionOriginSchema,
@@ -83,13 +83,12 @@ const transactionSchema = {
 
 const createTransactionRequestSchema = {
   type: "object",
-  required: ["kind", "amount", "description", "postedAt"],
+  required: ["kind", "amount", "postedAt"],
   properties: {
     categoryId: categoryIdSchema,
-    kind: transactionKindSchema,
+    kind: manualTransactionKindSchema,
     amount: amountSchema,
     currency: { ...currencySchema, default: "IDR" },
-    description: descriptionSchema,
     merchant: merchantSchema,
     postedAt: dateTimeSchema,
   },
@@ -100,10 +99,9 @@ const updateTransactionRequestSchema = {
   minProperties: 1,
   properties: {
     categoryId: categoryIdSchema,
-    kind: transactionKindSchema,
+    kind: manualTransactionKindSchema,
     amount: amountSchema,
     currency: currencySchema,
-    description: descriptionSchema,
     merchant: merchantSchema,
     postedAt: dateTimeSchema,
   },
@@ -186,7 +184,7 @@ const offsetParameter = {
 export const transactionsDocs = {
   tag: {
     name: "transactions",
-    description: "Income and expense entries, including imported transactions.",
+    description: "Income, expense, and transfer entries, including imported transactions.",
   },
   paths: {
     "/transactions": {

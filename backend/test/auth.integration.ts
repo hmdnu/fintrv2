@@ -208,6 +208,18 @@ async function main(): Promise<void> {
       "database/migrations/0009_worthless_shatterstar.sql",
     );
     await applyMigration(env.DB, "database/migrations/0010_round_leo.sql");
+    await applyMigration(
+      env.DB,
+      "database/migrations/0011_careless_valkyrie.sql",
+    );
+    await applyMigration(
+      env.DB,
+      "database/migrations/0012_smiling_tattoo.sql",
+    );
+    await applyMigration(
+      env.DB,
+      "database/migrations/0013_confused_stephen_strange.sql",
+    );
 
     stage = "key-generation";
     const { publicKey, privateKey } = await crypto.subtle.generateKey(

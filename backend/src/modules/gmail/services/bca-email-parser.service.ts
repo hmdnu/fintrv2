@@ -1,15 +1,19 @@
-export const BCA_PARSER_VERSION = "bca-html-v2";
+export const BCA_PARSER_VERSION = "bca-html-v3";
 
 export interface BcaTransaction {
-  kind: "expense";
+  kind: "expense" | "transfer";
   amount: number;
   currency: string;
-  description: string;
   merchant: string;
   postedAt: string;
   externalRef: string;
   receivedAt: string;
 }
+
+export type BcaParseResult = readonly [
+  BcaTransaction,
+  ...BcaTransaction[],
+];
 
 export class BcaEmailParseError extends Error {
   readonly code = "bca_email_parse_failed";
@@ -25,7 +29,8 @@ type TransactionField =
   | "transactionDate"
   | "merchant"
   | "amount"
-  | "externalRef";
+  | "externalRef"
+  | "transferType";
 
 interface FieldMatch {
   readonly found: boolean;
@@ -54,6 +59,7 @@ const FIELD_LABELS: Record<TransactionField, readonly string[]> = {
     "Amount",
   ],
   externalRef: ["Reference No."],
+  transferType: ["Transfer Type", "Type of Transaction", "Transaction Type"],
 };
 
 const REQUIRED_FIELDS: readonly TransactionField[] = [
@@ -84,6 +90,15 @@ const TOTAL_AMOUNT_LABELS: Record<string, true> = {
   "Bill Total": true,
   "Total Transfer": true,
 };
+const WALLET_PRINCIPAL_LABELS: readonly string[] = [
+  "Pay Amount",
+  "Transfer Amount",
+  "Target Amount",
+  "Amount",
+];
+const GOPAY_ADMIN_FEE = 1_000;
+const SHOPEEPAY_ADMIN_FEE = 500;
+const SHOPEEPAY_FREE_FEE_THRESHOLD = 50_000;
 const KNOWN_LABELS: readonly string[] = [
   ...Object.values(FIELD_LABELS).flat(),
   ...FEE_LABELS,
@@ -545,7 +560,7 @@ function parseReceivedAt(dateHeader: string | null, postedAt: string): string {
 }
 
 export class BcaEmailParser {
-  parse(rawEmail: string): BcaTransaction | null {
+  parse(rawEmail: string): BcaParseResult | null {
     try {
       return this.parseEmail(rawEmail);
     } catch (error) {
@@ -556,7 +571,7 @@ export class BcaEmailParser {
     }
   }
 
-  private parseEmail(rawEmail: string): BcaTransaction | null {
+  private parseEmail(rawEmail: string): BcaParseResult | null {
     const { units, dateHeader } = extractUnits(rawEmail);
     const matches = {
       status: readFieldValue(units, FIELD_LABELS.status),
@@ -564,6 +579,7 @@ export class BcaEmailParser {
       merchant: readFieldValue(units, FIELD_LABELS.merchant),
       amount: readFieldValue(units, FIELD_LABELS.amount),
       externalRef: readFieldValue(units, FIELD_LABELS.externalRef),
+      transferType: readFieldValue(units, FIELD_LABELS.transferType),
     } satisfies Record<TransactionField, FieldMatch>;
 
     const hasAnyMatch = Object.values(matches).some((match) => match.found);
@@ -596,6 +612,62 @@ export class BcaEmailParser {
 
     readRequired(matches.status);
     const postedAt = parsePostedAt(readRequired(matches.transactionDate));
+    const merchant = readRequired(matches.merchant);
+    const externalRef = readRequired(matches.externalRef);
+    if (merchant.length > 500) {
+      throw new BcaEmailParseError();
+    }
+    const receivedAt = parseReceivedAt(dateHeader, postedAt);
+    const transferType = normalizeWhitespace(
+      matches.transferType.value ?? "",
+    ).toLowerCase();
+
+    if (transferType === "transfer to bca virtual account") {
+      const provider = /\bgopay\b/i.test(merchant)
+        ? "gopay"
+        : /\bshopee(?:pay)?\b/i.test(merchant)
+          ? "shopeepay"
+          : null;
+      if (provider !== null) {
+        const principal = parseAmount(
+          readRequired(readFieldValue(units, WALLET_PRINCIPAL_LABELS)),
+        );
+        const fee =
+          provider === "gopay"
+            ? GOPAY_ADMIN_FEE
+            : principal > SHOPEEPAY_FREE_FEE_THRESHOLD
+              ? 0
+              : SHOPEEPAY_ADMIN_FEE;
+        const principalTransaction: BcaTransaction = {
+          kind: "transfer",
+          amount: principal,
+          currency: "IDR",
+          merchant,
+          postedAt,
+          externalRef,
+          receivedAt,
+        };
+        if (fee === 0) {
+          return [principalTransaction];
+        }
+        return [
+          principalTransaction,
+          {
+            kind: "expense",
+            amount: fee,
+            currency: "IDR",
+            merchant:
+              provider === "gopay"
+                ? "Gopay admin fee"
+                : "ShopeePay admin fee",
+            postedAt,
+            externalRef: `${externalRef}:admin-fee`,
+            receivedAt,
+          },
+        ];
+      }
+    }
+
     const amountMatch = matches.amount;
     const amountLabel = amountMatch.label;
     if (amountLabel === null) {
@@ -611,21 +683,17 @@ export class BcaEmailParser {
     if (!Number.isSafeInteger(amount)) {
       throw new BcaEmailParseError();
     }
-    const merchant = readRequired(matches.merchant);
-    const externalRef = readRequired(matches.externalRef);
-    if (merchant.length > 500) {
-      throw new BcaEmailParseError();
-    }
 
-    return {
-      kind: "expense",
-      amount,
-      currency: "IDR",
-      description: merchant,
-      merchant,
-      postedAt,
-      externalRef,
-      receivedAt: parseReceivedAt(dateHeader, postedAt),
-    };
+    return [
+      {
+        kind: "expense",
+        amount,
+        currency: "IDR",
+        merchant,
+        postedAt,
+        externalRef,
+        receivedAt,
+      },
+    ];
   }
 }

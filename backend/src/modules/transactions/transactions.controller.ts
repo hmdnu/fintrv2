@@ -1,6 +1,7 @@
 import type { Context } from "hono";
 import { StatusCodes } from "http-status-codes";
 import type { AppEnv } from "../../types/app-env.types";
+import { formatMoney } from "../../libs/money.lib";
 import { apiResponse } from "../../libs/response.lib";
 import {
   createTransactionSchema,
@@ -10,11 +11,19 @@ import {
 } from "./transactions.dto";
 import {
   TransactionError,
+  type Transaction,
   type TransactionsService,
 } from "./transactions.service";
 
 export class TransactionsController {
   constructor(private readonly service: TransactionsService) {}
+
+  private presentTransaction(transaction: Transaction) {
+    return {
+      ...transaction,
+      amountFormatted: formatMoney(transaction.amount, transaction.currency),
+    };
+  }
 
   private errorResponse(c: Context<AppEnv>, error: unknown): Response {
     if (!(error instanceof TransactionError)) {
@@ -59,7 +68,7 @@ export class TransactionsController {
         parsed.data,
       );
       return apiResponse(c, StatusCodes.CREATED, "Transaction created", {
-        transaction,
+        transaction: this.presentTransaction(transaction),
       });
     } catch (error) {
       return this.errorResponse(c, error);
@@ -81,7 +90,9 @@ export class TransactionsController {
         parsedQuery.data,
       );
       return apiResponse(c, StatusCodes.OK, "Transactions", {
-        transactions,
+        transactions: transactions.map((transaction) =>
+          this.presentTransaction(transaction),
+        ),
         limit: parsedQuery.data.limit,
         offset: parsedQuery.data.offset,
       });
@@ -109,7 +120,9 @@ export class TransactionsController {
           reason: "transaction_not_found",
         });
       }
-      return apiResponse(c, StatusCodes.OK, "Transaction", { transaction });
+      return apiResponse(c, StatusCodes.OK, "Transaction", {
+        transaction: this.presentTransaction(transaction),
+      });
     } catch (error) {
       return this.errorResponse(c, error);
     }
@@ -139,7 +152,7 @@ export class TransactionsController {
         parsedBody.data,
       );
       return apiResponse(c, StatusCodes.OK, "Transaction updated", {
-        transaction,
+        transaction: this.presentTransaction(transaction),
       });
     } catch (error) {
       return this.errorResponse(c, error);

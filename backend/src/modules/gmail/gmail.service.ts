@@ -1,4 +1,14 @@
-import { and, asc, eq, isNotNull, ne, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  isNotNull,
+  isNull,
+  ne,
+  or,
+  sql,
+} from "drizzle-orm";
+import type { BatchItem } from "drizzle-orm/batch";
 import { createDatabase } from "../../../database/client";
 import { gmailCredentials } from "../../../database/schema/gmail-credentials.schema";
 import { rawEvents } from "../../../database/schema/raw-events.schema";
@@ -14,6 +24,7 @@ import { nowIso } from "../../libs/time.lib";
 import { gmailCredentialsSchema, type GmailCredentialsInput } from "./gmail.dto";
 import { GmailError } from "./gmail-error";
 import {
+  type BcaParseResult,
   type BcaTransaction,
   BcaEmailParseError,
   BcaEmailParser,
@@ -29,9 +40,11 @@ import { GmailFetchLockService } from "./services/gmail-fetch-lock.service";
 
 const SENDER_DOMAIN = "bca.co.id";
 const FETCH_LIMIT = 20;
+const REPLAY_BATCH_SIZE = 50;
 
 type GmailCredentialRow = typeof gmailCredentials.$inferSelect;
 type RawEventRow = typeof rawEvents.$inferSelect;
+type TransactionRow = typeof transactions.$inferSelect;
 
 type StoredRawEvent = {
   readonly id: string;
@@ -456,6 +469,7 @@ export class GmailService {
       }
     }
 
+    await this.replayStoredRows(bindings);
     return { accounts, messages, failed, lockSkipped: false };
   }
 
@@ -610,6 +624,35 @@ export class GmailService {
     return parsed;
   }
 
+  private async replayStoredRows(bindings: AuthBindings): Promise<void> {
+    const rows = await this.db(bindings)
+      .select()
+      .from(rawEvents)
+      .where(
+        and(
+          isNotNull(rawEvents.rawEmail),
+          or(
+            isNull(rawEvents.parserVersion),
+            ne(rawEvents.parserVersion, BCA_PARSER_VERSION),
+          ),
+        ),
+      )
+      .orderBy(asc(rawEvents.createdAt), asc(rawEvents.id))
+      .limit(REPLAY_BATCH_SIZE);
+
+    for (const stored of rows) {
+      try {
+        await this.processStoredRaw(bindings, stored);
+      } catch {
+        await this.markFailed(
+          bindings,
+          stored.id,
+          "bca_email_parse_failed",
+        );
+      }
+    }
+  }
+
   private async processStoredRaw(
     bindings: AuthBindings,
     stored: RawEventRow,
@@ -634,9 +677,9 @@ export class GmailService {
       return false;
     }
 
-    let transaction: BcaTransaction | null;
+    let parsedTransactions: BcaParseResult | null;
     try {
-      transaction = this.parser.parse(rawEmail);
+      parsedTransactions = this.parser.parse(rawEmail);
     } catch (error) {
       if (!(error instanceof BcaEmailParseError)) {
         throw error;
@@ -644,23 +687,21 @@ export class GmailService {
       await this.markFailed(bindings, stored.id, "bca_email_parse_failed");
       return false;
     }
-    if (transaction === null) {
+    if (parsedTransactions === null) {
       await this.markFailed(bindings, stored.id, "bca_email_not_transaction");
       return false;
     }
-
-    const saved = await this.storeTransaction(
+    const saved = await this.syncTransactions(
       bindings,
       stored.userId,
       stored.id,
-      transaction,
+      parsedTransactions,
     );
     if (!saved) {
       await this.markFailed(bindings, stored.id, "transaction_store_failed");
       return false;
     }
 
-    await this.markParsed(bindings, stored.id);
     return true;
   }
 
@@ -694,9 +735,9 @@ export class GmailService {
       return { counted: parsed, advancing: true };
     }
 
-    let transaction: BcaTransaction | null;
+    let parsedTransactions: BcaParseResult | null;
     try {
-      transaction = this.parser.parse(rawEmail);
+      parsedTransactions = this.parser.parse(rawEmail);
     } catch (error) {
       if (!(error instanceof BcaEmailParseError)) {
         throw error;
@@ -711,9 +752,10 @@ export class GmailService {
       });
       return { counted: false, advancing: true };
     }
-    if (transaction === null) {
+    if (parsedTransactions === null) {
       return { counted: false, advancing: true };
     }
+    const receivedAt = parsedTransactions[0].receivedAt;
 
     let stored: StoredRawEvent;
     try {
@@ -722,7 +764,7 @@ export class GmailService {
         source,
         externalId,
         rawEmail,
-        receivedAt: transaction.receivedAt,
+        receivedAt,
         errorReason: null,
       });
     } catch (error) {
@@ -751,11 +793,11 @@ export class GmailService {
       return { counted: parsed, advancing: true };
     }
 
-    const saved = await this.storeTransaction(
+    const saved = await this.syncTransactions(
       bindings,
       row.userId,
       stored.id,
-      transaction,
+      parsedTransactions,
     );
     if (!saved) {
       await this.markFailed(
@@ -763,8 +805,6 @@ export class GmailService {
         stored.id,
         "transaction_store_failed",
       );
-    } else {
-      await this.markParsed(bindings, stored.id);
     }
 
     return { counted: saved, advancing: true };
@@ -795,7 +835,8 @@ export class GmailService {
         receivedAt: params.receivedAt,
         rawEmail: encrypted,
         status,
-        parserVersion: null,
+        parserVersion:
+          params.errorReason === null ? null : BCA_PARSER_VERSION,
         errorReason: params.errorReason,
         processedAt: null,
         createdAt: nowIso(),
@@ -816,21 +857,6 @@ export class GmailService {
     );
   }
 
-  private async markParsed(
-    bindings: AuthBindings,
-    rawEventId: string,
-  ): Promise<void> {
-    await this.db(bindings)
-      .update(rawEvents)
-      .set({
-        status: "parsed",
-        parserVersion: BCA_PARSER_VERSION,
-        errorReason: null,
-        processedAt: nowIso(),
-      })
-      .where(eq(rawEvents.id, rawEventId));
-  }
-
   private async markFailed(
     bindings: AuthBindings,
     rawEventId: string,
@@ -840,71 +866,147 @@ export class GmailService {
       .update(rawEvents)
       .set({
         status: "failed",
-        parserVersion: null,
+        parserVersion: BCA_PARSER_VERSION,
         errorReason,
         processedAt: null,
       })
       .where(eq(rawEvents.id, rawEventId));
   }
 
-  private async storeTransaction(
+  private async syncTransactions(
     bindings: AuthBindings,
     userId: string,
     rawEventId: string,
-    transaction: BcaTransaction,
+    parsed: BcaParseResult,
   ): Promise<boolean> {
     const db = this.db(bindings);
-    const duplicates = await db
-      .select({ id: transactions.id })
-      .from(transactions)
-      .where(
-        and(
-          eq(transactions.userId, userId),
-          eq(transactions.externalRef, transaction.externalRef),
-        ),
-      )
-      .limit(1);
-    if (duplicates.length > 0) {
-      return true;
-    }
-
-    const linked = await db
-      .select({ id: transactions.id })
-      .from(transactions)
-      .where(eq(transactions.rawEventId, rawEventId))
-      .limit(1);
-    if (linked.length > 0) {
-      return true;
-    }
-
-    const now = nowIso();
     try {
-      await db.insert(transactions).values({
-        id: crypto.randomUUID(),
-        userId,
-        categoryId: null,
-        rawEventId,
-        incomeScheduleId: null,
-        kind: transaction.kind,
-        amount: transaction.amount,
-        currency: transaction.currency,
-        description: transaction.description,
-        merchant: transaction.merchant,
-        postedAt: transaction.postedAt,
-        origin: "gmail",
-        externalRef: transaction.externalRef,
-        scheduledFor: null,
-        createdAt: now,
-        updatedAt: now,
-        deletedAt: null,
-      });
-    } catch (error) {
-      if (isUniqueViolation(error)) {
-        return true;
+      const existingRows = await db
+        .select()
+        .from(transactions)
+        .where(eq(transactions.rawEventId, rawEventId));
+      const existingByRef = new Map<string, TransactionRow>();
+      const parsedByRef = new Map<string, BcaTransaction>();
+      for (const row of existingRows) {
+        if (row.externalRef !== null) {
+          existingByRef.set(row.externalRef, row);
+        }
       }
+      for (const transaction of parsed) {
+        parsedByRef.set(transaction.externalRef, transaction);
+      }
+
+      const deletions: BatchItem<"sqlite">[] = [];
+      const updates: BatchItem<"sqlite">[] = [];
+      const insertions: BatchItem<"sqlite">[] = [];
+      for (const row of existingRows) {
+        if (
+          row.externalRef === null ||
+          !parsedByRef.has(row.externalRef)
+        ) {
+          deletions.push(
+            db
+              .delete(transactions)
+              .where(
+                and(
+                  eq(transactions.id, row.id),
+                  eq(transactions.rawEventId, rawEventId),
+                ),
+              ),
+          );
+        }
+      }
+
+      const now = nowIso();
+      for (const transaction of parsed) {
+        const existing = existingByRef.get(transaction.externalRef);
+        if (!existing) {
+          insertions.push(
+            db
+              .insert(transactions)
+              .values({
+                id: crypto.randomUUID(),
+                userId,
+                categoryId: null,
+                rawEventId,
+                incomeScheduleId: null,
+                kind: transaction.kind,
+                amount: transaction.amount,
+                currency: transaction.currency,
+                merchant: transaction.merchant,
+                postedAt: transaction.postedAt,
+                origin: "gmail",
+                externalRef: transaction.externalRef,
+                scheduledFor: null,
+                createdAt: now,
+                updatedAt: now,
+                deletedAt: null,
+              })
+              .onConflictDoNothing(),
+          );
+          continue;
+        }
+
+        const changed =
+          existing.kind !== transaction.kind ||
+          existing.amount !== transaction.amount ||
+          existing.currency !== transaction.currency ||
+          existing.merchant !== transaction.merchant ||
+          existing.postedAt !== transaction.postedAt ||
+          existing.origin !== "gmail" ||
+          existing.categoryId !== null ||
+          existing.incomeScheduleId !== null ||
+          existing.scheduledFor !== null ||
+          existing.deletedAt !== null;
+        if (changed) {
+          updates.push(
+            db
+              .update(transactions)
+              .set({
+                kind: transaction.kind,
+                amount: transaction.amount,
+                currency: transaction.currency,
+                merchant: transaction.merchant,
+                postedAt: transaction.postedAt,
+                origin: "gmail",
+                categoryId: null,
+                incomeScheduleId: null,
+                scheduledFor: null,
+                deletedAt: null,
+                updatedAt: now,
+              })
+              .where(
+                and(
+                  eq(transactions.id, existing.id),
+                  eq(transactions.rawEventId, rawEventId),
+                ),
+              ),
+          );
+        }
+      }
+
+      const markParsed = db
+        .update(rawEvents)
+        .set({
+          status: "parsed",
+          parserVersion: BCA_PARSER_VERSION,
+          errorReason: null,
+          processedAt: now,
+        })
+        .where(eq(rawEvents.id, rawEventId));
+      const [firstChange, ...remainingChanges] = [
+        ...deletions,
+        ...updates,
+        ...insertions,
+      ];
+      if (firstChange) {
+        await db.batch([firstChange, ...remainingChanges, markParsed]);
+      } else {
+        await db.batch([markParsed]);
+      }
+      return true;
+    } catch {
       return false;
     }
-
-    return true;
   }
 }

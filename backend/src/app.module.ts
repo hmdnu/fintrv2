@@ -6,6 +6,9 @@ import { apiResponse } from "./libs/response.lib";
 import { AuthController } from "./modules/auth/auth.controller";
 import { AuthModule } from "./modules/auth/auth.module";
 import { AuthService } from "./modules/auth/auth.service";
+import { BalancesController } from "./modules/balances/balances.controller";
+import { BalancesModule } from "./modules/balances/balances.module";
+import { BalancesService } from "./modules/balances/balances.service";
 import { GoogleOAuthService } from "./modules/auth/services/google-oauth.service";
 import { OAuthFlowService } from "./modules/auth/services/oauth-flow.service";
 import { SessionService } from "./modules/auth/services/session.service";
@@ -13,6 +16,9 @@ import { UserService } from "./modules/auth/services/user.service";
 import { CategoriesController } from "./modules/categories/categories.controller";
 import { CategoriesModule } from "./modules/categories/categories.module";
 import { CategoriesService } from "./modules/categories/categories.service";
+import { CashflowController } from "./modules/cashflow/cashflow.controller";
+import { CashflowModule } from "./modules/cashflow/cashflow.module";
+import { CashflowService } from "./modules/cashflow/cashflow.service";
 import { GmailController } from "./modules/gmail/gmail.controller";
 import { GmailModule } from "./modules/gmail/gmail.module";
 import { GmailService } from "./modules/gmail/gmail.service";
@@ -26,6 +32,7 @@ import type { AppEnv } from "./types/app-env.types";
 export interface AppOptions {
   googleEndpoints?: GoogleEndpoints;
   imapClient: ImapClient;
+  now?: () => number;
 }
 
 export function createGmailService(options: AppOptions): GmailService {
@@ -61,6 +68,21 @@ function createGmailModule(options: AppOptions): GmailModule {
   return new GmailModule(gmailController);
 }
 
+function createBalancesModule(): BalancesModule {
+  const balancesService = new BalancesService(createDatabase);
+  const balancesController = new BalancesController(balancesService);
+  return new BalancesModule(balancesController);
+}
+
+function createCashflowModule(options: AppOptions): CashflowModule {
+  const cashflowService = new CashflowService(
+    createDatabase,
+    options.now ?? Date.now,
+  );
+  const cashflowController = new CashflowController(cashflowService);
+  return new CashflowModule(cashflowController);
+}
+
 function createCategoriesModule(): CategoriesModule {
   const categoriesService = new CategoriesService(createDatabase);
   const categoriesController = new CategoriesController(categoriesService);
@@ -77,6 +99,8 @@ export class AppModule {
   readonly authService: AuthService;
   private readonly authModule: AuthModule;
   private readonly gmailModule: GmailModule;
+  private readonly balancesModule: BalancesModule;
+  private readonly cashflowModule: CashflowModule;
   private readonly categoriesModule: CategoriesModule;
   private readonly transactionsModule: TransactionsModule;
 
@@ -85,6 +109,8 @@ export class AppModule {
     this.authModule = authModule;
     this.authService = authService;
     this.gmailModule = createGmailModule(options);
+    this.balancesModule = createBalancesModule();
+    this.cashflowModule = createCashflowModule(options);
     this.categoriesModule = createCategoriesModule();
     this.transactionsModule = createTransactionsModule();
   }
@@ -92,6 +118,8 @@ export class AppModule {
   register(app: Hono<AppEnv>): void {
     this.authModule.register(app);
     this.gmailModule.register(app);
+    this.balancesModule.register(app);
+    this.cashflowModule.register(app);
     this.categoriesModule.register(app);
     this.transactionsModule.register(app);
 

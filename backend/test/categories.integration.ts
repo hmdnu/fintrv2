@@ -235,6 +235,18 @@ async function main(): Promise<void> {
       "database/migrations/0009_worthless_shatterstar.sql",
     );
     await applyMigration(env.DB, "database/migrations/0010_round_leo.sql");
+    await applyMigration(
+      env.DB,
+      "database/migrations/0011_careless_valkyrie.sql",
+    );
+    await applyMigration(
+      env.DB,
+      "database/migrations/0012_smiling_tattoo.sql",
+    );
+    await applyMigration(
+      env.DB,
+      "database/migrations/0013_confused_stephen_strange.sql",
+    );
 
     stage = "fixtures";
     const db = createDatabase(env.DB);
@@ -695,7 +707,6 @@ async function main(): Promise<void> {
       kind: "expense",
       amount: 1_000,
       currency: "IDR",
-      description: "Manual category reference",
       postedAt: referenceNow,
       origin: "manual",
       createdAt: referenceNow,
@@ -896,7 +907,6 @@ async function main(): Promise<void> {
         kind: "expense",
         amount: 1_000,
         currency: "IDR",
-        description: "Manual origin guard",
         merchant: null,
         postedAt: originGuardNow,
         origin: "manual",
@@ -915,7 +925,6 @@ async function main(): Promise<void> {
         kind: "expense",
         amount: 1_000,
         currency: "IDR",
-        description: "Gmail origin guard",
         merchant: null,
         postedAt: originGuardNow,
         origin: "gmail",
@@ -934,7 +943,6 @@ async function main(): Promise<void> {
         kind: "income",
         amount: 1_000,
         currency: "IDR",
-        description: "Scheduled origin guard",
         merchant: null,
         postedAt: originGuardNow,
         origin: "scheduled",

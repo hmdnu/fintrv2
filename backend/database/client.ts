@@ -6,6 +6,7 @@ import { incomeSchedules } from "./schema/income-schedules.schema";
 import { oauthFlowStates } from "./schema/oauth-flow-states.schema";
 import { rawEvents } from "./schema/raw-events.schema";
 import { sessions } from "./schema/sessions.schema";
+import { starterBalances } from "./schema/starter-balances.schema";
 import { syncState } from "./schema/sync-state.schema";
 import { transactions } from "./schema/transactions.schema";
 import { users } from "./schema/users.schema";
@@ -21,6 +22,7 @@ const schema = {
   transactions,
   oauthFlowStates,
   sessions,
+  starterBalances,
 };
 
 export type Database = DrizzleD1Database<typeof schema>;
