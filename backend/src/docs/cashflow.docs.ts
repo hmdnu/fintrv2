@@ -7,6 +7,7 @@ import {
   errorDataSchema,
   formattedMoneySchema,
   responseEnvelopeSchema,
+  unexpectedErrorResponseSchema,
 } from "./response.docs";
 
 const currencySchema = {
@@ -112,7 +113,7 @@ const responses = {
   },
   "500": {
     description: "Unexpected error.",
-    content: json(errorResponseSchema),
+    content: json(unexpectedErrorResponseSchema),
   },
 };
 

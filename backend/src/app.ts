@@ -3,6 +3,11 @@ import { Hono } from "hono";
 import { StatusCodes } from "http-status-codes";
 import { OPENAPI_DOCUMENT } from "./docs";
 import { createAuthMiddleware } from "./middlewares/auth.middleware";
+import { createRequestLogMiddleware } from "./middlewares/request-log.middleware";
+import {
+  logRequestError,
+  unexpectedErrorResponse,
+} from "./libs/request-log.lib";
 import { apiResponse } from "./libs/response.lib";
 import type { AppEnv } from "./types/app-env.types";
 import { AppModule, type AppOptions } from "./app.module";
@@ -12,14 +17,11 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
   const authMiddleware = createAuthMiddleware(appModule.authService);
   const app = new Hono<AppEnv>();
 
-  app.onError((_error, c) =>
-    apiResponse(
-      c,
-      StatusCodes.INTERNAL_SERVER_ERROR,
-      "Internal Server Error",
-      null,
-    ),
-  );
+  app.use("*", createRequestLogMiddleware());
+  app.onError((error, c) => {
+    logRequestError(c, error);
+    return unexpectedErrorResponse(c);
+  });
   app.notFound((c) =>
     apiResponse(c, StatusCodes.NOT_FOUND, "Route not found", null),
   );

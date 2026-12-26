@@ -4,6 +4,7 @@ import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { StatusCodes } from "http-status-codes";
 import type { AppEnv } from "../../types/app-env.types";
 import { AuthError } from "../../libs/auth.lib";
+import { logRequestError } from "../../libs/request-log.lib";
 import {
   OAUTH_BROWSER_COOKIE_NAME,
   OAUTH_BROWSER_TTL_SECONDS,
@@ -19,14 +20,10 @@ export class AuthController {
 
   private errorResponse(c: Context<AppEnv>, error: unknown): Response {
     if (error instanceof AuthError) {
+      logRequestError(c, error);
       return apiResponse(c, error.status, error.message, null);
     }
-    return apiResponse(
-      c,
-      StatusCodes.INTERNAL_SERVER_ERROR,
-      "Internal Server Error",
-      null,
-    );
+    throw error;
   }
 
   async start(c: Context<AppEnv>): Promise<Response> {
@@ -80,11 +77,11 @@ export class AuthController {
       }
     } catch (error) {
       if (error instanceof AuthError) {
+        logRequestError(c, error);
         status = error.status;
         message = error.message;
       } else {
-        status = StatusCodes.INTERNAL_SERVER_ERROR;
-        message = "Internal Server Error";
+        throw error;
       }
       data = null;
     } finally {
@@ -97,16 +94,7 @@ export class AuthController {
       });
     }
 
-    try {
-      return apiResponse(c, status, message, data);
-    } catch {
-      return apiResponse(
-        c,
-        StatusCodes.INTERNAL_SERVER_ERROR,
-        "Internal Server Error",
-        null,
-      );
-    }
+    return apiResponse(c, status, message, data);
   }
 
   me(c: Context<AppEnv>): Response {

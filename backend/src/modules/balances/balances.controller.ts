@@ -3,6 +3,7 @@ import { StatusCodes } from "http-status-codes";
 import type { AppEnv } from "../../types/app-env.types";
 import { formatMoney } from "../../libs/money.lib";
 import { apiResponse } from "../../libs/response.lib";
+import { logRequestError } from "../../libs/request-log.lib";
 import { setStarterBalanceSchema } from "./balances.dto";
 import {
   BalanceError,
@@ -16,6 +17,7 @@ export class BalancesController {
     if (!(error instanceof BalanceError)) {
       throw error;
     }
+    logRequestError(c, error);
     return apiResponse(
       c,
       StatusCodes.CONFLICT,

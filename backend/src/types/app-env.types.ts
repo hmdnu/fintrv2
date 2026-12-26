@@ -9,6 +9,7 @@ export interface AppEnv {
     GMAIL_TOKEN_ENCRYPTION_KEY: string;
   };
   Variables: {
+    requestId: string;
     user: PublicUser;
   };
 }

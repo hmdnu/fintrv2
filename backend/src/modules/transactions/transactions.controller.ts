@@ -3,6 +3,7 @@ import { StatusCodes } from "http-status-codes";
 import type { AppEnv } from "../../types/app-env.types";
 import { formatMoney } from "../../libs/money.lib";
 import { apiResponse } from "../../libs/response.lib";
+import { logRequestError } from "../../libs/request-log.lib";
 import {
   createTransactionSchema,
   listTransactionsQuerySchema,
@@ -29,6 +30,7 @@ export class TransactionsController {
     if (!(error instanceof TransactionError)) {
       throw error;
     }
+    logRequestError(c, error);
     if (error.code === "transaction_read_only") {
       return apiResponse(c, StatusCodes.CONFLICT, "Transaction is read-only", {
         reason: "transaction_read_only",

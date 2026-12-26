@@ -2,6 +2,7 @@ import type { Context } from "hono";
 import { StatusCodes } from "http-status-codes";
 import type { AppEnv } from "../../types/app-env.types";
 import { apiResponse } from "../../libs/response.lib";
+import { logRequestError } from "../../libs/request-log.lib";
 import {
   categoryParamsSchema,
   createCategorySchema,
@@ -16,6 +17,7 @@ export class CategoriesController {
     if (!(error instanceof CategoryError)) {
       throw error;
     }
+    logRequestError(c, error);
     if (error.code === "category_not_found") {
       return apiResponse(c, StatusCodes.NOT_FOUND, "Category not found", {
         reason: "category_not_found",

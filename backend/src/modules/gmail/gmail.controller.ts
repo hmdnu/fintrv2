@@ -3,6 +3,7 @@ import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { StatusCodes } from "http-status-codes";
 import type { AppEnv } from "../../types/app-env.types";
 import { apiResponse } from "../../libs/response.lib";
+import { logRequestError } from "../../libs/request-log.lib";
 import { GmailError } from "./gmail-error";
 import type { GmailErrorCode } from "./gmail-error";
 import {
@@ -48,6 +49,7 @@ export class GmailController {
     if (!(error instanceof GmailError)) {
       throw error;
     }
+    logRequestError(c, error);
     const response = ERROR_RESPONSES[error.code];
     return apiResponse(c, response.status, response.message, {
       reason: error.code,

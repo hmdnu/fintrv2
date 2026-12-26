@@ -3,6 +3,8 @@ import type { DocsModule } from "./docs.types";
 import {
   errorDataSchema,
   responseEnvelopeSchema,
+  unexpectedErrorResponseSchema,
+  withUnexpectedErrorResponse,
 } from "./response.docs";
 
 const messageSchema = responseEnvelopeSchema(errorDataSchema);
@@ -63,7 +65,7 @@ export const authDocs = {
           },
           "500": {
             description: "OAuth is not configured or an unexpected error occurred.",
-            content: json(messageSchema),
+            content: json(withUnexpectedErrorResponse(messageSchema)),
           },
         },
       },
@@ -98,7 +100,7 @@ export const authDocs = {
           },
           "500": {
             description: "OAuth is not configured or an unexpected error occurred.",
-            content: json(messageSchema),
+            content: json(withUnexpectedErrorResponse(messageSchema)),
           },
           "502": {
             description: "Google authentication failed.",
@@ -124,7 +126,7 @@ export const authDocs = {
           },
           "500": {
             description: "Unexpected error.",
-            content: json(messageSchema),
+            content: json(unexpectedErrorResponseSchema),
           },
         },
       },
@@ -146,7 +148,7 @@ export const authDocs = {
           },
           "500": {
             description: "Unexpected error.",
-            content: json(messageSchema),
+            content: json(unexpectedErrorResponseSchema),
           },
         },
       },
