@@ -68,7 +68,7 @@ export class AuthService {
     const { token } = await this.sessions.create(bindings, user.id);
 
     return {
-      user: { id: user.id, email: user.email },
+      user: { id: user.id, email: user.email, timezone: user.timezone },
       sessionToken: token,
     };
   }
@@ -78,6 +78,14 @@ export class AuthService {
     token: string,
   ): Promise<PublicUser | null> {
     return this.sessions.authenticate(bindings, token);
+  }
+
+  async updateTimezone(
+    bindings: AuthBindings,
+    userId: string,
+    timezone: string,
+  ): Promise<PublicUser> {
+    return this.users.updateTimezone(bindings, userId, timezone);
   }
 
   async logout(bindings: AuthBindings, token: string): Promise<void> {

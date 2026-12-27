@@ -11,10 +11,27 @@ const messageSchema = responseEnvelopeSchema(errorDataSchema);
 
 const userSchema = {
   type: "object",
-  required: ["id", "email"],
+  required: ["id", "email", "timezone"],
   properties: {
     id: { type: "string" },
     email: { type: "string", format: "email" },
+    timezone: {
+      type: "string",
+      description: "IANA timezone identifier. Defaults to Asia/Jakarta.",
+    },
+  },
+} satisfies SchemaObject;
+
+const updateTimezoneRequestSchema = {
+  type: "object",
+  required: ["timezone"],
+  properties: {
+    timezone: {
+      type: "string",
+      minLength: 1,
+      maxLength: 100,
+      description: "IANA timezone identifier.",
+    },
   },
 } satisfies SchemaObject;
 
@@ -119,6 +136,34 @@ export const authDocs = {
           "200": {
             description: "Authenticated user.",
             content: json(userResponseSchema),
+          },
+          "401": {
+            description: "Missing, invalid, or expired session.",
+            content: json(messageSchema),
+          },
+          "500": {
+            description: "Unexpected error.",
+            content: json(unexpectedErrorResponseSchema),
+          },
+        },
+      },
+      patch: {
+        tags: ["auth"],
+        operationId: "updateAuthenticatedUserTimezone",
+        summary: "Update the authenticated user's timezone",
+        security: [{ cookieAuth: [] }],
+        requestBody: {
+          required: true,
+          content: json(updateTimezoneRequestSchema),
+        },
+        responses: {
+          "200": {
+            description: "Timezone updated.",
+            content: json(userResponseSchema),
+          },
+          "400": {
+            description: "Invalid timezone.",
+            content: json(messageSchema),
           },
           "401": {
             description: "Missing, invalid, or expired session.",

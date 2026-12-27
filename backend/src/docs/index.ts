@@ -7,6 +7,7 @@ import { categoriesDocs } from "./categories.docs";
 import { gmailDocs } from "./gmail.docs";
 import { systemDocs } from "./system.docs";
 import { transactionsDocs } from "./transactions.docs";
+import { reportsDocs } from "./reports.docs";
 
 export const OPENAPI_DOCUMENT = {
   openapi: "3.1.0",
@@ -22,6 +23,7 @@ export const OPENAPI_DOCUMENT = {
     gmailDocs.tag,
     categoriesDocs.tag,
     transactionsDocs.tag,
+    reportsDocs.tag,
   ],
   paths: {
     ...systemDocs.paths,
@@ -31,6 +33,7 @@ export const OPENAPI_DOCUMENT = {
     ...gmailDocs.paths,
     ...categoriesDocs.paths,
     ...transactionsDocs.paths,
+    ...reportsDocs.paths,
   },
   components: {
     securitySchemes: {

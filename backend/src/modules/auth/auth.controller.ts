@@ -12,7 +12,10 @@ import {
   SESSION_TTL_SECONDS,
 } from "../../constants/auth.constants";
 import { apiResponse } from "../../libs/response.lib";
-import { callbackQuerySchema } from "./auth.dto";
+import {
+  callbackQuerySchema,
+  updateTimezoneSchema,
+} from "./auth.dto";
 import type { AuthService } from "./auth.service";
 
 export class AuthController {
@@ -101,6 +104,27 @@ export class AuthController {
     return apiResponse(c, StatusCodes.OK, "Current user", {
       user: c.get("user"),
     });
+  }
+
+  async updateTimezone(c: Context<AppEnv>): Promise<Response> {
+    const raw: unknown = await c.req.json().catch(() => undefined);
+    const body =
+      typeof raw === "object" && raw !== null && !Array.isArray(raw)
+        ? raw
+        : {};
+    const parsed = updateTimezoneSchema.safeParse(body);
+    if (!parsed.success) {
+      return apiResponse(c, StatusCodes.BAD_REQUEST, "Invalid request", {
+        issues: parsed.error.issues,
+      });
+    }
+
+    const user = await this.authService.updateTimezone(
+      c.env,
+      c.get("user").id,
+      parsed.data.timezone,
+    );
+    return apiResponse(c, StatusCodes.OK, "Timezone updated", { user });
   }
 
   async logout(c: Context<AppEnv>): Promise<Response> {

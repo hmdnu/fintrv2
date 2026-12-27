@@ -18,7 +18,12 @@ type JsonBody = {
   data?: {
     authorizationUrl?: string;
     token?: string;
-    user?: { id: string; email: string };
+    user?: { id: string; email: string; timezone: string };
+    issues?: {
+      code: string;
+      path: (string | number)[];
+      message: string;
+    }[];
     name?: string;
     status?: string;
   } | null;
@@ -44,24 +49,43 @@ type SessionRow = {
 type UserRow = {
   google_sub: string;
   email: string;
+  timezone: string;
 };
 
 type AuthTable = "oauth_flow_states" | "sessions" | "users";
 
+type ResponseSchema = {
+  required?: string[];
+  properties?: {
+    data?: {
+      required?: string[];
+      properties?: {
+        user?: { required?: string[] };
+      };
+    };
+  };
+};
+
 type OperationDetail = {
   security?: unknown;
+  requestBody?: {
+    required?: boolean;
+    content?: Record<
+      string,
+      {
+        schema?: {
+          required?: string[];
+          properties?: {
+            timezone?: { minLength?: number; maxLength?: number };
+          };
+        };
+      }
+    >;
+  };
   responses?: Record<
     string,
     {
-      content?: Record<
-        string,
-        {
-          schema?: {
-            required?: string[];
-            properties?: { data?: { required?: string[] } };
-          };
-        }
-      >;
+      content?: Record<string, { schema?: ResponseSchema }>;
     }
   >;
 };
@@ -69,6 +93,7 @@ type OperationDetail = {
 type Operation = {
   get?: OperationDetail;
   post?: OperationDetail;
+  patch?: OperationDetail;
 };
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -220,6 +245,10 @@ async function main(): Promise<void> {
       env.DB,
       "database/migrations/0013_confused_stephen_strange.sql",
     );
+    await applyMigration(
+      env.DB,
+      "database/migrations/0014_luxuriant_katie_power.sql",
+    );
 
     stage = "key-generation";
     const { publicKey, privateKey } = await crypto.subtle.generateKey(
@@ -331,6 +360,27 @@ async function main(): Promise<void> {
     assert(response.status === 401, "Missing session status mismatch");
     const unauthorizedBody = (await response.json()) as JsonBody;
     assert(unauthorizedBody.message === "Unauthorized", "Missing session body mismatch");
+
+    response = await request("/auth/me", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ timezone: "America/New_York" }),
+    });
+    assert(response.status === 401, "Missing session PATCH status mismatch");
+    const missingPatchBody = (await response.json()) as JsonBody;
+    assert(missingPatchBody.message === "Unauthorized", "Missing session PATCH body mismatch");
+
+    response = await request("/auth/me", {
+      method: "PATCH",
+      headers: {
+        Cookie: `${SESSION_COOKIE_NAME}=invalid-session`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ timezone: "America/New_York" }),
+    });
+    assert(response.status === 401, "Invalid session PATCH status mismatch");
+    const invalidPatchBody = (await response.json()) as JsonBody;
+    assert(invalidPatchBody.message === "Unauthorized", "Invalid session PATCH body mismatch");
 
     const expectConfigError = async (
       key: "GOOGLE_CLIENT_ID" | "GOOGLE_CLIENT_SECRET" | "GOOGLE_REDIRECT_URI",
@@ -495,6 +545,7 @@ async function main(): Promise<void> {
     const user = callbackBody.data?.user;
     assert(user, "Missing callback user");
     assert(user.email === "user@example.test", "Callback email mismatch");
+    assert(user.timezone === "Asia/Jakarta", "Callback timezone mismatch");
 
     const callbackCookies = response.headers.getSetCookie();
     const sessionToken = cookieValue(callbackCookies, SESSION_COOKIE_NAME);
@@ -568,13 +619,14 @@ async function main(): Promise<void> {
     );
 
     const userRow = await env.DB.prepare(
-      "SELECT google_sub, email FROM users WHERE id = ?",
+      "SELECT google_sub, email, timezone FROM users WHERE id = ?",
     )
       .bind(user.id)
       .first<UserRow>();
     assert(userRow, "Missing user row");
     assert(userRow.google_sub === "google-user-1", "User subject mismatch");
     assert(userRow.email === "user@example.test", "User email mismatch");
+    assert(userRow.timezone === "Asia/Jakarta", "User timezone mismatch");
 
     response = await request("/auth/me", {
       headers: { Cookie: `${SESSION_COOKIE_NAME}=${sessionToken}` },
@@ -583,6 +635,146 @@ async function main(): Promise<void> {
     const meBody = (await response.json()) as JsonBody;
     assert(meBody.data?.user?.id === user.id, "Authenticated user mismatch");
     assert(meBody.data?.user?.email === user.email, "Authenticated email mismatch");
+    assert(meBody.data?.user?.timezone === "Asia/Jakarta", "Authenticated timezone mismatch");
+
+    const patchTimezone = (
+      body: string | undefined,
+      token: string = sessionToken,
+    ): Promise<Response> =>
+      request("/auth/me", {
+        method: "PATCH",
+        headers: {
+          Cookie: `${SESSION_COOKIE_NAME}=${token}`,
+          "Content-Type": "application/json",
+        },
+        body,
+      });
+
+    const expectTimezoneUpdate = async (
+      input: string,
+      expected: string,
+    ): Promise<void> => {
+      const updateResponse = await patchTimezone(
+        JSON.stringify({ timezone: input }),
+      );
+      assert(updateResponse.status === 200, `${input} update status mismatch`);
+      const updateBody = (await updateResponse.json()) as JsonBody;
+      assert(updateBody.message === "Timezone updated", `${input} update message mismatch`);
+      assert(updateBody.data?.user?.timezone === expected, `${input} update timezone mismatch`);
+
+      const meResponse = await request("/auth/me", {
+        headers: { Cookie: `${SESSION_COOKIE_NAME}=${sessionToken}` },
+      });
+      assert(meResponse.status === 200, `${input} persisted GET status mismatch`);
+      const persistedBody = (await meResponse.json()) as JsonBody;
+      assert(persistedBody.data?.user?.timezone === expected, `${input} persisted timezone mismatch`);
+    };
+
+    const expectTimezoneIssue = async (
+      body: string | undefined,
+      expectedCode: string,
+      label: string,
+    ): Promise<void> => {
+      const issueResponse = await patchTimezone(body);
+      assert(issueResponse.status === 400, `${label} status mismatch`);
+      const issueBody = (await issueResponse.json()) as JsonBody;
+      assert(issueBody.message === "Invalid request", `${label} message mismatch`);
+      const issues = issueBody.data?.issues;
+      assert(issues && issues.length === 1, `${label} issue count mismatch`);
+      const issue = issues[0];
+      assert(issue.code === expectedCode, `${label} issue code mismatch`);
+      assert(
+        JSON.stringify(issue.path) === JSON.stringify(["timezone"]),
+        `${label} issue path mismatch`,
+      );
+    };
+
+    const secondUserId = "timezone-second-user";
+    const secondToken = "timezone-second-token";
+    const secondNow = nowIso();
+    sensitiveValues.push(secondToken);
+    await env.DB.prepare(
+      "INSERT INTO users (id, google_sub, email, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+    )
+      .bind(
+        secondUserId,
+        "timezone-second-google-sub",
+        "timezone-second@example.test",
+        secondNow,
+        secondNow,
+      )
+      .run();
+    await env.DB.prepare(
+      "INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
+    )
+      .bind(
+        await sha256Hex(secondToken),
+        secondUserId,
+        isoFromEpoch(Date.now() + 3_600_000),
+        secondNow,
+      )
+      .run();
+
+    const secondMeBefore = await request("/auth/me", {
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${secondToken}` },
+    });
+    assert(secondMeBefore.status === 200, "Second user initial GET status mismatch");
+    const secondBeforeBody = (await secondMeBefore.json()) as JsonBody;
+    assert(secondBeforeBody.data?.user?.timezone === "Asia/Jakarta", "Second user default timezone mismatch");
+
+    await expectTimezoneUpdate("america/new_york", "America/New_York");
+    await expectTimezoneUpdate("US/Eastern", "US/Eastern");
+    await expectTimezoneUpdate("us/eastern", "US/Eastern");
+
+    const secondMeAfter = await request("/auth/me", {
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${secondToken}` },
+    });
+    assert(secondMeAfter.status === 200, "Second user final GET status mismatch");
+    const secondAfterBody = (await secondMeAfter.json()) as JsonBody;
+    assert(secondAfterBody.data?.user?.timezone === "Asia/Jakarta", "Second user timezone changed with first user");
+
+    await env.DB.prepare("DELETE FROM sessions WHERE user_id = ?")
+      .bind(secondUserId)
+      .run();
+    await env.DB.prepare("DELETE FROM users WHERE id = ?")
+      .bind(secondUserId)
+      .run();
+
+    for (const [label, body] of [
+      ["malformed JSON", "{"],
+      ["missing body", undefined],
+      ["zero-byte body", ""],
+      ["null body", "null"],
+      ["scalar body", "1"],
+      ["array body", "[]"],
+      ["empty object", "{}"],
+    ] as const) {
+      await expectTimezoneIssue(body, "invalid_type", label);
+    }
+    for (const value of ["", "   "]) {
+      await expectTimezoneIssue(
+        JSON.stringify({ timezone: value }),
+        "too_small",
+        "empty or whitespace timezone",
+      );
+    }
+    await expectTimezoneIssue(
+      JSON.stringify({ timezone: "x".repeat(101) }),
+      "too_big",
+      "101-character timezone",
+    );
+    for (const value of [
+      "Mars/Olympus",
+      "+07:00",
+      "2021-08-19T17:30Z",
+      "2021-08-19T17:30[UTC]",
+    ]) {
+      await expectTimezoneIssue(
+        JSON.stringify({ timezone: value }),
+        "custom",
+        value,
+      );
+    }
 
     response = await request(callbackPath, {
       headers: { Cookie: `${OAUTH_BROWSER_COOKIE_NAME}=${browserToken}` },
@@ -840,6 +1032,63 @@ async function main(): Promise<void> {
       "Invalid session logout body mismatch",
     );
 
+    response = await request("/auth/google");
+    assert(response.status === 200, "Re-authentication start status mismatch");
+    const reauthStartBody = (await response.json()) as JsonBody;
+    const reauthAuthorizationUrl = reauthStartBody.data?.authorizationUrl;
+    assert(reauthAuthorizationUrl, "Missing re-authentication authorization URL");
+    const reauthAuthorization = new URL(reauthAuthorizationUrl);
+    const reauthState = reauthAuthorization.searchParams.get("state");
+    const reauthNonce = reauthAuthorization.searchParams.get("nonce");
+    assert(reauthState, "Missing re-authentication state");
+    assert(reauthNonce, "Missing re-authentication nonce");
+    const reauthBrowserToken = cookieValue(
+      response.headers.getSetCookie(),
+      OAUTH_BROWSER_COOKIE_NAME,
+    );
+    sensitiveValues.push(reauthBrowserToken);
+    const reauthFlow = await env.DB.prepare(
+      "SELECT code_verifier FROM oauth_flow_states",
+    ).first<{ code_verifier: string }>();
+    assert(reauthFlow, "Missing re-authentication flow");
+    sensitiveValues.push(reauthFlow.code_verifier);
+
+    const reauthNowSeconds = Math.floor(Date.now() / 1000);
+    currentIdToken = await makeIdToken(privateKey, {
+      iss: GOOGLE_ENDPOINTS.issuer,
+      aud: "test-client-id",
+      sub: "google-user-1",
+      email: "reauth@example.test",
+      email_verified: true,
+      exp: reauthNowSeconds + 3600,
+      iat: reauthNowSeconds,
+      nonce: reauthNonce,
+    });
+    sensitiveValues.push(currentIdToken);
+    response = await request(
+      `/auth/google/callback?code=reauth-code&state=${encodeURIComponent(reauthState)}`,
+      {
+        headers: {
+          Cookie: `${OAUTH_BROWSER_COOKIE_NAME}=${reauthBrowserToken}`,
+        },
+      },
+    );
+    assert(response.status === 200, "Re-authentication callback status mismatch");
+    const reauthBody = (await response.json()) as JsonBody;
+    const reauthUser = reauthBody.data?.user;
+    assert(reauthUser, "Missing re-authentication user");
+    assert(reauthUser.id === user.id, "Re-authentication created a different user");
+    assert(reauthUser.email === "reauth@example.test", "Re-authentication email update mismatch");
+    assert(reauthUser.timezone === "US/Eastern", "Re-authentication reset the custom timezone");
+    const reauthSessionToken = cookieValue(
+      response.headers.getSetCookie(),
+      SESSION_COOKIE_NAME,
+    );
+    sensitiveValues.push(reauthSessionToken);
+    expectEqual(await count("users"), 1, "Re-authentication user count mismatch");
+    expectEqual(await count("sessions"), 1, "Re-authentication session count mismatch");
+    expectEqual(await count("oauth_flow_states"), 0, "Re-authentication left an OAuth flow");
+
     response = await request("/docs/openapi.json");
     assert(response.status === 200, "OpenAPI status mismatch");
     const document = (await response.json()) as JsonBody;
@@ -861,12 +1110,14 @@ async function main(): Promise<void> {
       document.paths?.["/auth/google/callback"] as Operation | undefined
     )?.get;
     const meOperation = (document.paths?.["/auth/me"] as Operation | undefined)?.get;
+    const mePatchOperation = (document.paths?.["/auth/me"] as Operation | undefined)?.patch;
     const logoutOperation = (
       document.paths?.["/auth/logout"] as Operation | undefined
     )?.post;
     assertJsonResponses(startOperation, ["200", "500"], "Start docs");
     assertJsonResponses(callbackOperation, ["200", "400", "500", "502"], "Callback docs");
     assertJsonResponses(meOperation, ["200", "401", "500"], "Me docs");
+    assertJsonResponses(mePatchOperation, ["200", "400", "401", "500"], "Me PATCH docs");
     assertJsonResponses(logoutOperation, ["200", "401", "500"], "Logout docs");
     assert(startOperation?.security === undefined, "Start docs require authentication");
     assert(
@@ -876,6 +1127,10 @@ async function main(): Promise<void> {
     assert(
       JSON.stringify(meOperation?.security) === JSON.stringify([{ cookieAuth: [] }]),
       "Me docs security mismatch",
+    );
+    assert(
+      JSON.stringify(mePatchOperation?.security) === JSON.stringify([{ cookieAuth: [] }]),
+      "Me PATCH docs security mismatch",
     );
     assert(
       JSON.stringify(logoutOperation?.security) === JSON.stringify([{ cookieAuth: [] }]),
@@ -907,6 +1162,24 @@ async function main(): Promise<void> {
       "Callback schema missing token",
     );
 
+    const meSchema = meOperation?.responses?.["200"]?.content?.[
+      "application/json"
+    ]?.schema;
+    assert(meSchema?.required?.includes("code"), "Me schema missing code");
+    assert(meSchema?.required?.includes("message"), "Me schema missing message");
+    assert(meSchema?.required?.includes("data"), "Me schema missing data");
+    assert(
+      meSchema?.properties?.data?.properties?.user?.required?.includes("timezone"),
+      "Me schema missing user timezone",
+    );
+    const patchRequestSchema = mePatchOperation?.requestBody?.content?.[
+      "application/json"
+    ]?.schema;
+    assert(mePatchOperation?.requestBody?.required === true, "Me PATCH body is not required");
+    assert(patchRequestSchema?.required?.includes("timezone"), "Me PATCH schema missing timezone");
+    assert(patchRequestSchema?.properties?.timezone?.minLength === 1, "Me PATCH timezone minLength mismatch");
+    assert(patchRequestSchema?.properties?.timezone?.maxLength === 100, "Me PATCH timezone maxLength mismatch");
+
     const cookieAuth = document.components?.securitySchemes?.cookieAuth as
       | { type?: string; in?: string; name?: string }
       | undefined;
@@ -918,7 +1191,10 @@ async function main(): Promise<void> {
       for (const value of sensitiveValues) {
         assert(value.length > 0, "Empty sensitive value registered");
         // The callback intentionally returns its session token in JSON.
-        if (pathname === "/auth/google/callback" && value === sessionToken) {
+        if (
+          pathname === "/auth/google/callback" &&
+          (value === sessionToken || value === reauthSessionToken)
+        ) {
           continue;
         }
         assert(!text.includes(value), `Sensitive value leaked in ${pathname}`);

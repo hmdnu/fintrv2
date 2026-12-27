@@ -27,6 +27,9 @@ import { GmailFetchLockService } from "./modules/gmail/services/gmail-fetch-lock
 import { TransactionsController } from "./modules/transactions/transactions.controller";
 import { TransactionsModule } from "./modules/transactions/transactions.module";
 import { TransactionsService } from "./modules/transactions/transactions.service";
+import { ReportsController } from "./modules/reports/reports.controller";
+import { ReportsModule } from "./modules/reports/reports.module";
+import { ReportsService } from "./modules/reports/reports.service";
 import type { AppEnv } from "./types/app-env.types";
 
 export interface AppOptions {
@@ -95,6 +98,15 @@ function createTransactionsModule(): TransactionsModule {
   return new TransactionsModule(transactionsController);
 }
 
+function createReportsModule(options: AppOptions): ReportsModule {
+  const reportsService = new ReportsService(
+    createDatabase,
+    options.now ?? Date.now,
+  );
+  const reportsController = new ReportsController(reportsService);
+  return new ReportsModule(reportsController);
+}
+
 export class AppModule {
   readonly authService: AuthService;
   private readonly authModule: AuthModule;
@@ -103,6 +115,7 @@ export class AppModule {
   private readonly cashflowModule: CashflowModule;
   private readonly categoriesModule: CategoriesModule;
   private readonly transactionsModule: TransactionsModule;
+  private readonly reportsModule: ReportsModule;
 
   constructor(options: AppOptions) {
     const { authModule, authService } = createAuthModule(options);
@@ -113,6 +126,7 @@ export class AppModule {
     this.cashflowModule = createCashflowModule(options);
     this.categoriesModule = createCategoriesModule();
     this.transactionsModule = createTransactionsModule();
+    this.reportsModule = createReportsModule(options);
   }
 
   register(app: Hono<AppEnv>): void {
@@ -122,6 +136,7 @@ export class AppModule {
     this.cashflowModule.register(app);
     this.categoriesModule.register(app);
     this.transactionsModule.register(app);
+    this.reportsModule.register(app);
 
     app.get("/", (c) =>
       apiResponse(c, StatusCodes.OK, "Service is healthy", {

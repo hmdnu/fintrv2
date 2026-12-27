@@ -46,7 +46,7 @@ export class SessionService {
   ): Promise<PublicUser | null> {
     const tokenHash = await sha256Hex(token);
     const rows = await this.db(bindings)
-      .select({ id: users.id, email: users.email })
+      .select({ id: users.id, email: users.email, timezone: users.timezone })
       .from(sessions)
       .innerJoin(users, eq(sessions.userId, users.id))
       .where(

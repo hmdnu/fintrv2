@@ -96,7 +96,7 @@ const currencyParameter = {
 const responses = {
   "200": {
     description:
-      "Income and spending totals for the current Jakarta period. Own-wallet transfer principal is excluded; admin-fee expenses are included.",
+      "Income and spending totals for the current period in the authenticated user's IANA timezone. Own-wallet transfer principal is excluded; admin-fee expenses are included.",
     content: json(cashflowResponseSchema),
   },
   "400": {
@@ -121,7 +121,7 @@ export const cashflowDocs = {
   tag: {
     name: "cashflow",
     description:
-      "Income and spending totals for current Asia/Jakarta calendar periods.",
+      "Income and spending totals for calendar periods in the authenticated user's IANA timezone.",
   },
   paths: {
     "/cashflow": {

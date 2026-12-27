@@ -93,6 +93,7 @@ const MIGRATIONS = [
   "database/migrations/0011_careless_valkyrie.sql",
   "database/migrations/0012_smiling_tattoo.sql",
   "database/migrations/0013_confused_stephen_strange.sql",
+  "database/migrations/0014_luxuriant_katie_power.sql",
 ] as const;
 
 const CURRENCY_PATTERN = /^[A-Z]{3}$/;

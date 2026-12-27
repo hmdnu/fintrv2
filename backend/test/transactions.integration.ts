@@ -420,6 +420,10 @@ async function main(): Promise<void> {
       env.DB,
       "database/migrations/0013_confused_stephen_strange.sql",
     );
+    await applyMigration(
+      env.DB,
+      "database/migrations/0014_luxuriant_katie_power.sql",
+    );
 
     stage = "fixtures";
     const db = createDatabase(env.DB);
@@ -930,6 +934,15 @@ async function main(): Promise<void> {
       "limit=1.5",
       "offset=-1",
       "offset=abc",
+      "month=2026-1",
+      "month=2026-13",
+      "month=2026-02-01",
+      "month=",
+      "date=2026-02-30",
+      "date=2026-1-01",
+      "date=bogus",
+      "date=",
+      "month=2026-01&date=2026-01-01",
     ]) {
       await expectValidation("GET", `/transactions?${query}`);
     }
@@ -1988,6 +2001,125 @@ async function main(): Promise<void> {
       );
     }
 
+    stage = "list date filters";
+    const dateUser = {
+      id: crypto.randomUUID(),
+      googleSub: "transaction-integration-user-date",
+      email: "transaction-date@example.com",
+      createdAt: nowAt,
+      updatedAt: nowAt,
+    };
+    const dateToken = "transaction-integration-token-date";
+    await db.insert(users).values(dateUser);
+    await db.insert(sessions).values({
+      tokenHash: await sha256Hex(dateToken),
+      userId: dateUser.id,
+      expiresAt: isoFromEpoch(now + 3_600_000),
+      createdAt: nowAt,
+    });
+    await seedTransactions([
+      {
+        id: "date-dec",
+        userId: dateUser.id,
+        kind: "expense",
+        postedAt: "2025-12-31T16:59:59.999Z",
+        origin: "manual",
+      },
+      {
+        id: "date-jan-start",
+        userId: dateUser.id,
+        kind: "expense",
+        postedAt: "2025-12-31T17:00:00.000Z",
+        origin: "manual",
+      },
+      {
+        id: "date-jan-end",
+        userId: dateUser.id,
+        kind: "expense",
+        postedAt: "2026-01-31T16:59:59.999Z",
+        origin: "manual",
+      },
+      {
+        id: "date-feb-start",
+        userId: dateUser.id,
+        kind: "expense",
+        postedAt: "2026-01-31T17:00:00.000Z",
+        origin: "manual",
+      },
+      {
+        id: "date-future",
+        userId: dateUser.id,
+        kind: "expense",
+        postedAt: "2027-01-15T05:00:00.000Z",
+        origin: "manual",
+      },
+    ]);
+    const dateTransferRawEventId = crypto.randomUUID();
+    await db.insert(rawEvents).values({
+      id: dateTransferRawEventId,
+      userId: dateUser.id,
+      source: "bca",
+      externalId: "date-filter-transfer",
+      receivedAt: "2026-01-15T05:00:00.000Z",
+      rawEmail: "synthetic date filter transfer",
+      status: "parsed",
+      parserVersion: "bca-html-v3",
+      errorReason: null,
+      processedAt: nowAt,
+      createdAt: nowAt,
+    });
+    await seedTransactions([
+      {
+        id: "date-jan-transfer",
+        userId: dateUser.id,
+        kind: "transfer",
+        postedAt: "2026-01-15T05:00:00.000Z",
+        origin: "gmail",
+        rawEventId: dateTransferRawEventId,
+        externalRef: "date-jan-transfer",
+      },
+    ]);
+
+    const expectDateList = async (
+      path: string,
+      expectedIds: string[],
+      expectedLimit = 100,
+      expectedOffset = 0,
+    ): Promise<void> => {
+      const { response, body } = await request<TransactionListData>(
+        "GET",
+        path,
+        dateToken,
+      );
+      expectEqual(response.status, 200, `${stage} status mismatch`);
+      expectEqual(body.message, "Transactions", `${stage} message mismatch`);
+      expectEqual(body.data.limit, expectedLimit, `${stage} limit mismatch`);
+      expectEqual(body.data.offset, expectedOffset, `${stage} offset mismatch`);
+      expectJsonEqual(
+        body.data.transactions.map((transaction) => transaction.id),
+        expectedIds,
+        `${stage} transaction IDs mismatch`,
+      );
+    };
+
+    await expectDateList("/transactions?month=2026-01&limit=100", [
+      "date-jan-end",
+      "date-jan-transfer",
+      "date-jan-start",
+    ]);
+    await expectDateList("/transactions?date=2026-01-01&limit=100", [
+      "date-jan-start",
+    ]);
+    await expectDateList(
+      "/transactions?month=2026-01&limit=1&offset=1",
+      ["date-jan-transfer"],
+      1,
+      1,
+    );
+    await expectDateList("/transactions?month=2027-01&limit=100", [
+      "date-future",
+    ]);
+
     stage = "docs";
     const docsResponse = await app.fetch(
       new Request("http://localhost/docs/openapi.json"),
@@ -2165,6 +2297,31 @@ async function main(): Promise<void> {
         expectEqual(offsetParameter.in, "query", "Offset parameter location");
         expectEqual(offsetParameter.schema?.default, 0, "Offset parameter default");
         expectEqual(offsetParameter.schema?.minimum, 0, "Offset parameter min");
+        const monthParameter = parameters.find(
+          (parameter) => parameter.name === "month",
+        );
+        const dateParameter = parameters.find(
+          (parameter) => parameter.name === "date",
+        );
+        assert(monthParameter, "List docs missing month parameter");
+        assert(dateParameter, "List docs missing date parameter");
+        expectEqual(monthParameter.in, "query", "Month parameter location");
+        expectEqual(monthParameter.required, false, "Month parameter required");
+        expectEqual(monthParameter.schema?.type, "string", "Month parameter type");
+        expectEqual(
+          monthParameter.schema?.pattern,
+          "^\\d{4}-(0[1-9]|1[0-2])$",
+          "Month parameter pattern",
+        );
+        expectEqual(dateParameter.in, "query", "Date parameter location");
+        expectEqual(dateParameter.required, false, "Date parameter required");
+        expectEqual(dateParameter.schema?.type, "string", "Date parameter type");
+        expectEqual(dateParameter.schema?.format, "date", "Date parameter format");
+        expectEqual(
+          dateParameter.schema?.pattern,
+          "^\\d{4}-\\d{2}-\\d{2}$",
+          "Date parameter pattern",
+        );
       } else if (item.id === "deleteTransaction") {
         assert(
           schemaIncludesType(successData, "null"),

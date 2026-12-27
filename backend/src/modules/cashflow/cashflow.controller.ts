@@ -25,6 +25,7 @@ export class CashflowController {
       const summary = await this.service.getSummary(
         c.env,
         c.get("user").id,
+        c.get("user").timezone,
         parsedQuery.data.period,
         parsedQuery.data.currency,
       );

@@ -247,6 +247,10 @@ async function main(): Promise<void> {
       env.DB,
       "database/migrations/0013_confused_stephen_strange.sql",
     );
+    await applyMigration(
+      env.DB,
+      "database/migrations/0014_luxuriant_katie_power.sql",
+    );
 
     stage = "fixtures";
     const db = createDatabase(env.DB);

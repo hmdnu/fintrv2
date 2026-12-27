@@ -1,5 +1,10 @@
-const JAKARTA_OFFSET_MS = 7 * 60 * 60 * 1000;
-const DAY_MS = 24 * 60 * 60 * 1000;
+import {
+  addZonedDays,
+  addZonedMonths,
+  zonedDayStart,
+  zonedMonthStart,
+  zonedWeekStart,
+} from "../../libs/zoned-date.lib";
 
 export type CashflowPeriod = "today" | "week" | "month";
 
@@ -11,25 +16,27 @@ export interface CashflowPeriodRange {
 export function getCashflowPeriodRange(
   period: CashflowPeriod,
   nowEpoch: number,
+  timeZone: string,
 ): CashflowPeriodRange {
-  const local = new Date(nowEpoch + JAKARTA_OFFSET_MS);
-  const year = local.getUTCFullYear();
-  const month = local.getUTCMonth();
-  const day = local.getUTCDate();
-
   if (period === "today") {
-    const startEpochMs = Date.UTC(year, month, day) - JAKARTA_OFFSET_MS;
-    return { startEpochMs, endEpochMs: startEpochMs + DAY_MS };
+    const startEpochMs = zonedDayStart(nowEpoch, timeZone);
+    return {
+      startEpochMs,
+      endEpochMs: addZonedDays(startEpochMs, 1, timeZone),
+    };
   }
 
   if (period === "week") {
-    const daysSinceMonday = (local.getUTCDay() + 6) % 7;
-    const startEpochMs =
-      Date.UTC(year, month, day - daysSinceMonday) - JAKARTA_OFFSET_MS;
-    return { startEpochMs, endEpochMs: startEpochMs + 7 * DAY_MS };
+    const startEpochMs = zonedWeekStart(nowEpoch, timeZone);
+    return {
+      startEpochMs,
+      endEpochMs: addZonedDays(startEpochMs, 7, timeZone),
+    };
   }
 
-  const startEpochMs = Date.UTC(year, month, 1) - JAKARTA_OFFSET_MS;
-  const endEpochMs = Date.UTC(year, month + 1, 1) - JAKARTA_OFFSET_MS;
-  return { startEpochMs, endEpochMs };
+  const startEpochMs = zonedMonthStart(nowEpoch, timeZone);
+  return {
+    startEpochMs,
+    endEpochMs: addZonedMonths(startEpochMs, 1, timeZone),
+  };
 }

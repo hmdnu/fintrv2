@@ -4,6 +4,7 @@ import { createDatabase } from "../database/client";
 import { createApp } from "../src/app";
 import { createGmailService } from "../src/app.module";
 import { SESSION_COOKIE_NAME } from "../src/constants/auth.constants";
+import { DEFAULT_USER_TIMEZONE } from "../src/constants/user.constants";
 import type { AppEnv } from "../src/types/app-env.types";
 import { sha256Hex } from "../src/libs/auth.lib";
 import {
@@ -219,6 +220,7 @@ const NEW_MIGRATIONS = [
   "database/migrations/0011_careless_valkyrie.sql",
   "database/migrations/0012_smiling_tattoo.sql",
   "database/migrations/0013_confused_stephen_strange.sql",
+  "database/migrations/0014_luxuriant_katie_power.sql",
 ] as const;
 
 async function applyAllMigrations(db: D1Database): Promise<void> {
@@ -909,6 +911,47 @@ async function runLegacyMigrationTest(): Promise<void> {
       env.DB,
       "DELETE FROM transactions WHERE id = ?",
       legacyTransferId,
+    );
+
+    stage = "migration 0014";
+    await applyMigration(
+      env.DB,
+      "database/migrations/0014_luxuriant_katie_power.sql",
+    );
+    const legacyUser = await queryOne<{ timezone: string }>(
+      env.DB,
+      "SELECT timezone FROM users WHERE id = ?",
+      userId,
+    );
+    expectEqual(
+      legacyUser?.timezone,
+      "Asia/Jakarta",
+      "0014 legacy user timezone",
+    );
+    const defaultUserId = "legacy-timezone-default-user-id";
+    await execute(
+      env.DB,
+      "INSERT INTO users (id, google_sub, email, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+      defaultUserId,
+      "legacy-timezone-default-google-sub",
+      "legacy-timezone-default@example.test",
+      now,
+      now,
+    );
+    const defaultUser = await queryOne<{ timezone: string }>(
+      env.DB,
+      "SELECT timezone FROM users WHERE id = ?",
+      defaultUserId,
+    );
+    expectEqual(
+      defaultUser?.timezone,
+      "Asia/Jakarta",
+      "0014 inserted user timezone default",
+    );
+    await execute(
+      env.DB,
+      "DELETE FROM users WHERE id = ?",
+      defaultUserId,
     );
 
     stage = "legacy migration account listing";
@@ -1683,6 +1726,7 @@ async function main(): Promise<void> {
     const cashflowBeforeFetchA = await cashflowService.getSummary(
       env,
       userA.id,
+      DEFAULT_USER_TIMEZONE,
       "today",
       "IDR",
     );
@@ -1776,6 +1820,7 @@ async function main(): Promise<void> {
     const cashflowAfterFetchA = await cashflowService.getSummary(
       env,
       userA.id,
+      DEFAULT_USER_TIMEZONE,
       "today",
       "IDR",
     );
@@ -1839,7 +1884,13 @@ async function main(): Promise<void> {
       "fetch A repeat fetch changed balances",
     );
     expectJsonEqual(
-      await cashflowService.getSummary(env, userA.id, "today", "IDR"),
+      await cashflowService.getSummary(
+        env,
+        userA.id,
+        DEFAULT_USER_TIMEZONE,
+        "today",
+        "IDR",
+      ),
       cashflowAfterFetchA,
       "fetch A repeat fetch changed cashflow",
     );
@@ -1870,6 +1921,7 @@ async function main(): Promise<void> {
     const cashflowBeforeWallet = await cashflowService.getSummary(
       env,
       userA.id,
+      DEFAULT_USER_TIMEZONE,
       "today",
       "IDR",
     );
@@ -1935,6 +1987,7 @@ async function main(): Promise<void> {
     const cashflowAfterWallet = await cashflowService.getSummary(
       env,
       userA.id,
+      DEFAULT_USER_TIMEZONE,
       "today",
       "IDR",
     );
@@ -2590,6 +2643,7 @@ async function main(): Promise<void> {
     const cashflowBeforeConversion = await cashflowService.getSummary(
       env,
       userA.id,
+      DEFAULT_USER_TIMEZONE,
       "today",
       "IDR",
     );
@@ -2642,6 +2696,7 @@ async function main(): Promise<void> {
     const cashflowAfterConversion = await cashflowService.getSummary(
       env,
       userA.id,
+      DEFAULT_USER_TIMEZONE,
       "today",
       "IDR",
     );
