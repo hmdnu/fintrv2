@@ -7,7 +7,7 @@ import type { AuthBindings } from "../../../types/app-env.types";
 import { isoFromEpoch } from "../../../libs/time.lib";
 import { getDueIncomeOccurrence } from "../income-schedule-occurrence";
 
-export interface IncomePostingSummary {
+interface IncomePostingSummary {
   readonly schedules: number;
   readonly due: number;
   readonly posted: number;

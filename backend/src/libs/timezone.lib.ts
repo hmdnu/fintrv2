@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { Temporal } from "./temporal.lib";
 
-export function canonicalizeTimezone(value: string): string {
+function canonicalizeTimezone(value: string): string {
   const candidate = value.trim();
   if (!candidate) {
     throw new RangeError("Invalid IANA timezone");

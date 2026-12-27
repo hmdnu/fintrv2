@@ -13,7 +13,7 @@ const currencyQuerySchema = z.preprocess(
   z.string().regex(/^[A-Z]{3}$/),
 );
 
-export const reportGroupBySchema = z.enum([
+const reportGroupBySchema = z.enum([
   "day",
   "week",
   "month",

@@ -7,13 +7,13 @@ import { transactionKindSchema } from "../transactions/transactions.dto";
 import { getCashflowPeriodRange } from "./cashflow-period";
 import type { CashflowPeriod } from "./cashflow-period";
 
-export interface CashflowSummary {
+interface CashflowSummary {
   readonly currency: string;
   readonly income: number;
   readonly spending: number;
 }
 
-export type CashflowErrorCode = "cashflow_out_of_range";
+type CashflowErrorCode = "cashflow_out_of_range";
 
 export class CashflowError extends Error {
   readonly name = "CashflowError";

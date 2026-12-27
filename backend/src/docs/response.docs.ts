@@ -17,7 +17,7 @@ export const errorDataSchema = {
   description: "Detailed error information or null when no details are available.",
 } satisfies SchemaObject;
 
-export const unexpectedErrorDataSchema = {
+const unexpectedErrorDataSchema = {
   type: "object",
   required: ["requestId"],
   properties: {

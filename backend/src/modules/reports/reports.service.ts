@@ -15,7 +15,7 @@ import {
 
 export type ReportKind = "expense" | "income";
 
-export interface ReportPoint {
+interface ReportPoint {
   readonly key: string;
   readonly label: string;
   readonly amount: number;

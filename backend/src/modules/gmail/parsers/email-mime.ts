@@ -22,7 +22,7 @@ const NAMED_ENTITIES: Record<string, string> = {
   quot: '"',
 };
 
-export class EmailMimeError extends Error {
+class EmailMimeError extends Error {
   readonly name = "EmailMimeError";
 
   constructor() {
