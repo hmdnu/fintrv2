@@ -57,14 +57,14 @@ type AccountFetchResult = {
   readonly failed: boolean;
 };
 
-export interface GmailAccount {
+interface GmailAccount {
   readonly id: string;
   readonly gmailAddress: string;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
 
-export interface GmailFetchSummary {
+interface GmailFetchSummary {
   readonly accounts: number;
   readonly messages: number;
   readonly failed: number;
@@ -87,7 +87,7 @@ function isUniqueViolation(error: unknown): boolean {
   return cause !== error && isUniqueViolation(cause);
 }
 
-export function gmailSource(email: string): string {
+function gmailSource(email: string): string {
   return `gmail:${email.toLowerCase()}`;
 }
 
@@ -185,7 +185,6 @@ export class GmailService {
   }
 
   private async verifyCredentials(
-    bindings: AuthBindings,
     email: string,
     appPassword: string,
   ): Promise<void> {
@@ -254,7 +253,7 @@ export class GmailService {
     input: GmailCredentialsInput,
   ): Promise<GmailAccount> {
     const { email, appPassword } = gmailCredentialsSchema.parse(input);
-    await this.verifyCredentials(bindings, email, appPassword);
+    await this.verifyCredentials(email, appPassword);
 
     if (await this.findAddressConflict(bindings, email, null)) {
       throw new GmailError("gmail_account_already_linked");
@@ -305,7 +304,7 @@ export class GmailService {
     }
 
     const { email, appPassword } = gmailCredentialsSchema.parse(input);
-    await this.verifyCredentials(bindings, email, appPassword);
+    await this.verifyCredentials(email, appPassword);
 
     if (await this.findAddressConflict(bindings, email, accountId)) {
       throw new GmailError("gmail_account_already_linked");
@@ -486,7 +485,6 @@ export class GmailService {
     let cursor = await this.readCursor(bindings, row.userId, source);
     for (;;) {
       const batch = await this.fetchBatch(
-        bindings,
         row.gmailAddress,
         appPassword,
         cursor,
@@ -544,7 +542,6 @@ export class GmailService {
   }
 
   private async fetchBatch(
-    bindings: AuthBindings,
     email: string,
     appPassword: string,
     cursor: ImapCursor | null,

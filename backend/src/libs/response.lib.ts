@@ -1,7 +1,7 @@
 import type { Context, Env } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 
-export interface ApiResponse<T> {
+interface ApiResponse<T> {
   readonly code: number;
   readonly message: string;
   readonly data: T;

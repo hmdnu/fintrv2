@@ -36,7 +36,7 @@ export interface IncomeSchedule {
   readonly updatedAt: string;
 }
 
-export type IncomeScheduleErrorCode =
+type IncomeScheduleErrorCode =
   | "income_schedule_not_found"
   | "invalid_category"
   | "category_kind_mismatch";

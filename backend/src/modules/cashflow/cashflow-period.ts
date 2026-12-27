@@ -8,7 +8,7 @@ import {
 
 export type CashflowPeriod = "today" | "week" | "month";
 
-export interface CashflowPeriodRange {
+interface CashflowPeriodRange {
   readonly startEpochMs: number;
   readonly endEpochMs: number;
 }

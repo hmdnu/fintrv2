@@ -14,7 +14,7 @@ import {
 
 type CategoryRow = typeof categories.$inferSelect;
 
-export interface Category {
+interface Category {
   readonly id: string;
   readonly name: string;
   readonly kind: CategoryKind;
@@ -22,7 +22,7 @@ export interface Category {
   readonly updatedAt: string;
 }
 
-export type CategoryErrorCode =
+type CategoryErrorCode =
   | "category_not_found"
   | "category_name_taken"
   | "category_in_use";

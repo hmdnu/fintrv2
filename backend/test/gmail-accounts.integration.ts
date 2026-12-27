@@ -1716,7 +1716,7 @@ async function main(): Promise<void> {
 
     stage = "fetch encryption and cursor";
     fakeImap.resetFetchHandlers();
-    const fetchAccountA = await fetchService.connect(env, userA.id, {
+    await fetchService.connect(env, userA.id, {
       email: "fetch-a@example.test",
       appPassword: FETCH_PASSWORD_A,
     });
@@ -2108,7 +2108,7 @@ async function main(): Promise<void> {
     await execute(env.DB, "DELETE FROM raw_events WHERE id = ?", atomicRawId);
 
     stage = "fetch irrelevant and retry";
-    const fetchAccountMixed = await fetchService.connect(env, userA.id, {
+    await fetchService.connect(env, userA.id, {
       email: "fetch-mixed@example.test",
       appPassword: FETCH_PASSWORD_MIXED,
     });
@@ -2241,7 +2241,7 @@ async function main(): Promise<void> {
     assert(nextTransaction, "new message blocked by failed row");
 
     stage = "fetch deduplication";
-    const fetchAccountDedupe = await fetchService.connect(env, userA.id, {
+    await fetchService.connect(env, userA.id, {
       email: "fetch-dedupe@example.test",
       appPassword: FETCH_PASSWORD_DEDUPE,
     });

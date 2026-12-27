@@ -50,7 +50,7 @@ export interface Transaction {
   readonly updatedAt: string;
 }
 
-export type TransactionErrorCode =
+type TransactionErrorCode =
   | "transaction_not_found"
   | "transaction_read_only"
   | "invalid_category"

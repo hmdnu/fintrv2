@@ -7,7 +7,7 @@ import { nowIso } from "../../libs/time.lib";
 import { transactionKindSchema } from "../transactions/transactions.dto";
 import type { SetStarterBalanceInput } from "./balances.dto";
 
-export interface StarterBalance {
+interface StarterBalance {
   readonly currency: string;
   readonly starterBalance: number;
 }
@@ -16,7 +16,7 @@ export interface Balance extends StarterBalance {
   readonly currentBalance: number;
 }
 
-export type BalanceErrorCode = "balance_out_of_range";
+type BalanceErrorCode = "balance_out_of_range";
 
 export class BalanceError extends Error {
   readonly name = "BalanceError";

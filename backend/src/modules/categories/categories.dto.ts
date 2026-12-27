@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 export const categoryKindSchema = z.enum(["income", "expense"]);
-export const categoryNameSchema = z.string().trim().min(1).max(128);
+const categoryNameSchema = z.string().trim().min(1).max(128);
 export const categoryParamsSchema = z.object({ id: z.string().min(1) });
 
 export const createCategorySchema = z.object({

@@ -14,7 +14,3 @@ export const cashflowSummaryQuerySchema = z.object({
   period: z.enum(["today", "week", "month"]),
   currency: currencyQuerySchema,
 });
-
-export type CashflowSummaryQuery = z.infer<
-  typeof cashflowSummaryQuerySchema
->;
