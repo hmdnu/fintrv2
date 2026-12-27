@@ -28,6 +28,7 @@ export default {
     ctx.waitUntil(
       Promise.all([
         gmailService.fetchAll(env),
+        gmailService.purgeExpiredRawEmails(env),
         incomePostingService.postDue(env),
       ]),
     );

@@ -432,6 +432,10 @@ async function main(): Promise<void> {
       env.DB,
       "database/migrations/0016_mute_celestials.sql",
     );
+    await applyMigration(
+      env.DB,
+      "database/migrations/0017_old_sentinels.sql",
+    );
 
     stage = "fixtures";
     const db = createDatabase(env.DB);

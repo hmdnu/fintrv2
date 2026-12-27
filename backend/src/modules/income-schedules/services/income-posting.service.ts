@@ -1,4 +1,4 @@
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import { createDatabase } from "../../../../database/client";
 import { incomeSchedules } from "../../../../database/schema/income-schedules.schema";
 import { transactions } from "../../../../database/schema/transactions.schema";
@@ -62,6 +62,24 @@ export class IncomePostingService {
           continue;
         }
         due += 1;
+
+        const existingBeforeInsertRows = await this.db(bindings)
+          .select({ id: transactions.id })
+          .from(transactions)
+          .where(
+            and(
+              eq(transactions.incomeScheduleId, row.id),
+              inArray(transactions.scheduledFor, [
+                occurrence.localDate,
+                `${occurrence.localDate}T00:00:00.000Z`,
+              ]),
+            ),
+          )
+          .limit(1);
+        if (existingBeforeInsertRows[0]) {
+          alreadyPosted += 1;
+          continue;
+        }
 
         const inserted = await this.db(bindings)
           .insert(transactions)

@@ -15,6 +15,9 @@ import { unusedImapClient } from "./imap-client.stub";
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const UNEXPECTED_MESSAGE = "Something went wrong while processing this request";
+const RAW_EMAIL_MUST_NOT_LEAK = "RAW_EMAIL_MUST_NOT_LEAK";
+const NON_ERROR_MUST_NOT_LEAK = "NON_ERROR_MUST_NOT_LEAK";
+const RESPONSE_BODY_MUST_NOT_LEAK = "RESPONSE_BODY_MUST_NOT_LEAK";
 const MIGRATIONS = [
   "database/migrations/0000_initial_schema.sql",
   "database/migrations/0001_google_oauth.sql",
@@ -33,6 +36,7 @@ const MIGRATIONS = [
   "database/migrations/0014_luxuriant_katie_power.sql",
   "database/migrations/0015_low_korg.sql",
   "database/migrations/0016_mute_celestials.sql",
+  "database/migrations/0017_old_sentinels.sql",
 ] as const;
 
 type CapturedLog = {
@@ -161,6 +165,11 @@ function expectSingleSummary(
   expectEqual(summaries.length, 1, `${path} request summary count`);
   const summary = summaries[0];
   assert(summary, `${path} request summary missing`);
+  expectEqual(
+    "response" in summary.entry,
+    false,
+    `${path} summary logged a response body`,
+  );
   expectEqual(summary.entry.status, status, `${path} logged status`);
   expectEqual(summary.entry.method, method, `${path} logged method`);
   expectEqual(summary.entry.path, path, `${path} logged path`);
@@ -180,6 +189,7 @@ function expectSingleSummary(
 async function expectUnexpected(
   result: RequestResult,
   path: string,
+  sensitiveMarker: string,
 ): Promise<string> {
   expectEqual(result.response.status, 500, `${path} response status`);
   const body = (await result.response.json()) as ApiBody;
@@ -192,8 +202,7 @@ async function expectUnexpected(
   expectEqual(body.message, UNEXPECTED_MESSAGE, `${path} client message`);
   const serialized = JSON.stringify(body);
   assert(
-    !serialized.includes("sensitive sql detail") &&
-      !serialized.includes("string failure"),
+    !serialized.includes(sensitiveMarker),
     `${path} client body leaked the raw error`,
   );
   assert(body.data, `${path} missing error data`);
@@ -211,30 +220,22 @@ async function expectUnexpected(
   return requestId;
 }
 
-function expectDetailedError(
+function expectMetadataError(
   result: RequestResult,
   requestId: string,
   name: string,
-  message: string,
 ): void {
   const errors = result.logs.filter((log) => log.entry.type === "error");
-  expectEqual(errors.length, 1, `${name} detailed log count`);
+  expectEqual(errors.length, 1, `${name} metadata log count`);
   const log = errors[0];
-  assert(log, `${name} detailed log missing`);
-  expectEqual(log.level, "error", `${name} detailed log level`);
+  assert(log, `${name} metadata log missing`);
+  expectEqual(log.level, "error", `${name} metadata log level`);
   expectEqual(log.entry.requestId, requestId, `${name} log request ID`);
-  expectEqual(log.entry.error?.name, name, `${name} log error name`);
-  expectEqual(log.entry.error?.message, message, `${name} log message`);
-  assert(
-    log.entry.error?.stack?.includes(message),
-    `${name} log stack missing`,
-  );
-}
-
-function expectSummaryResponse(result: RequestResult, body: ApiBody): void {
-  const summary = result.logs.find((log) => log.entry.type === "request");
-  assert(summary, "Request summary missing for response comparison");
-  expectJsonEqual(summary.entry.response, body, "Logged response body mismatch");
+  const detail = log.entry.error;
+  assert(detail, `${name} error detail missing`);
+  expectEqual(detail.name, name, `${name} log error name`);
+  expectEqual("message" in detail, false, `${name} logged an error message`);
+  expectEqual("stack" in detail, false, `${name} logged a stack`);
 }
 
 function schemaIncludesType(schema: Schema | undefined, type: string): boolean {
@@ -318,10 +319,10 @@ async function main(): Promise<void> {
       apiResponse(c, StatusCodes.OK, "OK", null),
     );
     app.get("/__test/unexpected", () => {
-      throw new Error("sensitive sql detail");
+      throw new Error(RAW_EMAIL_MUST_NOT_LEAK);
     });
     app.get("/__test/non-error", () => {
-      throw "string failure";
+      throw NON_ERROR_MUST_NOT_LEAK;
     });
 
     const request = async (
@@ -351,6 +352,7 @@ async function main(): Promise<void> {
     const unexpectedId = await expectUnexpected(
       unexpected,
       "/__test/unexpected",
+      RAW_EMAIL_MUST_NOT_LEAK,
     );
     const unexpectedErrors = unexpected.logs.filter(
       (log) => log.entry.type === "error",
@@ -364,18 +366,30 @@ async function main(): Promise<void> {
       unexpectedId,
       "Unexpected error log request ID",
     );
+    const unexpectedDetail = unexpectedError.entry.error;
+    assert(unexpectedDetail, "Unexpected error detail missing");
+    expectEqual(unexpectedDetail.name, "Error", "Unexpected error name");
     expectEqual(
-      unexpectedError.entry.error?.message,
-      "sensitive sql detail",
-      "Unexpected detailed log message",
+      "message" in unexpectedDetail,
+      false,
+      "Unexpected error logged a message",
+    );
+    expectEqual(
+      "stack" in unexpectedDetail,
+      false,
+      "Unexpected error logged a stack",
     );
     assert(
-      unexpectedError.entry.error?.stack?.includes("sensitive sql detail"),
-      "Unexpected detailed log stack missing",
+      !unexpected.raw.some((log) => log.text.includes(RAW_EMAIL_MUST_NOT_LEAK)),
+      "Raw email marker appeared in logs",
     );
 
     const nonError = await request("/__test/non-error");
-    const nonErrorId = await expectUnexpected(nonError, "/__test/non-error");
+    const nonErrorId = await expectUnexpected(
+      nonError,
+      "/__test/non-error",
+      NON_ERROR_MUST_NOT_LEAK,
+    );
     const nonErrorErrors = nonError.logs.filter(
       (log) => log.entry.type === "error",
     );
@@ -383,16 +397,22 @@ async function main(): Promise<void> {
     const nonErrorLog = nonErrorErrors[0];
     assert(nonErrorLog, "Non-Error log missing");
     expectEqual(nonErrorLog.entry.requestId, nonErrorId, "Non-Error request ID");
-    expectEqual(nonErrorLog.entry.error?.name, "NonError", "Non-Error name");
+    const nonErrorDetail = nonErrorLog.entry.error;
+    assert(nonErrorDetail, "Non-Error detail missing");
+    expectEqual(nonErrorDetail.name, "NonError", "Non-Error name");
     expectEqual(
-      nonErrorLog.entry.error?.message,
-      "string failure",
-      "Non-Error message",
+      "message" in nonErrorDetail,
+      false,
+      "Non-Error logged a message",
     );
     expectEqual(
-      nonErrorLog.entry.error && "stack" in nonErrorLog.entry.error,
+      "stack" in nonErrorDetail,
       false,
       "Non-Error fabricated a stack",
+    );
+    assert(
+      !nonError.raw.some((log) => log.text.includes(NON_ERROR_MUST_NOT_LEAK)),
+      "Non-error marker appeared in logs",
     );
 
     const requestIds = new Set([successId, unexpectedId, nonErrorId]);
@@ -422,19 +442,17 @@ async function main(): Promise<void> {
       "Known transaction data",
     );
     const missingId = expectSingleSummary(missing, 404, missingPath, "PATCH");
-    expectDetailedError(
+    expectMetadataError(
       missing,
       missingId,
       "TransactionError",
-      "transaction_not_found",
     );
-    expectSummaryResponse(missing, missingBody);
     requestIds.add(missingId);
 
     const invalid = await request("/transactions", {
       method: "POST",
       headers: sessionHeaders,
-      body: "{}",
+      body: JSON.stringify({ amount: RESPONSE_BODY_MUST_NOT_LEAK }),
     });
     expectEqual(invalid.response.status, 400, "Validation status");
     const invalidBody = (await invalid.response.json()) as ApiBody;
@@ -455,7 +473,12 @@ async function main(): Promise<void> {
       0,
       "Validation fabricated an exception log",
     );
-    expectSummaryResponse(invalid, invalidBody);
+    assert(
+      !invalid.raw.some((log) =>
+        log.text.includes(RESPONSE_BODY_MUST_NOT_LEAK),
+      ),
+      "Response body marker appeared in logs",
+    );
     requestIds.add(invalidId);
     for (const result of [missing, invalid]) {
       for (const secret of [token, headerSecret]) {
@@ -479,13 +502,11 @@ async function main(): Promise<void> {
       );
       expectEqual(oauthBody.data, null, "Known OAuth data");
       const oauthId = expectSingleSummary(oauth, 500, "/auth/google");
-      expectDetailedError(
+      expectMetadataError(
         oauth,
         oauthId,
         "AuthError",
-        "OAuth is not configured",
       );
-      expectSummaryResponse(oauth, oauthBody);
       requestIds.add(oauthId);
     } finally {
       proxy.env.GOOGLE_CLIENT_ID = previousClientId;
@@ -511,7 +532,6 @@ async function main(): Promise<void> {
       0,
       "Not-found fabricated an exception log",
     );
-    expectSummaryResponse(notFound, notFoundBody);
     requestIds.add(notFoundId);
 
     const docs = await request("/docs/openapi.json");

@@ -162,6 +162,7 @@ The registry validates every result before any transaction write. Invalid output
 
 - Keep `version` stable while parsing behavior is unchanged.
 - Bump `version` whenever parsing logic changes. Replay selects only raw events owned by that parser whose stored version is null or different.
+- Raw email content is purged 30 days after raw-event `created_at` for every status. Purged rows keep metadata and existing transactions, but are not retried or replayed.
 - Adding a plugin does not reassign existing raw events and does not replay another parser's rows.
 - Registration does not rewind the shared IMAP cursor. Already-passed historical email is not backfilled.
 - References must be stable across duplicate emails for the same parser. They do not need a parser prefix.
