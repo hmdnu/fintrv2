@@ -249,6 +249,14 @@ async function main(): Promise<void> {
       env.DB,
       "database/migrations/0014_luxuriant_katie_power.sql",
     );
+    await applyMigration(
+      env.DB,
+      "database/migrations/0015_low_korg.sql",
+    );
+    await applyMigration(
+      env.DB,
+      "database/migrations/0016_mute_celestials.sql",
+    );
 
     stage = "key-generation";
     const { publicKey, privateKey } = await crypto.subtle.generateKey(

@@ -249,6 +249,11 @@ export const categoriesDocs = {
             description: "Category not found.",
             content: json(errorResponseSchema),
           },
+          "409": {
+            description:
+              "Category is referenced by an active income schedule.",
+            content: json(errorResponseSchema),
+          },
           "500": {
             description: "Unexpected error.",
             content: json(unexpectedErrorResponseSchema),

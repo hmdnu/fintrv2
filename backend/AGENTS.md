@@ -14,6 +14,7 @@ For the planned BCA Gmail import, `../bca-expense.eml` is the expense email exam
 - `src/app.ts` is the composition root. It constructs `AppModule`, registers middleware and error handlers, and mounts Scalar.
 - `src/app.module.ts` constructs feature modules and registers their endpoints plus the root health route.
 - `src/modules/gmail/services/gmail-fetch-lock.service.ts` serializes scheduled Gmail fetches with a singleton D1 lease. Abandoned leases expire after 16 minutes.
+- `src/modules/gmail/parsers/` contains compile-time email parser plugins and their shared contract. Gmail owns transport and persistence. See the [parser plugin guide](docs/parser-plugins.md) before adding a bank or e-wallet parser.
 - `src/docs/index.ts` composes a static OpenAPI 3.1 document. Scalar serves `/docs` and `/docs/openapi.json`; routes do not generate the document.
 - `src/types/app-env.types.ts` declares Worker bindings and request variables. Source code reads D1 through the injected database factory.
 
@@ -27,6 +28,7 @@ For the planned BCA Gmail import, `../bca-expense.eml` is the expense email exam
 | `src/middlewares/` | Hono middleware. |
 | `src/libs/` | Utilities and module-owned helpers. |
 | `src/docs/` | Static OpenAPI documents grouped by endpoint module. |
+| `docs/` | Developer guides, including [parser plugin authoring](docs/parser-plugins.md). |
 | `database/schema/` | Drizzle tables named `*.schema.ts`. |
 | `database/migrations/` | Generated SQL migrations. Currently empty except `.gitkeep`. |
 | `database/seeders/` | Seed scripts. Currently empty except `.gitkeep`. |
@@ -71,6 +73,8 @@ No build, test, lint, or format script exists. Typecheck uses `tsc --noEmit`. Re
 | `src/app.ts` | Composition root, middleware, error handlers, and Scalar mount. |
 | `src/app.module.ts` | Feature module construction and endpoint registration. |
 | `src/modules/gmail/services/gmail-fetch-lock.service.ts` | Atomic D1 lease for scheduled Gmail fetches. |
+| `src/modules/gmail/parsers/index.ts` | Static email parser plugin registration. |
+| `docs/parser-plugins.md` | Parser contract, ownership rules, and author workflow. |
 | `src/modules/auth/auth.controller.ts` | Auth validation and HTTP responses. |
 | `src/modules/auth/auth.dto.ts` | Auth Zod DTO schemas and inferred types. |
 | `src/constants/auth.constants.ts` | Shared auth endpoints, cookie names, and TTL constants. |
@@ -96,7 +100,7 @@ No build, test, lint, or format script exists. Typecheck uses `tsc --noEmit`. Re
 
 ## Testing & QA
 
-Integration coverage lives in `test/auth.integration.ts`; run it with `bun test/auth.integration.ts`. Current QA also includes typecheck and HTTP smoke checks.
+Integration coverage lives in `test/auth.integration.ts`; run it with `bun test/auth.integration.ts`. Current QA also includes typecheck and HTTP smoke checks. Parser changes must follow the [parser plugin guide](docs/parser-plugins.md) and include synthetic redacted tests.
 
 With the local Worker running on port 8787:
 

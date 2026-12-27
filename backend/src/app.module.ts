@@ -16,12 +16,19 @@ import { UserService } from "./modules/auth/services/user.service";
 import { CategoriesController } from "./modules/categories/categories.controller";
 import { CategoriesModule } from "./modules/categories/categories.module";
 import { CategoriesService } from "./modules/categories/categories.service";
+import { IncomeSchedulesController } from "./modules/income-schedules/income-schedules.controller";
+import { IncomeSchedulesModule } from "./modules/income-schedules/income-schedules.module";
+import { IncomeSchedulesService } from "./modules/income-schedules/income-schedules.service";
+import { IncomePostingService } from "./modules/income-schedules/services/income-posting.service";
 import { CashflowController } from "./modules/cashflow/cashflow.controller";
 import { CashflowModule } from "./modules/cashflow/cashflow.module";
 import { CashflowService } from "./modules/cashflow/cashflow.service";
 import { GmailController } from "./modules/gmail/gmail.controller";
 import { GmailModule } from "./modules/gmail/gmail.module";
 import { GmailService } from "./modules/gmail/gmail.service";
+import { EmailParserRegistry } from "./modules/gmail/parsers/email-parser-registry";
+import { EMAIL_PARSER_PLUGINS } from "./modules/gmail/parsers";
+import type { EmailParserPlugin } from "./modules/gmail/parsers/email-parser-plugin";
 import type { ImapClient } from "./modules/gmail/services/imap-client.service";
 import { GmailFetchLockService } from "./modules/gmail/services/gmail-fetch-lock.service";
 import { TransactionsController } from "./modules/transactions/transactions.controller";
@@ -36,13 +43,27 @@ export interface AppOptions {
   googleEndpoints?: GoogleEndpoints;
   imapClient: ImapClient;
   now?: () => number;
+  parserPlugins?: readonly EmailParserPlugin[];
+}
+
+export function createIncomePostingService(
+  options: AppOptions,
+): IncomePostingService {
+  return new IncomePostingService(
+    createDatabase,
+    options.now ?? Date.now,
+  );
 }
 
 export function createGmailService(options: AppOptions): GmailService {
+  const parsers = new EmailParserRegistry(
+    options.parserPlugins ?? EMAIL_PARSER_PLUGINS,
+  );
   return new GmailService(
     createDatabase,
     options.imapClient,
     new GmailFetchLockService(createDatabase),
+    parsers,
   );
 }
 
@@ -92,6 +113,17 @@ function createCategoriesModule(): CategoriesModule {
   return new CategoriesModule(categoriesController);
 }
 
+function createIncomeSchedulesModule(options: AppOptions): IncomeSchedulesModule {
+  const incomeSchedulesService = new IncomeSchedulesService(
+    createDatabase,
+    options.now ?? Date.now,
+  );
+  const incomeSchedulesController = new IncomeSchedulesController(
+    incomeSchedulesService,
+  );
+  return new IncomeSchedulesModule(incomeSchedulesController);
+}
+
 function createTransactionsModule(): TransactionsModule {
   const transactionsService = new TransactionsService(createDatabase);
   const transactionsController = new TransactionsController(transactionsService);
@@ -114,6 +146,7 @@ export class AppModule {
   private readonly balancesModule: BalancesModule;
   private readonly cashflowModule: CashflowModule;
   private readonly categoriesModule: CategoriesModule;
+  private readonly incomeSchedulesModule: IncomeSchedulesModule;
   private readonly transactionsModule: TransactionsModule;
   private readonly reportsModule: ReportsModule;
 
@@ -125,6 +158,7 @@ export class AppModule {
     this.balancesModule = createBalancesModule();
     this.cashflowModule = createCashflowModule(options);
     this.categoriesModule = createCategoriesModule();
+    this.incomeSchedulesModule = createIncomeSchedulesModule(options);
     this.transactionsModule = createTransactionsModule();
     this.reportsModule = createReportsModule(options);
   }
@@ -135,6 +169,7 @@ export class AppModule {
     this.balancesModule.register(app);
     this.cashflowModule.register(app);
     this.categoriesModule.register(app);
+    this.incomeSchedulesModule.register(app);
     this.transactionsModule.register(app);
     this.reportsModule.register(app);
 

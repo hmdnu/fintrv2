@@ -20,6 +20,7 @@ export const rawEvents = sqliteTable(
     receivedAt: text("received_at").notNull(),
     rawEmail: text("raw_email"),
     status: text("status").notNull().default("received"),
+    parserId: text("parser_id").notNull(),
     parserVersion: text("parser_version"),
     errorReason: text("error_reason"),
     processedAt: text("processed_at"),

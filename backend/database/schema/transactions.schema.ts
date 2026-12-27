@@ -35,15 +35,17 @@ export const transactions = sqliteTable(
     merchant: text("merchant"),
     postedAt: text("posted_at").notNull(),
     origin: text("origin").notNull(),
+    parserId: text("parser_id"),
     externalRef: text("external_ref"),
+    /** User-local YYYY-MM-DD occurrence key for scheduled income. */
     scheduledFor: text("scheduled_for"),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
     deletedAt: text("deleted_at"),
   },
   (table) => [
-    uniqueIndex("transactions_user_external_ref_unique")
-      .on(table.userId, table.externalRef)
+    uniqueIndex("transactions_user_parser_external_ref_unique")
+      .on(table.userId, table.parserId, table.externalRef)
       .where(sql`${table.externalRef} is not null`),
     uniqueIndex("transactions_raw_event_external_ref_unique")
       .on(table.rawEventId, table.externalRef)
@@ -75,6 +77,7 @@ export const transactions = sqliteTable(
         (
           ${table.origin} = 'manual'
           and ${table.kind} in ('income', 'expense')
+          and ${table.parserId} is null
           and ${table.rawEventId} is null
           and ${table.incomeScheduleId} is null
           and ${table.scheduledFor} is null
@@ -82,7 +85,8 @@ export const transactions = sqliteTable(
         )
         or (
           ${table.origin} = 'gmail'
-          and ${table.kind} in ('expense', 'transfer')
+          and ${table.kind} in ('income', 'expense', 'transfer')
+          and ${table.parserId} is not null
           and ${table.rawEventId} is not null
           and ${table.incomeScheduleId} is null
           and ${table.scheduledFor} is null
@@ -90,6 +94,7 @@ export const transactions = sqliteTable(
         or (
           ${table.origin} = 'scheduled'
           and ${table.kind} = 'income'
+          and ${table.parserId} is null
           and ${table.incomeScheduleId} is not null
           and ${table.scheduledFor} is not null
           and ${table.rawEventId} is null

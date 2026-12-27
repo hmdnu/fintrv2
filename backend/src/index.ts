@@ -1,5 +1,8 @@
 import { createApp } from "./app";
-import { createGmailService } from "./app.module";
+import {
+  createGmailService,
+  createIncomePostingService,
+} from "./app.module";
 import type { AppEnv } from "./types/app-env.types";
 import { ImapClientService } from "./modules/gmail/services/imap-client.service";
 import { connectImapSocket } from "./modules/gmail/services/imap-socket.service";
@@ -7,6 +10,7 @@ import { connectImapSocket } from "./modules/gmail/services/imap-socket.service"
 const imapClient = new ImapClientService(connectImapSocket);
 const app = createApp({ imapClient });
 const gmailService = createGmailService({ imapClient });
+const incomePostingService = createIncomePostingService({ imapClient });
 
 export default {
   async fetch(
@@ -21,6 +25,11 @@ export default {
     env: AppEnv["Bindings"],
     ctx: ExecutionContext,
   ): void {
-    ctx.waitUntil(gmailService.fetchAll(env));
+    ctx.waitUntil(
+      Promise.all([
+        gmailService.fetchAll(env),
+        incomePostingService.postDue(env),
+      ]),
+    );
   },
 };

@@ -158,6 +158,7 @@ export class TransactionsService {
         merchant: input.merchant ?? null,
         postedAt: isoFromEpoch(input.postedAt),
         origin: "manual",
+        parserId: null,
         rawEventId: null,
         incomeScheduleId: null,
         externalRef: null,

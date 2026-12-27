@@ -1,0 +1,1526 @@
+import { readFileSync } from "node:fs";
+import { eq } from "drizzle-orm";
+import { getPlatformProxy, type PlatformProxy } from "wrangler";
+import type { Hono } from "hono";
+import { createDatabase, type Database } from "../database/client";
+import { categories } from "../database/schema/categories.schema";
+import { incomeSchedules } from "../database/schema/income-schedules.schema";
+import { sessions } from "../database/schema/sessions.schema";
+import { transactions } from "../database/schema/transactions.schema";
+import { users } from "../database/schema/users.schema";
+import { createApp } from "../src/app";
+import { createIncomePostingService } from "../src/app.module";
+import {
+  SESSION_COOKIE_NAME,
+  SESSION_TTL_MS,
+} from "../src/constants/auth.constants";
+import type { AppEnv } from "../src/types/app-env.types";
+import { sha256Hex } from "../src/libs/auth.lib";
+import { isoFromEpoch, nowIso } from "../src/libs/time.lib";
+import {
+  getDueIncomeOccurrence,
+  type IncomeOccurrence,
+} from "../src/modules/income-schedules/income-schedule-occurrence";
+import { unusedImapClient } from "./imap-client.stub";
+
+function expectEqual(
+  actual: unknown,
+  expected: unknown,
+  message: string,
+): void {
+  if (!Object.is(actual, expected)) {
+    throw new Error(
+      `Assertion: ${message}; expected ${String(expected)}, received ${String(actual)}`,
+    );
+  }
+}
+
+function expectJsonEqual(
+  actual: unknown,
+  expected: unknown,
+  message: string,
+): void {
+  const actualJson = JSON.stringify(actual);
+  const expectedJson = JSON.stringify(expected);
+  if (actualJson !== expectedJson) {
+    throw new Error(
+      `Assertion: ${message}; expected ${expectedJson}, received ${actualJson}`,
+    );
+  }
+}
+
+function expectOccurrence(
+  actual: IncomeOccurrence | null,
+  expected: IncomeOccurrence | null,
+  message: string,
+): void {
+  if (actual === null || expected === null) {
+    expectEqual(actual, expected, message);
+    return;
+  }
+  expectEqual(actual.localDate, expected.localDate, `${message} local date`);
+  expectEqual(
+    isoFromEpoch(actual.postedAtEpochMs),
+    isoFromEpoch(expected.postedAtEpochMs),
+    `${message} posted instant`,
+  );
+}
+
+const MIGRATIONS = [
+  "database/migrations/0000_initial_schema.sql",
+  "database/migrations/0001_google_oauth.sql",
+  "database/migrations/0002_openid_client_nonce.sql",
+  "database/migrations/0003_special_iron_patriot.sql",
+  "database/migrations/0004_early_nightcrawler.sql",
+  "database/migrations/0005_handy_guardian.sql",
+  "database/migrations/0006_iso_timestamp_data.sql",
+  "database/migrations/0007_lucky_fixer.sql",
+  "database/migrations/0008_gmail_imap_data.sql",
+  "database/migrations/0009_worthless_shatterstar.sql",
+  "database/migrations/0010_round_leo.sql",
+  "database/migrations/0011_careless_valkyrie.sql",
+  "database/migrations/0012_smiling_tattoo.sql",
+  "database/migrations/0013_confused_stephen_strange.sql",
+  "database/migrations/0014_luxuriant_katie_power.sql",
+  "database/migrations/0015_low_korg.sql",
+  "database/migrations/0016_mute_celestials.sql",
+] as const;
+
+const TZ = "Asia/Jakarta";
+const NEW_YORK = "America/New_York";
+
+expectOccurrence(
+  getDueIncomeOccurrence(
+    Date.parse("2026-02-28T03:00:00.000Z"),
+    TZ,
+    31,
+    "09:15",
+    Date.parse("2026-02-27T00:00:00.000Z"),
+  ),
+  {
+    localDate: "2026-02-28",
+    postedAtEpochMs: Date.parse("2026-02-28T02:15:00.000Z"),
+  },
+  "Jakarta short-month occurrence",
+);
+expectOccurrence(
+  getDueIncomeOccurrence(
+    Date.parse("2026-02-28T02:14:59.000Z"),
+    TZ,
+    31,
+    "09:15",
+    Date.parse("2026-02-27T00:00:00.000Z"),
+  ),
+  null,
+  "Before scheduled instant",
+);
+expectOccurrence(
+  getDueIncomeOccurrence(
+    Date.parse("2026-02-28T02:15:00.000Z"),
+    TZ,
+    31,
+    "09:15",
+    Date.parse("2026-02-27T00:00:00.000Z"),
+  ),
+  {
+    localDate: "2026-02-28",
+    postedAtEpochMs: Date.parse("2026-02-28T02:15:00.000Z"),
+  },
+  "Exact scheduled instant",
+);
+expectOccurrence(
+  getDueIncomeOccurrence(
+    Date.parse("2026-02-28T04:00:00.000Z"),
+    TZ,
+    31,
+    "09:15",
+    Date.parse("2026-02-28T03:00:00.000Z"),
+  ),
+  null,
+  "Created after occurrence",
+);
+expectOccurrence(
+  getDueIncomeOccurrence(
+    Date.parse("2026-03-02T03:00:00.000Z"),
+    TZ,
+    1,
+    "09:00",
+    Date.parse("2026-02-01T00:00:00.000Z"),
+  ),
+  null,
+  "No previous-day catch-up",
+);
+expectOccurrence(
+  getDueIncomeOccurrence(
+    Date.parse("2028-02-29T03:00:00.000Z"),
+    TZ,
+    31,
+    "09:15",
+    Date.parse("2028-01-01T00:00:00.000Z"),
+  ),
+  {
+    localDate: "2028-02-29",
+    postedAtEpochMs: Date.parse("2028-02-29T02:15:00.000Z"),
+  },
+  "Leap February last day",
+);
+expectOccurrence(
+  getDueIncomeOccurrence(
+    Date.parse("2026-04-30T03:00:00.000Z"),
+    TZ,
+    31,
+    "09:15",
+    Date.parse("2026-03-01T00:00:00.000Z"),
+  ),
+  {
+    localDate: "2026-04-30",
+    postedAtEpochMs: Date.parse("2026-04-30T02:15:00.000Z"),
+  },
+  "April last day",
+);
+expectOccurrence(
+  getDueIncomeOccurrence(
+    Date.parse("2026-03-31T03:00:00.000Z"),
+    TZ,
+    31,
+    "09:15",
+    Date.parse("2026-03-01T00:00:00.000Z"),
+  ),
+  {
+    localDate: "2026-03-31",
+    postedAtEpochMs: Date.parse("2026-03-31T02:15:00.000Z"),
+  },
+  "Full month day 31",
+);
+expectOccurrence(
+  getDueIncomeOccurrence(
+    Date.parse("2026-03-08T08:00:00.000Z"),
+    NEW_YORK,
+    8,
+    "02:30",
+    Date.parse("2026-03-01T00:00:00.000Z"),
+  ),
+  {
+    localDate: "2026-03-08",
+    postedAtEpochMs: Date.parse("2026-03-08T07:30:00.000Z"),
+  },
+  "DST spring gap",
+);
+expectOccurrence(
+  getDueIncomeOccurrence(
+    Date.parse("2026-11-01T06:30:00.000Z"),
+    NEW_YORK,
+    1,
+    "01:30",
+    Date.parse("2026-10-01T00:00:00.000Z"),
+  ),
+  {
+    localDate: "2026-11-01",
+    postedAtEpochMs: Date.parse("2026-11-01T05:30:00.000Z"),
+  },
+  "DST fall overlap uses earlier instant",
+);
+
+type Envelope<T> = {
+  code: number;
+  message: string;
+  data: T;
+};
+
+type AppContext = {
+  env: AppEnv["Bindings"];
+  db: Database;
+  app: Hono<AppEnv>;
+  ctx: PlatformProxy<AppEnv["Bindings"]>["ctx"];
+};
+
+type TestUser = {
+  readonly id: string;
+  readonly token: string;
+};
+
+type TestRequestInit = {
+  readonly method?: string;
+  readonly body?: string;
+  readonly headers?: Record<string, string>;
+};
+
+type ErrorIssue = {
+  readonly code?: string;
+  readonly path: (string | number)[];
+  readonly message?: string;
+};
+
+type ErrorData = {
+  readonly issues?: readonly ErrorIssue[];
+  readonly reason?: string;
+};
+
+type ScheduleJson = {
+  readonly id: string;
+  readonly categoryId: string | null;
+  readonly amount: number;
+  readonly amountFormatted: string;
+  readonly currency: string;
+  readonly description: string;
+  readonly dayOfMonth: number;
+  readonly timeOfDay: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+};
+
+type ScheduleData = { readonly schedule: ScheduleJson };
+type ScheduleListData = { readonly schedules: readonly ScheduleJson[] };
+
+type Schema = {
+  readonly type?: string | string[];
+  readonly required?: string[];
+  readonly pattern?: string;
+  readonly minProperties?: number;
+  readonly properties?: Record<string, Schema>;
+  readonly items?: Schema;
+};
+
+type OperationDetail = {
+  readonly operationId?: string;
+  readonly security?: unknown;
+  readonly requestBody?: {
+    readonly required?: boolean;
+    readonly content?: Record<string, { readonly schema?: Schema }>;
+  };
+  readonly responses?: Record<
+    string,
+    { readonly content?: Record<string, { readonly schema?: Schema }> }
+  >;
+};
+
+type OpenApiDocument = {
+  readonly paths?: Record<
+    string,
+    Record<string, OperationDetail | undefined> | undefined
+  >;
+};
+
+async function applyMigration(db: D1Database, path: string): Promise<void> {
+  const sql = readFileSync(path, "utf8");
+  for (const part of sql.split("--> statement-breakpoint")) {
+    const statement = part.trim();
+    if (statement) {
+      await db.prepare(statement).run();
+    }
+  }
+}
+
+async function withApp(
+  now: number,
+  run: (context: AppContext) => Promise<void>,
+  migrations: readonly string[] = MIGRATIONS,
+): Promise<void> {
+  const proxy = await getPlatformProxy<AppEnv["Bindings"]>({
+    configPath: "test/wrangler.jsonc",
+    persist: false,
+    remoteBindings: false,
+    envFiles: ["empty.env"],
+  });
+
+  try {
+    for (const path of migrations) {
+      await applyMigration(proxy.env.DB, path);
+    }
+    const context: AppContext = {
+      env: proxy.env,
+      db: createDatabase(proxy.env.DB),
+      app: createApp({
+        imapClient: unusedImapClient,
+        now: () => now,
+      }),
+      ctx: proxy.ctx,
+    };
+    await run(context);
+  } finally {
+    await proxy.dispose();
+  }
+}
+
+async function request<T>(
+  context: AppContext,
+  path: string,
+  token: string | null,
+  init: TestRequestInit = {},
+): Promise<{ response: Response; body: Envelope<T> }> {
+  const headers: Record<string, string> = { ...init.headers };
+  if (token !== null) {
+    headers.Cookie = `${SESSION_COOKIE_NAME}=${token}`;
+  }
+  if (init.body !== undefined) {
+    headers["Content-Type"] ??= "application/json";
+  }
+  const response = await context.app.fetch(
+    new Request(`http://localhost${path}`, { ...init, headers }),
+    context.env,
+    context.ctx,
+  );
+  return {
+    response,
+    body: (await response.json()) as Envelope<T>,
+  };
+}
+
+async function createUser(
+  context: AppContext,
+  label: string,
+  timeZone = TZ,
+): Promise<TestUser> {
+  const id = crypto.randomUUID();
+  const token = `income-schedule-${label}-${crypto.randomUUID()}`;
+  const realNow = Date.now();
+  const createdAt = isoFromEpoch(realNow);
+  await context.db.insert(users).values({
+    id,
+    googleSub: `income-schedule-${label}`,
+    email: `income-schedule-${label}@example.test`,
+    timezone: timeZone,
+    createdAt,
+    updatedAt: createdAt,
+  });
+  await context.db.insert(sessions).values({
+    tokenHash: await sha256Hex(token),
+    userId: id,
+    expiresAt: isoFromEpoch(realNow + SESSION_TTL_MS),
+    createdAt,
+  });
+  return { id, token };
+}
+
+async function createCategory(
+  context: AppContext,
+  userId: string,
+  name: string,
+  kind: "income" | "expense",
+): Promise<string> {
+  const id = crypto.randomUUID();
+  const now = nowIso();
+  await context.db.insert(categories).values({
+    id,
+    userId,
+    name,
+    kind,
+    createdAt: now,
+    updatedAt: now,
+  });
+  return id;
+}
+
+async function runMigrationTest(): Promise<void> {
+  const preMigration = MIGRATIONS.slice(
+    0,
+    MIGRATIONS.findIndex((path) => path.includes("0015_")),
+  );
+  await withApp(
+    Date.parse("2026-02-28T03:00:00.000Z"),
+    async (context) => {
+      const now = nowIso();
+      await context.env.DB.prepare(
+        "INSERT INTO users (id, google_sub, email, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+      )
+        .bind(
+          "legacy-income-schedule-user",
+          "legacy-income-schedule-sub",
+          "legacy-income-schedule@example.test",
+          now,
+          now,
+        )
+        .run();
+      await context.env.DB.prepare(
+        "INSERT INTO income_schedules (id, user_id, category_id, amount, currency, description, day_of_month, created_at, updated_at) VALUES (?, ?, NULL, 125000, 'IDR', 'Legacy salary', 31, ?, ?)",
+      )
+        .bind(
+          "legacy-income-schedule",
+          "legacy-income-schedule-user",
+          now,
+          now,
+        )
+        .run();
+
+      await applyMigration(
+        context.env.DB,
+        "database/migrations/0015_low_korg.sql",
+      );
+
+      const legacy = await context.env.DB.prepare(
+        "SELECT time_of_day, deleted_at FROM income_schedules WHERE id = ?",
+      )
+        .bind("legacy-income-schedule")
+        .first<{ time_of_day: string; deleted_at: string | null }>();
+      expectEqual(
+        legacy?.time_of_day,
+        "00:00",
+        "Legacy schedule time backfill",
+      );
+      expectEqual(
+        legacy?.deleted_at,
+        null,
+        "Legacy schedule deletion default",
+      );
+
+      let invalidRejected = false;
+      try {
+        await context.env.DB.prepare(
+          "UPDATE income_schedules SET time_of_day = '24:00' WHERE id = ?",
+        )
+          .bind("legacy-income-schedule")
+          .run();
+      } catch {
+        invalidRejected = true;
+      }
+      expectEqual(invalidRejected, true, "HH:mm check rejected 24:00");
+      await context.env.DB.prepare(
+        "UPDATE income_schedules SET time_of_day = '23:59' WHERE id = ?",
+      )
+        .bind("legacy-income-schedule")
+        .run();
+
+      const occurrenceIndex = await context.env.DB.prepare(
+        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'transactions_schedule_occurrence_unique'",
+      ).first<{ sql: string }>();
+      const indexSql = occurrenceIndex?.sql ?? "";
+      expectEqual(
+        indexSql.includes("income_schedule_id"),
+        true,
+        "Occurrence index schedule column",
+      );
+      expectEqual(
+        indexSql.includes("scheduled_for"),
+        true,
+        "Occurrence index occurrence column",
+      );
+    },
+    preMigration,
+  );
+}
+
+async function runCrudTest(): Promise<void> {
+  const fixedNow = Date.parse("2026-02-28T03:00:00.000Z");
+  await withApp(fixedNow, async (context) => {
+    const userA = await createUser(context, "crud-a");
+    const userB = await createUser(context, "crud-b");
+    const incomeCategoryId = await createCategory(
+      context,
+      userA.id,
+      "Salary",
+      "income",
+    );
+    const expenseCategoryId = await createCategory(
+      context,
+      userA.id,
+      "Food",
+      "expense",
+    );
+    const otherIncomeCategoryId = await createCategory(
+      context,
+      userB.id,
+      "Other salary",
+      "income",
+    );
+
+    const unauthenticated: Array<{
+      readonly method: string;
+      readonly path: string;
+      readonly body?: string;
+    }> = [
+      { method: "GET", path: "/income-schedules" },
+      {
+        method: "POST",
+        path: "/income-schedules",
+        body: JSON.stringify({
+          amount: 1,
+          description: "x",
+          dayOfMonth: 1,
+          timeOfDay: "00:00",
+        }),
+      },
+      { method: "GET", path: "/income-schedules/missing" },
+      {
+        method: "PATCH",
+        path: "/income-schedules/missing",
+        body: JSON.stringify({ amount: 2 }),
+      },
+      { method: "DELETE", path: "/income-schedules/missing" },
+    ];
+    for (const item of unauthenticated) {
+      const result = await request<null>(
+        context,
+        item.path,
+        null,
+        { method: item.method, body: item.body },
+      );
+      expectEqual(
+        result.response.status,
+        401,
+        `${item.method} ${item.path} auth status`,
+      );
+      expectEqual(
+        result.body.message,
+        "Unauthorized",
+        `${item.method} ${item.path} auth message`,
+      );
+    }
+
+    const created = await request<ScheduleData>(
+      context,
+      "/income-schedules",
+      userA.token,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          categoryId: incomeCategoryId,
+          amount: 125000,
+          currency: "IDR",
+          description: "Monthly salary",
+          dayOfMonth: 31,
+          timeOfDay: "09:15",
+        }),
+      },
+    );
+    expectEqual(created.response.status, 201, "Create status");
+    expectEqual(
+      created.body.message,
+      "Income schedule created",
+      "Create message",
+    );
+    const primary = created.body.data.schedule;
+    expectEqual(primary.amount, 125000, "Create amount");
+    expectEqual(
+      primary.amountFormatted,
+      "Rp 125.000",
+      "Create formatted amount",
+    );
+    expectEqual(primary.currency, "IDR", "Create currency");
+    expectEqual(primary.categoryId, incomeCategoryId, "Create category");
+    expectEqual(primary.description, "Monthly salary", "Create description");
+    expectEqual(primary.dayOfMonth, 31, "Create day");
+    expectEqual(primary.timeOfDay, "09:15", "Create time");
+    expectEqual(
+      primary.createdAt,
+      isoFromEpoch(fixedNow),
+      "Create timestamp uses app clock",
+    );
+    expectJsonEqual(
+      Object.keys(primary).sort(),
+      [
+        "amount",
+        "amountFormatted",
+        "categoryId",
+        "createdAt",
+        "currency",
+        "dayOfMonth",
+        "description",
+        "id",
+        "timeOfDay",
+        "updatedAt",
+      ],
+      "Create response keys",
+    );
+
+    for (const timeOfDay of ["24:00", "09:60", "9:00", "09:00:00"]) {
+      const invalid = await request<ErrorData>(
+        context,
+        "/income-schedules",
+        userA.token,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            amount: 1000,
+            description: "Invalid time",
+            dayOfMonth: 1,
+            timeOfDay,
+          }),
+        },
+      );
+      expectEqual(
+        invalid.response.status,
+        400,
+        `${timeOfDay} validation status`,
+      );
+      expectEqual(
+        invalid.body.data?.issues?.length,
+        1,
+        `${timeOfDay} issue count`,
+      );
+      expectJsonEqual(
+        invalid.body.data?.issues?.[0]?.path,
+        ["timeOfDay"],
+        `${timeOfDay} issue path`,
+      );
+    }
+
+    const malformed = await request<ErrorData>(
+      context,
+      "/income-schedules",
+      userA.token,
+      { method: "POST", body: "{" },
+    );
+    expectEqual(malformed.response.status, 400, "Malformed JSON status");
+
+    for (const [label, payload] of [
+      [
+        "day 0",
+        {
+          amount: 1000,
+          description: "Invalid day",
+          dayOfMonth: 0,
+          timeOfDay: "09:00",
+        },
+      ],
+      [
+        "day 32",
+        {
+          amount: 1000,
+          description: "Invalid day",
+          dayOfMonth: 32,
+          timeOfDay: "09:00",
+        },
+      ],
+      [
+        "zero amount",
+        {
+          amount: 0,
+          description: "Invalid amount",
+          dayOfMonth: 1,
+          timeOfDay: "09:00",
+        },
+      ],
+      [
+        "blank description",
+        {
+          amount: 1000,
+          description: "   ",
+          dayOfMonth: 1,
+          timeOfDay: "09:00",
+        },
+      ],
+    ] as const) {
+      const invalid = await request<ErrorData>(
+        context,
+        "/income-schedules",
+        userA.token,
+        { method: "POST", body: JSON.stringify(payload) },
+      );
+      expectEqual(invalid.response.status, 400, `${label} status`);
+    }
+
+    const emptyPatch = await request<ErrorData>(
+      context,
+      `/income-schedules/${primary.id}`,
+      userA.token,
+      { method: "PATCH", body: "{}" },
+    );
+    expectEqual(emptyPatch.response.status, 400, "Empty patch status");
+
+    const expenseCategory = await request<ErrorData>(
+      context,
+      "/income-schedules",
+      userA.token,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          categoryId: expenseCategoryId,
+          amount: 1000,
+          description: "Wrong category",
+          dayOfMonth: 1,
+          timeOfDay: "09:00",
+        }),
+      },
+    );
+    expectEqual(expenseCategory.response.status, 400, "Expense category status");
+    expectEqual(
+      expenseCategory.body.data?.reason,
+      "category_kind_mismatch",
+      "Expense category reason",
+    );
+
+    const otherCategory = await request<ErrorData>(
+      context,
+      "/income-schedules",
+      userA.token,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          categoryId: otherIncomeCategoryId,
+          amount: 1000,
+          description: "Other user's category",
+          dayOfMonth: 1,
+          timeOfDay: "09:00",
+        }),
+      },
+    );
+    expectEqual(otherCategory.response.status, 400, "Other category status");
+    expectEqual(
+      otherCategory.body.data?.reason,
+      "invalid_category",
+      "Other category reason",
+    );
+
+    const update = await request<ScheduleData>(
+      context,
+      `/income-schedules/${primary.id}`,
+      userA.token,
+      {
+        method: "PATCH",
+        body: JSON.stringify({
+          amount: 150000,
+          dayOfMonth: 30,
+          description: "Updated salary",
+          timeOfDay: "10:45",
+        }),
+      },
+    );
+    expectEqual(update.response.status, 200, "Update status");
+    expectEqual(update.body.message, "Income schedule updated", "Update message");
+    expectEqual(update.body.data.schedule.amount, 150000, "Update amount");
+    expectEqual(
+      update.body.data.schedule.amountFormatted,
+      "Rp 150.000",
+      "Update formatted amount",
+    );
+    expectEqual(update.body.data.schedule.dayOfMonth, 30, "Update day");
+    expectEqual(update.body.data.schedule.timeOfDay, "10:45", "Update time");
+
+    const updateExpenseCategory = await request<ErrorData>(
+      context,
+      `/income-schedules/${primary.id}`,
+      userA.token,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ categoryId: expenseCategoryId }),
+      },
+    );
+    expectEqual(
+      updateExpenseCategory.response.status,
+      400,
+      "Update expense category status",
+    );
+    expectEqual(
+      updateExpenseCategory.body.data?.reason,
+      "category_kind_mismatch",
+      "Update expense category reason",
+    );
+
+    const crossTenant = await request<ErrorData>(
+      context,
+      `/income-schedules/${primary.id}`,
+      userB.token,
+    );
+    expectEqual(crossTenant.response.status, 404, "Cross-tenant GET status");
+    expectEqual(
+      crossTenant.body.data?.reason,
+      "income_schedule_not_found",
+      "Cross-tenant GET reason",
+    );
+
+    const earlier = await request<ScheduleData>(
+      context,
+      "/income-schedules",
+      userA.token,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          amount: 1000,
+          description: "Day one early",
+          dayOfMonth: 1,
+          timeOfDay: "09:00",
+        }),
+      },
+    );
+    const later = await request<ScheduleData>(
+      context,
+      "/income-schedules",
+      userA.token,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          amount: 1000,
+          description: "Day one later",
+          dayOfMonth: 1,
+          timeOfDay: "10:00",
+        }),
+      },
+    );
+    const otherUserSchedule = await request<ScheduleData>(
+      context,
+      "/income-schedules",
+      userB.token,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          amount: 2000,
+          description: "Other user schedule",
+          dayOfMonth: 2,
+          timeOfDay: "08:00",
+        }),
+      },
+    );
+    expectEqual(earlier.response.status, 201, "Earlier schedule status");
+    expectEqual(later.response.status, 201, "Later schedule status");
+    expectEqual(
+      otherUserSchedule.response.status,
+      201,
+      "Other user schedule status",
+    );
+
+    const list = await request<ScheduleListData>(
+      context,
+      "/income-schedules",
+      userA.token,
+    );
+    expectEqual(list.response.status, 200, "List status");
+    expectEqual(list.body.message, "Income schedules", "List message");
+    expectJsonEqual(
+      list.body.data.schedules.map((schedule) => schedule.id),
+      [
+        earlier.body.data.schedule.id,
+        later.body.data.schedule.id,
+        primary.id,
+      ],
+      "List ordering and tenant scope",
+    );
+
+    const otherList = await request<ScheduleListData>(
+      context,
+      "/income-schedules",
+      userB.token,
+    );
+    expectJsonEqual(
+      otherList.body.data.schedules.map((schedule) => schedule.id),
+      [otherUserSchedule.body.data.schedule.id],
+      "Other user list scope",
+    );
+
+    const blockedKindChange = await request<ErrorData>(
+      context,
+      `/categories/${incomeCategoryId}`,
+      userA.token,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ kind: "expense" }),
+      },
+    );
+    expectEqual(
+      blockedKindChange.response.status,
+      409,
+      "Active schedule category kind status",
+    );
+    expectEqual(
+      blockedKindChange.body.data?.reason,
+      "category_in_use",
+      "Active schedule category kind reason",
+    );
+    const blockedCategoryDelete = await request<ErrorData>(
+      context,
+      `/categories/${incomeCategoryId}`,
+      userA.token,
+      { method: "DELETE" },
+    );
+    expectEqual(
+      blockedCategoryDelete.response.status,
+      409,
+      "Active schedule category delete status",
+    );
+    expectEqual(
+      blockedCategoryDelete.body.data?.reason,
+      "category_in_use",
+      "Active schedule category delete reason",
+    );
+
+    const removed = await request<null>(
+      context,
+      `/income-schedules/${earlier.body.data.schedule.id}`,
+      userA.token,
+      { method: "DELETE" },
+    );
+    expectEqual(removed.response.status, 200, "Delete status");
+    expectEqual(removed.body.message, "Income schedule deleted", "Delete message");
+    expectEqual(removed.body.data, null, "Delete data");
+    const missing = await request<ErrorData>(
+      context,
+      `/income-schedules/${earlier.body.data.schedule.id}`,
+      userA.token,
+    );
+    expectEqual(missing.response.status, 404, "Deleted GET status");
+    const afterDelete = await request<ScheduleListData>(
+      context,
+      "/income-schedules",
+      userA.token,
+    );
+    expectEqual(
+      afterDelete.body.data.schedules.some(
+        (schedule) => schedule.id === earlier.body.data.schedule.id,
+      ),
+      false,
+      "Deleted schedule remains in list",
+    );
+    const deletedRow = await context.env.DB.prepare(
+      "SELECT deleted_at FROM income_schedules WHERE id = ?",
+    )
+      .bind(earlier.body.data.schedule.id)
+      .first<{ deleted_at: string | null }>();
+    expectEqual(
+      typeof deletedRow?.deleted_at,
+      "string",
+      "Delete must be soft",
+    );
+
+    const primaryDelete = await request<null>(
+      context,
+      `/income-schedules/${primary.id}`,
+      userA.token,
+      { method: "DELETE" },
+    );
+    expectEqual(primaryDelete.response.status, 200, "Primary delete status");
+    const allowedKindChange = await request<ScheduleData>(
+      context,
+      `/categories/${incomeCategoryId}`,
+      userA.token,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ kind: "expense" }),
+      },
+    );
+    expectEqual(
+      allowedKindChange.response.status,
+      200,
+      "Soft-deleted schedule category kind status",
+    );
+    const allowedCategoryDelete = await request<null>(
+      context,
+      `/categories/${incomeCategoryId}`,
+      userA.token,
+      { method: "DELETE" },
+    );
+    expectEqual(
+      allowedCategoryDelete.response.status,
+      200,
+      "Soft-deleted schedule category delete status",
+    );
+  });
+}
+
+type ScheduleSeed = {
+  readonly id?: string;
+  readonly userId: string;
+  readonly categoryId?: string | null;
+  readonly amount?: number;
+  readonly description?: string;
+  readonly dayOfMonth: number;
+  readonly timeOfDay: string;
+  readonly createdAt: string;
+  readonly deletedAt?: string | null;
+};
+
+async function insertSchedule(
+  context: AppContext,
+  seed: ScheduleSeed,
+): Promise<string> {
+  const id = seed.id ?? crypto.randomUUID();
+  await context.db.insert(incomeSchedules).values({
+    id,
+    userId: seed.userId,
+    categoryId: seed.categoryId ?? null,
+    amount: seed.amount ?? 125000,
+    currency: "IDR",
+    description: seed.description ?? "Scheduled salary",
+    dayOfMonth: seed.dayOfMonth,
+    timeOfDay: seed.timeOfDay,
+    createdAt: seed.createdAt,
+    updatedAt: seed.createdAt,
+    deletedAt: seed.deletedAt ?? null,
+  });
+  return id;
+}
+
+async function runPostingTest(): Promise<void> {
+  const fixedNow = Date.parse("2026-02-28T03:00:00.000Z");
+  const occurrenceCreatedAt = "2026-02-27T00:00:00.000Z";
+
+  await withApp(fixedNow, async (context) => {
+    const user = await createUser(context, "posting");
+    const scheduleId = await insertSchedule(context, {
+      id: "posting-primary-schedule",
+      userId: user.id,
+      description: "Monthly salary",
+      dayOfMonth: 31,
+      timeOfDay: "09:15",
+      createdAt: occurrenceCreatedAt,
+    });
+    let now = fixedNow;
+    const posting = createIncomePostingService({
+      imapClient: unusedImapClient,
+      now: () => now,
+    });
+
+    const first = await posting.postDue(context.env);
+    expectJsonEqual(
+      first,
+      { schedules: 1, due: 1, posted: 1, alreadyPosted: 0, failed: 0 },
+      "First posting summary",
+    );
+    const rows = await context.db
+      .select()
+      .from(transactions)
+      .where(eq(transactions.incomeScheduleId, scheduleId));
+    expectEqual(rows.length, 1, "First posting row count");
+    const row = rows[0];
+    if (!row) {
+      throw new Error("Missing posted scheduled income");
+    }
+    expectJsonEqual(
+      {
+        kind: row.kind,
+        origin: row.origin,
+        amount: row.amount,
+        currency: row.currency,
+        scheduledFor: row.scheduledFor,
+        postedAt: row.postedAt,
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
+        merchant: row.merchant,
+        rawEventId: row.rawEventId,
+        externalRef: row.externalRef,
+        deletedAt: row.deletedAt,
+      },
+      {
+        kind: "income",
+        origin: "scheduled",
+        amount: 125000,
+        currency: "IDR",
+        scheduledFor: "2026-02-28",
+        postedAt: "2026-02-28T02:15:00.000Z",
+        createdAt: "2026-02-28T03:00:00.000Z",
+        updatedAt: "2026-02-28T03:00:00.000Z",
+        merchant: null,
+        rawEventId: null,
+        externalRef: null,
+        deletedAt: null,
+      },
+      "Posted scheduled transaction fields",
+    );
+
+    const repeat = await posting.postDue(context.env);
+    expectJsonEqual(
+      repeat,
+      { schedules: 1, due: 1, posted: 0, alreadyPosted: 1, failed: 0 },
+      "Repeated posting summary",
+    );
+
+    await context.db
+      .update(users)
+      .set({ timezone: "Asia/Shanghai" })
+      .where(eq(users.id, user.id));
+    const timezoneChange = await posting.postDue(context.env);
+    expectJsonEqual(
+      timezoneChange,
+      { schedules: 1, due: 1, posted: 0, alreadyPosted: 1, failed: 0 },
+      "Timezone change posting summary",
+    );
+
+    await context.db
+      .update(incomeSchedules)
+      .set({ timeOfDay: "08:00" })
+      .where(eq(incomeSchedules.id, scheduleId));
+    const timeChange = await posting.postDue(context.env);
+    expectEqual(timeChange.posted, 0, "Time edit reposted same date");
+    expectEqual(timeChange.alreadyPosted, 1, "Time edit conflict count");
+
+    now = Date.parse("2026-03-31T04:00:00.000Z");
+    const nextMonth = await posting.postDue(context.env);
+    expectJsonEqual(
+      nextMonth,
+      { schedules: 1, due: 1, posted: 1, alreadyPosted: 0, failed: 0 },
+      "Next-month posting summary",
+    );
+    const allRows = await context.db
+      .select({ scheduledFor: transactions.scheduledFor })
+      .from(transactions)
+      .where(eq(transactions.incomeScheduleId, scheduleId));
+    expectJsonEqual(
+      allRows.map((item) => item.scheduledFor).sort(),
+      ["2026-02-28", "2026-03-31"],
+      "Distinct monthly occurrence keys",
+    );
+
+    await context.db
+      .update(incomeSchedules)
+      .set({ deletedAt: "2026-03-31T04:00:00.000Z" })
+      .where(eq(incomeSchedules.id, scheduleId));
+    now = Date.parse("2026-04-30T04:00:00.000Z");
+    const deleted = await posting.postDue(context.env);
+    expectJsonEqual(
+      deleted,
+      { schedules: 0, due: 0, posted: 0, alreadyPosted: 0, failed: 0 },
+      "Soft-deleted schedule summary",
+    );
+
+    let hardDeleteRejected = false;
+    try {
+      await context.db
+        .delete(incomeSchedules)
+        .where(eq(incomeSchedules.id, scheduleId));
+    } catch {
+      hardDeleteRejected = true;
+    }
+    expectEqual(hardDeleteRejected, true, "Posted schedule hard delete");
+  });
+
+  await withApp(fixedNow, async (context) => {
+    const user = await createUser(context, "posting-concurrent");
+    const scheduleId = await insertSchedule(context, {
+      userId: user.id,
+      dayOfMonth: 28,
+      timeOfDay: "09:15",
+      createdAt: occurrenceCreatedAt,
+    });
+    const posting = createIncomePostingService({
+      imapClient: unusedImapClient,
+      now: () => fixedNow,
+    });
+    const summaries = await Promise.all([
+      posting.postDue(context.env),
+      posting.postDue(context.env),
+    ]);
+    const rowCount = await context.env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM transactions WHERE income_schedule_id = ?",
+    )
+      .bind(scheduleId)
+      .first<{ count: number }>();
+    expectEqual(rowCount?.count, 1, "Concurrent posting row count");
+    expectEqual(
+      summaries.reduce((total, summary) => total + summary.posted, 0),
+      1,
+      "Concurrent posted count",
+    );
+    expectEqual(
+      summaries.reduce(
+        (total, summary) => total + summary.alreadyPosted,
+        0,
+      ),
+      1,
+      "Concurrent duplicate count",
+    );
+  });
+
+  await withApp(fixedNow, async (context) => {
+    const invalidUser = await createUser(
+      context,
+      "posting-invalid-zone",
+      "Mars/Olympus",
+    );
+    const validUser = await createUser(context, "posting-valid-after-error");
+    await insertSchedule(context, {
+      userId: invalidUser.id,
+      dayOfMonth: 28,
+      timeOfDay: "09:15",
+      createdAt: occurrenceCreatedAt,
+    });
+    await insertSchedule(context, {
+      userId: validUser.id,
+      dayOfMonth: 28,
+      timeOfDay: "09:15",
+      createdAt: occurrenceCreatedAt,
+    });
+    const posting = createIncomePostingService({
+      imapClient: unusedImapClient,
+      now: () => fixedNow,
+    });
+    const summary = await posting.postDue(context.env);
+    expectJsonEqual(
+      summary,
+      { schedules: 2, due: 1, posted: 1, alreadyPosted: 0, failed: 1 },
+      "Per-schedule failure isolation",
+    );
+  });
+}
+
+async function runAggregateTest(): Promise<void> {
+  const fixedNow = Date.parse("2026-02-28T03:00:00.000Z");
+  await withApp(fixedNow, async (context) => {
+    const user = await createUser(context, "aggregate");
+    const categoryId = await createCategory(
+      context,
+      user.id,
+      "Salary aggregate",
+      "income",
+    );
+    const scheduleId = await insertSchedule(context, {
+      userId: user.id,
+      categoryId,
+      amount: 125000,
+      dayOfMonth: 31,
+      timeOfDay: "09:15",
+      createdAt: "2026-02-27T00:00:00.000Z",
+    });
+    const posting = createIncomePostingService({
+      imapClient: unusedImapClient,
+      now: () => fixedNow,
+    });
+    const summary = await posting.postDue(context.env);
+    expectEqual(summary.posted, 1, "Aggregate posting count");
+
+    const transactionList = await request<{
+      transactions: Array<{
+        id: string;
+        origin: string;
+        amount: number;
+        amountFormatted: string;
+      }>;
+    }>(context, "/transactions?limit=100", user.token);
+    expectEqual(transactionList.response.status, 200, "Transactions status");
+    expectEqual(
+      transactionList.body.data.transactions.length,
+      1,
+      "Transactions count",
+    );
+    const posted = transactionList.body.data.transactions[0];
+    expectEqual(posted?.origin, "scheduled", "Transaction origin");
+    expectEqual(posted?.amount, 125000, "Transaction amount");
+    expectEqual(
+      posted?.amountFormatted,
+      "Rp 125.000",
+      "Transaction formatted amount",
+    );
+    if (!posted) {
+      throw new Error("Missing posted transaction response");
+    }
+
+    const readOnlyUpdate = await request<ErrorData>(
+      context,
+      `/transactions/${posted.id}`,
+      user.token,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ amount: 130000 }),
+      },
+    );
+    expectEqual(readOnlyUpdate.response.status, 409, "Scheduled edit status");
+    expectEqual(
+      readOnlyUpdate.body.data?.reason,
+      "transaction_read_only",
+      "Scheduled edit reason",
+    );
+    const readOnlyDelete = await request<ErrorData>(
+      context,
+      `/transactions/${posted.id}`,
+      user.token,
+      { method: "DELETE" },
+    );
+    expectEqual(readOnlyDelete.response.status, 409, "Scheduled delete status");
+
+    const balances = await request<{
+      balances: Array<{
+        currency: string;
+        starterBalance: number;
+        currentBalance: number;
+        starterBalanceFormatted: string;
+        currentBalanceFormatted: string;
+      }>;
+    }>(context, "/balances", user.token);
+    expectEqual(
+      balances.body.data.balances.length,
+      1,
+      "Balance currency count",
+    );
+    const balance = balances.body.data.balances[0];
+    expectEqual(balance?.currency, "IDR", "Balance currency");
+    expectEqual(balance?.starterBalance, 0, "Balance starter amount");
+    expectEqual(balance?.currentBalance, 125000, "Balance current amount");
+    expectEqual(
+      balance?.currentBalanceFormatted,
+      "Rp 125.000",
+      "Balance formatted current amount",
+    );
+
+    const cashflow = await request<{
+      summary: { currency: string; income: number; spending: number };
+    }>(context, "/cashflow?period=month&currency=IDR", user.token);
+    expectEqual(cashflow.response.status, 200, "Cashflow status");
+    expectEqual(
+      cashflow.body.data.summary.income,
+      125000,
+      "Cashflow scheduled income",
+    );
+    expectEqual(cashflow.body.data.summary.spending, 0, "Cashflow spending");
+
+    const report = await request<{
+      report: {
+        total: number;
+        points: Array<{
+          key: string;
+          label: string;
+          amount: number;
+          amountFormatted: string;
+        }>;
+      };
+    }>(
+      context,
+      "/reports/income?groupBy=month&currency=IDR",
+      user.token,
+    );
+    expectEqual(report.response.status, 200, "Income report status");
+    expectEqual(report.body.data.report.total, 125000, "Income report total");
+    expectJsonEqual(
+      report.body.data.report.points,
+      [
+        {
+          key: "2026-02",
+          label: "2026-02",
+          amount: 125000,
+          amountFormatted: "Rp 125.000",
+        },
+      ],
+      "Income report points",
+    );
+
+    const deletedSchedule = await request<null>(
+      context,
+      `/income-schedules/${scheduleId}`,
+      user.token,
+      { method: "DELETE" },
+    );
+    expectEqual(
+      deletedSchedule.response.status,
+      200,
+      "Aggregate schedule delete status",
+    );
+    const afterDelete = await request<{
+      transactions: Array<{ id: string }>;
+    }>(context, "/transactions?limit=100", user.token);
+    expectJsonEqual(
+      afterDelete.body.data.transactions.map((item) => item.id),
+      [posted.id],
+      "Soft-deleted schedule preserves posted transaction",
+    );
+  });
+}
+
+async function runDocsTest(): Promise<void> {
+  await withApp(
+    Date.parse("2026-02-28T03:00:00.000Z"),
+    async (context) => {
+      const response = await context.app.fetch(
+        new Request("http://localhost/docs/openapi.json"),
+        context.env,
+        context.ctx,
+      );
+      expectEqual(response.status, 200, "OpenAPI status");
+      const document = (await response.json()) as OpenApiDocument;
+      const operations = [
+        {
+          path: "/income-schedules",
+          method: "post",
+          id: "createIncomeSchedule",
+          statuses: ["201", "400", "401", "500"],
+        },
+        {
+          path: "/income-schedules",
+          method: "get",
+          id: "listIncomeSchedules",
+          statuses: ["200", "401", "500"],
+        },
+        {
+          path: "/income-schedules/{id}",
+          method: "get",
+          id: "getIncomeSchedule",
+          statuses: ["200", "400", "401", "404", "500"],
+        },
+        {
+          path: "/income-schedules/{id}",
+          method: "patch",
+          id: "updateIncomeSchedule",
+          statuses: ["200", "400", "401", "404", "500"],
+        },
+        {
+          path: "/income-schedules/{id}",
+          method: "delete",
+          id: "deleteIncomeSchedule",
+          statuses: ["200", "400", "401", "404", "500"],
+        },
+      ] as const;
+
+      for (const item of operations) {
+        const operation = document.paths?.[item.path]?.[item.method];
+        if (!operation) {
+          throw new Error(`Missing operation ${item.id}`);
+        }
+        expectEqual(operation.operationId, item.id, `${item.id} operation ID`);
+        expectJsonEqual(
+          operation.security,
+          [{ cookieAuth: [] }],
+          `${item.id} security`,
+        );
+        expectJsonEqual(
+          Object.keys(operation.responses ?? {}).sort(),
+          [...item.statuses].sort(),
+          `${item.id} response statuses`,
+        );
+      }
+
+      const create = document.paths?.["/income-schedules"]?.post;
+      const createSchema = create?.requestBody?.content?.[
+        "application/json"
+      ]?.schema;
+      expectEqual(create?.requestBody?.required, true, "Create body required");
+      expectJsonEqual(
+        [...(createSchema?.required ?? [])].sort(),
+        ["amount", "dayOfMonth", "description", "timeOfDay"],
+        "Create required fields",
+      );
+      expectEqual(
+        createSchema?.properties?.timeOfDay?.pattern,
+        "^(?:[01]\\d|2[0-3]):[0-5]\\d$",
+        "Create time pattern",
+      );
+      expectEqual(
+        createSchema?.properties?.amount?.type,
+        "integer",
+        "Create amount type",
+      );
+
+      const update = document.paths?.["/income-schedules/{id}"]?.patch;
+      const updateSchema = update?.requestBody?.content?.[
+        "application/json"
+      ]?.schema;
+      expectEqual(
+        updateSchema?.minProperties,
+        1,
+        "Update minimum properties",
+      );
+
+      const createdResponse = create?.responses?.["201"]?.content?.[
+        "application/json"
+      ]?.schema;
+      const scheduleSchema =
+        createdResponse?.properties?.data?.properties?.schedule;
+      expectEqual(
+        scheduleSchema?.properties?.amountFormatted?.type,
+        "string",
+        "Schedule formatted amount schema",
+      );
+      expectEqual(
+        scheduleSchema?.required?.includes("amountFormatted"),
+        true,
+        "Schedule formatted amount required",
+      );
+      expectEqual(
+        scheduleSchema?.required?.includes("timeOfDay"),
+        true,
+        "Schedule time required",
+      );
+    },
+  );
+}
+
+await runMigrationTest();
+await runCrudTest();
+await runPostingTest();
+await runAggregateTest();
+await runDocsTest();
+console.log("income schedules integration passed");

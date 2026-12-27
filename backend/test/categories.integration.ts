@@ -251,6 +251,14 @@ async function main(): Promise<void> {
       env.DB,
       "database/migrations/0014_luxuriant_katie_power.sql",
     );
+    await applyMigration(
+      env.DB,
+      "database/migrations/0015_low_korg.sql",
+    );
+    await applyMigration(
+      env.DB,
+      "database/migrations/0016_mute_celestials.sql",
+    );
 
     stage = "fixtures";
     const db = createDatabase(env.DB);
@@ -724,6 +732,7 @@ async function main(): Promise<void> {
       currency: "IDR",
       description: "Schedule category reference",
       dayOfMonth: 1,
+      timeOfDay: "00:00",
       createdAt: referenceNow,
       updatedAt: referenceNow,
     });
@@ -890,6 +899,7 @@ async function main(): Promise<void> {
       receivedAt: originGuardNow,
       rawEmail: "synthetic-test-email",
       status: "received",
+      parserId: "bca",
       createdAt: originGuardNow,
     });
     await db.insert(incomeSchedules).values({
@@ -900,6 +910,7 @@ async function main(): Promise<void> {
       currency: "IDR",
       description: "Uncategorized schedule",
       dayOfMonth: 1,
+      timeOfDay: "00:00",
       createdAt: originGuardNow,
       updatedAt: originGuardNow,
     });
@@ -932,6 +943,7 @@ async function main(): Promise<void> {
         merchant: null,
         postedAt: originGuardNow,
         origin: "gmail",
+        parserId: "bca",
         rawEventId: gmailRawEventId,
         incomeScheduleId: null,
         externalRef: null,
@@ -953,7 +965,7 @@ async function main(): Promise<void> {
         rawEventId: null,
         incomeScheduleId: scheduledIncomeScheduleId,
         externalRef: null,
-        scheduledFor: "2026-12-25T00:00:00.000Z",
+        scheduledFor: "2026-12-25",
         createdAt: originGuardNow,
         updatedAt: originGuardNow,
         deletedAt: null,
@@ -1068,7 +1080,7 @@ async function main(): Promise<void> {
         path: "/categories/{id}",
         method: "delete",
         success: "200",
-        statuses: ["200", "400", "401", "404", "500"],
+        statuses: ["200", "400", "401", "404", "409", "500"],
       },
     ] as const;
 

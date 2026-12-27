@@ -13,6 +13,7 @@ import {
   EncryptionError,
 } from "../src/libs/encryption.lib";
 import { isoFromEpoch, nowIso } from "../src/libs/time.lib";
+import { BcaEmailParser } from "../src/modules/gmail/parsers/bca-email-parser";
 import {
   BalancesService,
   type Balance,
@@ -221,6 +222,8 @@ const NEW_MIGRATIONS = [
   "database/migrations/0012_smiling_tattoo.sql",
   "database/migrations/0013_confused_stephen_strange.sql",
   "database/migrations/0014_luxuriant_katie_power.sql",
+  "database/migrations/0015_low_korg.sql",
+  "database/migrations/0016_mute_celestials.sql",
 ] as const;
 
 async function applyAllMigrations(db: D1Database): Promise<void> {
@@ -392,7 +395,7 @@ ${options.adminFee === undefined ? "" : `<tr><td>Admin Fee</td><td>${options.adm
 <tr><td>Reference No.</td><td>${options.reference}</td></tr>
 </table></body></html>`;
   return [
-    "From: BCA <no-reply@synthetic.example>",
+    "From: BCA <no-reply@bca.co.id>",
     "To: synthetic@example.com",
     "Subject: BCA transaction notification",
     "Date: Thu, 5 Feb 2026 07:03:30 +0000",
@@ -405,7 +408,7 @@ ${options.adminFee === undefined ? "" : `<tr><td>Admin Fee</td><td>${options.adm
 
 function irrelevantEmail(): string {
   return [
-    "From: BCA <no-reply@synthetic.example>",
+    "From: BCA <no-reply@bca.co.id>",
     "To: synthetic@example.com",
     "Subject: Monthly statement",
     "Date: Thu, 5 Feb 2026 07:03:30 +0000",
@@ -955,7 +958,10 @@ async function runLegacyMigrationTest(): Promise<void> {
     );
 
     stage = "legacy migration account listing";
-    const service = createGmailService({ imapClient: new FakeImapClient() });
+    const service = createGmailService({
+      imapClient: new FakeImapClient(),
+      parserPlugins: [new BcaEmailParser()],
+    });
     const accounts = await service.list(env, userId);
     expectEqual(accounts.length, 1, "legacy list size");
     const survivorAccount = accounts[0];
@@ -1043,8 +1049,9 @@ async function main(): Promise<void> {
       nowAt,
     );
 
-    const app = createApp({ imapClient: fakeImap });
-    const fetchService = createGmailService({ imapClient: fakeImap });
+    const parserPlugins = [new BcaEmailParser()];
+    const app = createApp({ imapClient: fakeImap, parserPlugins });
+    const fetchService = createGmailService({ imapClient: fakeImap, parserPlugins });
     const balancesService = new BalancesService(createDatabase);
     const cashflowService = new CashflowService(
       createDatabase,
@@ -1748,7 +1755,7 @@ async function main(): Promise<void> {
     expectEqual(firstFetchCall.cursor, null, "fetch A initial cursor");
     expectJsonEqual(
       firstFetchCall.options,
-      { senderDomain: "bca.co.id", limit: 20 },
+      { senderDomains: ["bca.co.id"], limit: 20 },
       "fetch A options",
     );
 
@@ -2023,7 +2030,7 @@ async function main(): Promise<void> {
     });
     await execute(
       env.DB,
-      "INSERT INTO raw_events (id, user_id, source, external_id, received_at, raw_email, status, parser_version, error_reason, processed_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO raw_events (id, user_id, source, external_id, received_at, raw_email, status, parser_id, parser_version, error_reason, processed_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'bca', ?, ?, ?, ?)",
       atomicRawId,
       userA.id,
       "gmail:fetch-wallet@example.test",
@@ -2042,7 +2049,7 @@ async function main(): Promise<void> {
     );
     await execute(
       env.DB,
-      "INSERT INTO transactions (id, user_id, category_id, raw_event_id, income_schedule_id, kind, amount, currency, merchant, posted_at, origin, external_ref, scheduled_for, created_at, updated_at, deleted_at) VALUES (?, ?, NULL, ?, NULL, 'expense', 777, 'IDR', 'Atomic Old', ?, 'gmail', 'BCA-REF-ATOMIC-OLD', NULL, ?, ?, NULL)",
+      "INSERT INTO transactions (id, user_id, category_id, raw_event_id, income_schedule_id, kind, amount, currency, merchant, posted_at, origin, parser_id, external_ref, scheduled_for, created_at, updated_at, deleted_at) VALUES (?, ?, NULL, ?, NULL, 'expense', 777, 'IDR', 'Atomic Old', ?, 'gmail', 'bca', 'BCA-REF-ATOMIC-OLD', NULL, ?, ?, NULL)",
       atomicOldId,
       userA.id,
       atomicRawId,
@@ -2412,7 +2419,7 @@ async function main(): Promise<void> {
     ]) {
       await execute(
         env.DB,
-        "INSERT INTO raw_events (id, user_id, source, external_id, received_at, raw_email, status, parser_version, error_reason, processed_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO raw_events (id, user_id, source, external_id, received_at, raw_email, status, parser_id, parser_version, error_reason, processed_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'bca', ?, ?, ?, ?)",
         fixture.id,
         userA.id,
         "gmail:fetch-ok@example.test",
@@ -2551,7 +2558,7 @@ async function main(): Promise<void> {
     }): Promise<void> => {
       await execute(
         env.DB,
-        "INSERT INTO raw_events (id, user_id, source, external_id, received_at, raw_email, status, parser_version, error_reason, processed_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO raw_events (id, user_id, source, external_id, received_at, raw_email, status, parser_id, parser_version, error_reason, processed_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'bca', ?, ?, ?, ?)",
         options.id,
         options.userId ?? userA.id,
         options.source,
@@ -2583,7 +2590,7 @@ async function main(): Promise<void> {
       const createdAt = options.createdAt ?? nowAt;
       await execute(
         env.DB,
-        "INSERT INTO transactions (id, user_id, category_id, raw_event_id, income_schedule_id, kind, amount, currency, merchant, posted_at, origin, external_ref, scheduled_for, created_at, updated_at, deleted_at) VALUES (?, ?, NULL, ?, NULL, 'expense', ?, 'IDR', ?, ?, 'gmail', ?, NULL, ?, ?, NULL)",
+        "INSERT INTO transactions (id, user_id, category_id, raw_event_id, income_schedule_id, kind, amount, currency, merchant, posted_at, origin, parser_id, external_ref, scheduled_for, created_at, updated_at, deleted_at) VALUES (?, ?, NULL, ?, NULL, 'expense', ?, 'IDR', ?, ?, 'gmail', 'bca', ?, NULL, ?, ?, NULL)",
         id,
         options.userId ?? userA.id,
         options.rawEventId,
