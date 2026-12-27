@@ -4,7 +4,7 @@ import {
   BcaEmailParser,
   type BcaParseResult,
   type BcaTransaction,
-} from "../src/modules/gmail/services/bca-email-parser.service";
+} from "../src/modules/gmail/parsers/bca-email-parser";
 
 const parser = new BcaEmailParser();
 

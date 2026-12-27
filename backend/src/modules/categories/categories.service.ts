@@ -112,6 +112,7 @@ export class CategoriesService {
           and(
             eq(incomeSchedules.userId, userId),
             eq(incomeSchedules.categoryId, categoryId),
+            isNull(incomeSchedules.deletedAt),
           ),
         )
         .limit(1),
@@ -264,6 +265,21 @@ export class CategoriesService {
     const existing = await this.findActiveRow(bindings, userId, id);
     if (!existing) {
       throw new CategoryError("category_not_found");
+    }
+
+    const activeSchedules = await this.db(bindings)
+      .select({ id: incomeSchedules.id })
+      .from(incomeSchedules)
+      .where(
+        and(
+          eq(incomeSchedules.userId, userId),
+          eq(incomeSchedules.categoryId, id),
+          isNull(incomeSchedules.deletedAt),
+        ),
+      )
+      .limit(1);
+    if (activeSchedules.length > 0) {
+      throw new CategoryError("category_in_use");
     }
 
     const now = nowIso();

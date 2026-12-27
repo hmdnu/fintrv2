@@ -94,6 +94,8 @@ const MIGRATIONS = [
   "database/migrations/0012_smiling_tattoo.sql",
   "database/migrations/0013_confused_stephen_strange.sql",
   "database/migrations/0014_luxuriant_katie_power.sql",
+  "database/migrations/0015_low_korg.sql",
+  "database/migrations/0016_mute_celestials.sql",
 ] as const;
 
 const CURRENCY_PATTERN = /^[A-Z]{3}$/;
@@ -829,7 +831,7 @@ async function main(): Promise<void> {
     stage = "gmail wallet transfers";
     const insertWalletRawEvent = async (id: string): Promise<void> => {
       await env.DB.prepare(
-        "INSERT INTO raw_events (id, user_id, source, external_id, received_at, raw_email, status, parser_version, error_reason, processed_at, created_at) VALUES (?, ?, 'bca', ?, ?, 'synthetic wallet transfer', 'parsed', 'bca-html-v3', NULL, ?, ?)",
+        "INSERT INTO raw_events (id, user_id, source, external_id, received_at, raw_email, status, parser_id, parser_version, error_reason, processed_at, created_at) VALUES (?, ?, 'bca', ?, ?, 'synthetic wallet transfer', 'parsed', 'bca', 'bca-html-v3', NULL, ?, ?)",
       )
         .bind(id, userA.id, `wallet-${id}`, nowAt, nowAt, nowAt)
         .run();
@@ -842,7 +844,7 @@ async function main(): Promise<void> {
       externalRef: string,
     ): Promise<void> => {
       await env.DB.prepare(
-        "INSERT INTO transactions (id, user_id, category_id, raw_event_id, income_schedule_id, kind, amount, currency, merchant, posted_at, origin, external_ref, scheduled_for, created_at, updated_at, deleted_at) VALUES (?, ?, NULL, ?, NULL, ?, ?, ?, NULL, ?, 'gmail', ?, NULL, ?, ?, NULL)",
+        "INSERT INTO transactions (id, user_id, category_id, raw_event_id, income_schedule_id, kind, amount, currency, merchant, posted_at, origin, parser_id, external_ref, scheduled_for, created_at, updated_at, deleted_at) VALUES (?, ?, NULL, ?, NULL, ?, ?, ?, NULL, ?, 'gmail', 'bca', ?, NULL, ?, ?, NULL)",
       )
         .bind(
           crypto.randomUUID(),
@@ -905,7 +907,7 @@ async function main(): Promise<void> {
     const seedTransaction = async (amount: number): Promise<void> => {
       const timestamp = isoFromEpoch(Date.now());
       await env.DB.prepare(
-        "INSERT INTO transactions (id, user_id, category_id, raw_event_id, income_schedule_id, kind, amount, currency, merchant, posted_at, origin, external_ref, scheduled_for, created_at, updated_at, deleted_at) VALUES (?, ?, NULL, NULL, NULL, 'income', ?, 'IDR', NULL, ?, 'manual', NULL, NULL, ?, ?, NULL)",
+        "INSERT INTO transactions (id, user_id, category_id, raw_event_id, income_schedule_id, kind, amount, currency, merchant, posted_at, origin, parser_id, external_ref, scheduled_for, created_at, updated_at, deleted_at) VALUES (?, ?, NULL, NULL, NULL, 'income', ?, 'IDR', NULL, ?, 'manual', NULL, NULL, NULL, ?, ?, NULL)",
       )
         .bind(
           crypto.randomUUID(),

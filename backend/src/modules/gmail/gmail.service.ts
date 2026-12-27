@@ -23,13 +23,11 @@ import {
 import { nowIso } from "../../libs/time.lib";
 import { gmailCredentialsSchema, type GmailCredentialsInput } from "./gmail.dto";
 import { GmailError } from "./gmail-error";
-import {
-  type BcaParseResult,
-  type BcaTransaction,
-  BcaEmailParseError,
-  BcaEmailParser,
-  BCA_PARSER_VERSION,
-} from "./services/bca-email-parser.service";
+import { EmailParserRegistry } from "./parsers/email-parser-registry";
+import type {
+  EmailParserPlugin,
+  ParsedEmailBatch,
+} from "./parsers/email-parser-plugin";
 import {
   ImapError,
   type ImapClient,
@@ -38,7 +36,6 @@ import {
 } from "./services/imap-client.service";
 import { GmailFetchLockService } from "./services/gmail-fetch-lock.service";
 
-const SENDER_DOMAIN = "bca.co.id";
 const FETCH_LIMIT = 20;
 const REPLAY_BATCH_SIZE = 50;
 
@@ -133,7 +130,7 @@ export class GmailService {
     private readonly createDb: typeof createDatabase,
     private readonly imap: ImapClient,
     private readonly fetchLock: GmailFetchLockService,
-    private readonly parser: BcaEmailParser = new BcaEmailParser(),
+    private readonly parsers: EmailParserRegistry,
   ) {}
 
   private db(bindings: AuthBindings) {
@@ -554,7 +551,7 @@ export class GmailService {
   ): Promise<ImapFetchBatch> {
     try {
       return await this.imap.fetchBatch(email, appPassword, cursor, {
-        senderDomain: SENDER_DOMAIN,
+        senderDomains: this.parsers.senderDomains,
         limit: FETCH_LIMIT,
       });
     } catch (error) {
@@ -597,6 +594,15 @@ export class GmailService {
     row: GmailCredentialRow,
     source: string,
   ): Promise<number> {
+    const ownerConditions = this.parsers.plugins.map((plugin) =>
+      and(
+        eq(rawEvents.parserId, plugin.id),
+        ne(
+          rawEvents.errorReason,
+          this.parsers.notTransactionReason(plugin),
+        ),
+      ),
+    );
     const rows = await this.db(bindings)
       .select()
       .from(rawEvents)
@@ -605,7 +611,7 @@ export class GmailService {
           eq(rawEvents.userId, row.userId),
           eq(rawEvents.source, source),
           eq(rawEvents.status, "failed"),
-          ne(rawEvents.errorReason, "bca_email_not_transaction"),
+          or(...ownerConditions),
           isNotNull(rawEvents.rawEmail),
         ),
       )
@@ -613,41 +619,56 @@ export class GmailService {
 
     let parsed = 0;
     for (const failed of rows) {
+      const plugin = this.parsers.get(failed.parserId);
+      if (!plugin) {
+        continue;
+      }
       try {
         if (await this.processStoredRaw(bindings, failed)) {
           parsed += 1;
         }
       } catch {
-        await this.markFailed(bindings, failed.id, "bca_email_parse_failed");
+        await this.markFailed(
+          bindings,
+          failed.id,
+          plugin,
+          this.parsers.parseFailedReason(plugin),
+        );
       }
     }
     return parsed;
   }
 
   private async replayStoredRows(bindings: AuthBindings): Promise<void> {
+    const staleConditions = this.parsers.plugins.map((plugin) =>
+      and(
+        eq(rawEvents.parserId, plugin.id),
+        or(
+          isNull(rawEvents.parserVersion),
+          ne(rawEvents.parserVersion, plugin.version),
+        ),
+      ),
+    );
     const rows = await this.db(bindings)
       .select()
       .from(rawEvents)
-      .where(
-        and(
-          isNotNull(rawEvents.rawEmail),
-          or(
-            isNull(rawEvents.parserVersion),
-            ne(rawEvents.parserVersion, BCA_PARSER_VERSION),
-          ),
-        ),
-      )
+      .where(and(isNotNull(rawEvents.rawEmail), or(...staleConditions)))
       .orderBy(asc(rawEvents.createdAt), asc(rawEvents.id))
       .limit(REPLAY_BATCH_SIZE);
 
     for (const stored of rows) {
+      const plugin = this.parsers.get(stored.parserId);
+      if (!plugin) {
+        continue;
+      }
       try {
         await this.processStoredRaw(bindings, stored);
       } catch {
         await this.markFailed(
           bindings,
           stored.id,
-          "bca_email_parse_failed",
+          plugin,
+          this.parsers.parseFailedReason(plugin),
         );
       }
     }
@@ -657,6 +678,10 @@ export class GmailService {
     bindings: AuthBindings,
     stored: RawEventRow,
   ): Promise<boolean> {
+    const plugin = this.parsers.get(stored.parserId);
+    if (!plugin) {
+      return false;
+    }
     const ciphertext = stored.rawEmail;
     if (ciphertext === null) {
       return false;
@@ -673,36 +698,64 @@ export class GmailService {
       if (!(error instanceof EncryptionError)) {
         throw error;
       }
-      await this.markFailed(bindings, stored.id, "raw_email_encryption_failed");
+      await this.markFailed(
+        bindings,
+        stored.id,
+        plugin,
+        "raw_email_encryption_failed",
+      );
       return false;
     }
 
-    let parsedTransactions: BcaParseResult | null;
-    try {
-      parsedTransactions = this.parser.parse(rawEmail);
-    } catch (error) {
-      if (!(error instanceof BcaEmailParseError)) {
-        throw error;
-      }
-      await this.markFailed(bindings, stored.id, "bca_email_parse_failed");
+    const dispatch = this.parsers.parseOwned(stored.parserId, rawEmail);
+    if (dispatch.status === "unregistered") {
       return false;
     }
-    if (parsedTransactions === null) {
-      await this.markFailed(bindings, stored.id, "bca_email_not_transaction");
+    if (dispatch.status === "failed") {
+      this.logParserFailure(dispatch.plugin, dispatch.error);
+      await this.markFailed(
+        bindings,
+        stored.id,
+        dispatch.plugin,
+        this.parsers.parseFailedReason(dispatch.plugin),
+      );
+      return false;
+    }
+    if (dispatch.status === "ignored") {
+      await this.markFailed(
+        bindings,
+        stored.id,
+        plugin,
+        this.parsers.notTransactionReason(plugin),
+      );
       return false;
     }
     const saved = await this.syncTransactions(
       bindings,
       stored.userId,
       stored.id,
-      parsedTransactions,
+      dispatch.plugin,
+      dispatch.transactions,
     );
     if (!saved) {
-      await this.markFailed(bindings, stored.id, "transaction_store_failed");
+      await this.markFailed(
+        bindings,
+        stored.id,
+        dispatch.plugin,
+        "transaction_store_failed",
+      );
       return false;
     }
 
     return true;
+  }
+
+  private logParserFailure(plugin: EmailParserPlugin, error: unknown): void {
+    console.error("Email parser plugin failed", {
+      parserId: plugin.id,
+      parserVersion: plugin.version,
+      errorName: error instanceof Error ? error.name : typeof error,
+    });
   }
 
   private async ingest(
@@ -735,27 +788,25 @@ export class GmailService {
       return { counted: parsed, advancing: true };
     }
 
-    let parsedTransactions: BcaParseResult | null;
-    try {
-      parsedTransactions = this.parser.parse(rawEmail);
-    } catch (error) {
-      if (!(error instanceof BcaEmailParseError)) {
-        throw error;
-      }
+    const dispatch = this.parsers.parse(rawEmail);
+    if (dispatch.status === "failed") {
+      this.logParserFailure(dispatch.plugin, dispatch.error);
       await this.insertRawEvent(bindings, {
         userId: row.userId,
         source,
         externalId,
         rawEmail,
         receivedAt: nowIso(),
-        errorReason: "bca_email_parse_failed",
+        plugin: dispatch.plugin,
+        parserVersion: dispatch.plugin.version,
+        errorReason: this.parsers.parseFailedReason(dispatch.plugin),
       });
       return { counted: false, advancing: true };
     }
-    if (parsedTransactions === null) {
+    if (dispatch.status === "ignored") {
       return { counted: false, advancing: true };
     }
-    const receivedAt = parsedTransactions[0].receivedAt;
+    const receivedAt = dispatch.transactions[0].receivedAt;
 
     let stored: StoredRawEvent;
     try {
@@ -765,6 +816,8 @@ export class GmailService {
         externalId,
         rawEmail,
         receivedAt,
+        plugin: dispatch.plugin,
+        parserVersion: null,
         errorReason: null,
       });
     } catch (error) {
@@ -797,12 +850,14 @@ export class GmailService {
       bindings,
       row.userId,
       stored.id,
-      parsedTransactions,
+      dispatch.plugin,
+      dispatch.transactions,
     );
     if (!saved) {
       await this.markFailed(
         bindings,
         stored.id,
+        dispatch.plugin,
         "transaction_store_failed",
       );
     }
@@ -818,6 +873,8 @@ export class GmailService {
       externalId: string;
       rawEmail: string;
       receivedAt: string;
+      plugin: EmailParserPlugin;
+      parserVersion: string | null;
       errorReason: string | null;
     },
   ): Promise<StoredRawEvent> {
@@ -835,8 +892,8 @@ export class GmailService {
         receivedAt: params.receivedAt,
         rawEmail: encrypted,
         status,
-        parserVersion:
-          params.errorReason === null ? null : BCA_PARSER_VERSION,
+        parserId: params.plugin.id,
+        parserVersion: params.parserVersion,
         errorReason: params.errorReason,
         processedAt: null,
         createdAt: nowIso(),
@@ -860,24 +917,31 @@ export class GmailService {
   private async markFailed(
     bindings: AuthBindings,
     rawEventId: string,
+    plugin: EmailParserPlugin,
     errorReason: string,
   ): Promise<void> {
     await this.db(bindings)
       .update(rawEvents)
       .set({
         status: "failed",
-        parserVersion: BCA_PARSER_VERSION,
+        parserVersion: plugin.version,
         errorReason,
         processedAt: null,
       })
-      .where(eq(rawEvents.id, rawEventId));
+      .where(
+        and(
+          eq(rawEvents.id, rawEventId),
+          eq(rawEvents.parserId, plugin.id),
+        ),
+      );
   }
 
   private async syncTransactions(
     bindings: AuthBindings,
     userId: string,
     rawEventId: string,
-    parsed: BcaParseResult,
+    plugin: EmailParserPlugin,
+    parsed: ParsedEmailBatch,
   ): Promise<boolean> {
     const db = this.db(bindings);
     try {
@@ -886,7 +950,7 @@ export class GmailService {
         .from(transactions)
         .where(eq(transactions.rawEventId, rawEventId));
       const existingByRef = new Map<string, TransactionRow>();
-      const parsedByRef = new Map<string, BcaTransaction>();
+      const parsedByRef = new Map<string, ParsedEmailBatch[number]>();
       for (const row of existingRows) {
         if (row.externalRef !== null) {
           existingByRef.set(row.externalRef, row);
@@ -936,6 +1000,7 @@ export class GmailService {
                 merchant: transaction.merchant,
                 postedAt: transaction.postedAt,
                 origin: "gmail",
+                parserId: plugin.id,
                 externalRef: transaction.externalRef,
                 scheduledFor: null,
                 createdAt: now,
@@ -954,6 +1019,7 @@ export class GmailService {
           existing.merchant !== transaction.merchant ||
           existing.postedAt !== transaction.postedAt ||
           existing.origin !== "gmail" ||
+          existing.parserId !== plugin.id ||
           existing.categoryId !== null ||
           existing.incomeScheduleId !== null ||
           existing.scheduledFor !== null ||
@@ -969,6 +1035,7 @@ export class GmailService {
                 merchant: transaction.merchant,
                 postedAt: transaction.postedAt,
                 origin: "gmail",
+                parserId: plugin.id,
                 categoryId: null,
                 incomeScheduleId: null,
                 scheduledFor: null,
@@ -989,11 +1056,16 @@ export class GmailService {
         .update(rawEvents)
         .set({
           status: "parsed",
-          parserVersion: BCA_PARSER_VERSION,
+          parserVersion: plugin.version,
           errorReason: null,
           processedAt: now,
         })
-        .where(eq(rawEvents.id, rawEventId));
+        .where(
+          and(
+            eq(rawEvents.id, rawEventId),
+            eq(rawEvents.parserId, plugin.id),
+          ),
+        );
       const [firstChange, ...remainingChanges] = [
         ...deletions,
         ...updates,

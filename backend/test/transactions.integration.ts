@@ -424,6 +424,14 @@ async function main(): Promise<void> {
       env.DB,
       "database/migrations/0014_luxuriant_katie_power.sql",
     );
+    await applyMigration(
+      env.DB,
+      "database/migrations/0015_low_korg.sql",
+    );
+    await applyMigration(
+      env.DB,
+      "database/migrations/0016_mute_celestials.sql",
+    );
 
     stage = "fixtures";
     const db = createDatabase(env.DB);
@@ -609,6 +617,7 @@ async function main(): Promise<void> {
         merchant: null,
         postedAt: row.postedAt,
         origin: row.origin,
+        parserId: row.origin === "gmail" ? "bca" : null,
         externalRef: row.externalRef ?? null,
         scheduledFor: row.scheduledFor ?? null,
         createdAt: nowAt,
@@ -1090,6 +1099,7 @@ async function main(): Promise<void> {
         externalId: "gmail-active",
         receivedAt: nowAt,
         rawEmail: "raw gmail active",
+        parserId: "bca",
         createdAt: nowAt,
       },
       {
@@ -1099,6 +1109,7 @@ async function main(): Promise<void> {
         externalId: "gmail-deleted",
         receivedAt: nowAt,
         rawEmail: "raw gmail deleted",
+        parserId: "bca",
         createdAt: nowAt,
       },
     ]);
@@ -1110,6 +1121,7 @@ async function main(): Promise<void> {
         currency: "IDR",
         description: "Active schedule",
         dayOfMonth: 1,
+        timeOfDay: "00:00",
         createdAt: nowAt,
         updatedAt: nowAt,
       },
@@ -1120,6 +1132,7 @@ async function main(): Promise<void> {
         currency: "IDR",
         description: "Deleted schedule",
         dayOfMonth: 2,
+        timeOfDay: "00:00",
         createdAt: nowAt,
         updatedAt: nowAt,
       },
@@ -1153,7 +1166,7 @@ async function main(): Promise<void> {
         postedAt: isoFromEpoch(now - 30),
         origin: "scheduled",
         incomeScheduleId: activeScheduleId,
-        scheduledFor: "2026-12-01T00:00:00.000Z",
+        scheduledFor: "2026-12-01",
       },
       {
         id: scheduledDeletedId,
@@ -1162,7 +1175,7 @@ async function main(): Promise<void> {
         postedAt: isoFromEpoch(now - 40),
         origin: "scheduled",
         incomeScheduleId: deletedScheduleId,
-        scheduledFor: "2026-12-02T00:00:00.000Z",
+        scheduledFor: "2026-12-02",
         deletedAt: nowAt,
       },
     ]);
@@ -1306,6 +1319,7 @@ async function main(): Promise<void> {
         externalId: "list-gmail",
         receivedAt: nowAt,
         rawEmail: "raw list gmail",
+        parserId: "bca",
         createdAt: nowAt,
       },
       {
@@ -1315,6 +1329,7 @@ async function main(): Promise<void> {
         externalId: "list-gmail-deleted",
         receivedAt: nowAt,
         rawEmail: "raw list gmail deleted",
+        parserId: "bca",
         createdAt: nowAt,
       },
     ]);
@@ -1326,6 +1341,7 @@ async function main(): Promise<void> {
         currency: "IDR",
         description: "List schedule",
         dayOfMonth: 3,
+        timeOfDay: "00:00",
         createdAt: nowAt,
         updatedAt: nowAt,
       },
@@ -1336,6 +1352,7 @@ async function main(): Promise<void> {
         currency: "IDR",
         description: "List deleted schedule",
         dayOfMonth: 4,
+        timeOfDay: "00:00",
         createdAt: nowAt,
         updatedAt: nowAt,
       },
@@ -1377,7 +1394,7 @@ async function main(): Promise<void> {
         postedAt: listAutomatic.scheduledActivePostedAt,
         origin: "scheduled",
         incomeScheduleId: listScheduleId,
-        scheduledFor: "2026-12-03T00:00:00.000Z",
+        scheduledFor: "2026-12-03",
       },
       {
         id: excludedIds.scheduledDeleted,
@@ -1386,7 +1403,7 @@ async function main(): Promise<void> {
         postedAt: isoFromEpoch(now + 200_000),
         origin: "scheduled",
         incomeScheduleId: listDeletedScheduleId,
-        scheduledFor: "2026-12-04T00:00:00.000Z",
+        scheduledFor: "2026-12-04",
         deletedAt: nowAt,
       },
       {
@@ -1541,6 +1558,7 @@ async function main(): Promise<void> {
       receivedAt: nowAt,
       rawEmail: "raw gmail wallet transfer",
       status: "parsed",
+      parserId: "bca",
       parserVersion: "bca-html-v3",
       errorReason: null,
       processedAt: nowAt,
@@ -2063,6 +2081,7 @@ async function main(): Promise<void> {
       receivedAt: "2026-01-15T05:00:00.000Z",
       rawEmail: "synthetic date filter transfer",
       status: "parsed",
+      parserId: "bca",
       parserVersion: "bca-html-v3",
       errorReason: null,
       processedAt: nowAt,

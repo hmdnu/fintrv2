@@ -410,6 +410,8 @@ const MIGRATIONS = [
   "database/migrations/0012_smiling_tattoo.sql",
   "database/migrations/0013_confused_stephen_strange.sql",
   "database/migrations/0014_luxuriant_katie_power.sql",
+  "database/migrations/0015_low_korg.sql",
+  "database/migrations/0016_mute_celestials.sql",
 ] as const;
 
 type Envelope<T> = {
@@ -720,7 +722,10 @@ async function runLegacyMigrationTest(): Promise<void> {
         "inserted user timezone default",
       );
     },
-    MIGRATIONS.slice(0, -1),
+    MIGRATIONS.slice(
+      0,
+      MIGRATIONS.findIndex((path) => path.includes("0014_")),
+    ),
   );
 }
 

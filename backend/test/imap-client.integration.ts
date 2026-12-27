@@ -267,7 +267,7 @@ async function loginFailure(): Promise<void> {
   const fetchClient = new ImapClientService(fetchServer.transport);
   await expectImapError(
     fetchClient.fetchBatch(EMAIL, APP_PASSWORD, null, {
-      senderDomain: SENDER_DOMAIN,
+      senderDomains: [SENDER_DOMAIN],
       limit: 10,
     }),
     "authentication_failed",
@@ -289,7 +289,7 @@ async function initialBatch(): Promise<void> {
   const client = new ImapClientService(server.transport);
 
   const batch = await client.fetchBatch(EMAIL, APP_PASSWORD, null, {
-    senderDomain: SENDER_DOMAIN,
+    senderDomains: [SENDER_DOMAIN],
     limit: 10,
   });
 
@@ -340,7 +340,7 @@ async function incrementalBatch(): Promise<void> {
     EMAIL,
     APP_PASSWORD,
     { uidValidity: 7, lastUid: 2 },
-    { senderDomain: SENDER_DOMAIN, limit: 10 },
+    { senderDomains: [SENDER_DOMAIN], limit: 10 },
   );
 
   assertEqual(
@@ -380,7 +380,7 @@ async function uidValidityChange(): Promise<void> {
     EMAIL,
     APP_PASSWORD,
     { uidValidity: 7, lastUid: 100 },
-    { senderDomain: SENDER_DOMAIN, limit: 10 },
+    { senderDomains: [SENDER_DOMAIN], limit: 10 },
   );
 
   assertEqual(
@@ -404,7 +404,7 @@ async function emptyBatches(): Promise<void> {
   );
   const emptyClient = new ImapClientService(emptyServer.transport);
   const empty = await emptyClient.fetchBatch(EMAIL, APP_PASSWORD, null, {
-    senderDomain: SENDER_DOMAIN,
+    senderDomains: [SENDER_DOMAIN],
     limit: 10,
   });
   assertEqual(empty.messages, [], "empty mailbox returns no messages");
@@ -427,7 +427,7 @@ async function emptyBatches(): Promise<void> {
     EMAIL,
     APP_PASSWORD,
     { uidValidity: 7, lastUid: 2 },
-    { senderDomain: SENDER_DOMAIN, limit: 10 },
+    { senderDomains: [SENDER_DOMAIN], limit: 10 },
   );
   assertEqual(caughtUp.messages, [], "caught-up cursor returns no messages");
   assertEqual(caughtUp.scannedThroughUid, 11, "caught-up scannedThroughUid");
@@ -448,7 +448,7 @@ async function limitedBatch(): Promise<void> {
   const client = new ImapClientService(server.transport);
 
   const batch = await client.fetchBatch(EMAIL, APP_PASSWORD, null, {
-    senderDomain: SENDER_DOMAIN,
+    senderDomains: [SENDER_DOMAIN],
     limit: 2,
   });
 
@@ -488,7 +488,7 @@ async function literalParsing(): Promise<void> {
   const client = new ImapClientService(server.transport);
 
   const batch = await client.fetchBatch(EMAIL, APP_PASSWORD, null, {
-    senderDomain: SENDER_DOMAIN,
+    senderDomains: [SENDER_DOMAIN],
     limit: 10,
   });
 
@@ -512,7 +512,7 @@ async function malformedResponses(): Promise<void> {
       EMAIL,
       APP_PASSWORD,
       null,
-      { senderDomain: SENDER_DOMAIN, limit: 10 },
+      { senderDomains: [SENDER_DOMAIN], limit: 10 },
     ),
     "protocol_failed",
     "missing UIDVALIDITY",
@@ -527,7 +527,7 @@ async function malformedResponses(): Promise<void> {
       EMAIL,
       APP_PASSWORD,
       null,
-      { senderDomain: SENDER_DOMAIN, limit: 10 },
+      { senderDomains: [SENDER_DOMAIN], limit: 10 },
     ),
     "protocol_failed",
     "missing UIDNEXT",
@@ -541,7 +541,7 @@ async function malformedResponses(): Promise<void> {
       EMAIL,
       APP_PASSWORD,
       null,
-      { senderDomain: SENDER_DOMAIN, limit: 10 },
+      { senderDomains: [SENDER_DOMAIN], limit: 10 },
     ),
     "protocol_failed",
     "failed EXAMINE",
@@ -555,7 +555,7 @@ async function malformedResponses(): Promise<void> {
       EMAIL,
       APP_PASSWORD,
       null,
-      { senderDomain: SENDER_DOMAIN, limit: 10 },
+      { senderDomains: [SENDER_DOMAIN], limit: 10 },
     ),
     "protocol_failed",
     "failed search",
@@ -574,7 +574,7 @@ async function malformedResponses(): Promise<void> {
       EMAIL,
       APP_PASSWORD,
       null,
-      { senderDomain: SENDER_DOMAIN, limit: 10 },
+      { senderDomains: [SENDER_DOMAIN], limit: 10 },
     ),
     "protocol_failed",
     "fetch without a literal",
@@ -597,7 +597,7 @@ async function malformedResponses(): Promise<void> {
       EMAIL,
       APP_PASSWORD,
       null,
-      { senderDomain: SENDER_DOMAIN, limit: 10 },
+      { senderDomains: [SENDER_DOMAIN], limit: 10 },
     ),
     "connection_failed",
     "truncated literal",
@@ -610,7 +610,7 @@ async function connectionFailures(): Promise<void> {
   });
   await expectImapError(
     unreachable.fetchBatch(EMAIL, APP_PASSWORD, null, {
-      senderDomain: SENDER_DOMAIN,
+      senderDomains: [SENDER_DOMAIN],
       limit: 10,
     }),
     "connection_failed",
@@ -669,7 +669,7 @@ async function zeroLimit(): Promise<void> {
   const client = new ImapClientService(server.transport);
 
   const batch = await client.fetchBatch(EMAIL, APP_PASSWORD, null, {
-    senderDomain: SENDER_DOMAIN,
+    senderDomains: [SENDER_DOMAIN],
     limit: 0,
   });
 
@@ -680,6 +680,101 @@ async function zeroLimit(): Promise<void> {
     false,
     "zero limit skips the search command",
   );
+}
+
+async function multipleSenderDomains(): Promise<void> {
+  const twoServer = new FakeServer(
+    createScript({
+      uidValidity: 7,
+      uidNext: 12,
+      messages: [{ uid: 2, rawEmail: RAW_FIRST }],
+    }),
+  );
+  const twoClient = new ImapClientService(twoServer.transport);
+  await twoClient.fetchBatch(EMAIL, APP_PASSWORD, null, {
+    senderDomains: ["bca.co.id", "wallet.example"],
+    limit: 10,
+  });
+  assert(
+    twoServer.commands.includes(
+      'A0003 UID SEARCH UID 1:* OR FROM "bca.co.id" FROM "wallet.example"',
+    ),
+    "two domains use one OR search",
+  );
+
+  const threeServer = new FakeServer(
+    createScript({
+      uidValidity: 7,
+      uidNext: 12,
+      messages: [{ uid: 5, rawEmail: RAW_SECOND }],
+    }),
+  );
+  const threeClient = new ImapClientService(threeServer.transport);
+  await threeClient.fetchBatch(
+    EMAIL,
+    APP_PASSWORD,
+    { uidValidity: 7, lastUid: 2 },
+    { senderDomains: ["a.example", "b.example", "c.example"], limit: 10 },
+  );
+  assert(
+    threeServer.commands.includes(
+      'A0003 UID SEARCH UID 3:* OR FROM "a.example" OR FROM "b.example" FROM "c.example"',
+    ),
+    "three domains use right-nested OR search with the existing cursor",
+  );
+
+  const fourServer = new FakeServer(
+    createScript({
+      uidValidity: 7,
+      uidNext: 12,
+      messages: [{ uid: 3, rawEmail: RAW_FIRST }],
+    }),
+  );
+  const fourClient = new ImapClientService(fourServer.transport);
+  await fourClient.fetchBatch(EMAIL, APP_PASSWORD, null, {
+    senderDomains: ["a.example", "b.example", "c.example", "d.example"],
+    limit: 10,
+  });
+  assert(
+    fourServer.commands.includes(
+      'A0003 UID SEARCH UID 1:* OR FROM "a.example" OR FROM "b.example" OR FROM "c.example" FROM "d.example"',
+    ),
+    "four domains preserve right-nested OR syntax",
+  );
+}
+
+async function senderValidation(): Promise<void> {
+  for (const limit of [0, 10]) {
+    let connections = 0;
+    const client = new ImapClientService(() => {
+      connections += 1;
+      throw new Error("Empty domains must fail before connecting");
+    });
+    await expectImapError(
+      client.fetchBatch(EMAIL, APP_PASSWORD, null, {
+        senderDomains: [],
+        limit,
+      }),
+      "protocol_failed",
+      `empty domains at limit ${limit}`,
+    );
+    assertEqual(connections, 0, `empty domains at limit ${limit} avoid I/O`);
+  }
+
+  let longConnections = 0;
+  const longClient = new ImapClientService(() => {
+    longConnections += 1;
+    throw new Error("Oversized search must fail before connecting");
+  });
+  await expectImapError(
+    longClient.fetchBatch(EMAIL, APP_PASSWORD, null, {
+      senderDomains: ["a".repeat(1_001)],
+      limit: 10,
+    }),
+    "protocol_failed",
+    "oversized search command",
+  );
+  assertEqual(longConnections, 0, "oversized search avoids I/O");
 }
 
 async function main(): Promise<void> {
@@ -694,6 +789,8 @@ async function main(): Promise<void> {
     ["literalParsing", literalParsing],
     ["malformedResponses", malformedResponses],
     ["connectionFailures", connectionFailures],
+    ["multipleSenderDomains", multipleSenderDomains],
+    ["senderValidation", senderValidation],
     ["zeroLimit", zeroLimit],
   ];
   for (const [name, stage] of stages) {

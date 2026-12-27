@@ -31,6 +31,8 @@ const MIGRATIONS = [
   "database/migrations/0012_smiling_tattoo.sql",
   "database/migrations/0013_confused_stephen_strange.sql",
   "database/migrations/0014_luxuriant_katie_power.sql",
+  "database/migrations/0015_low_korg.sql",
+  "database/migrations/0016_mute_celestials.sql",
 ] as const;
 
 type CapturedLog = {
@@ -533,6 +535,11 @@ async function main(): Promise<void> {
       ["/categories/{id}", "get", false],
       ["/categories/{id}", "patch", false],
       ["/categories/{id}", "delete", false],
+      ["/income-schedules", "post", false],
+      ["/income-schedules", "get", false],
+      ["/income-schedules/{id}", "get", false],
+      ["/income-schedules/{id}", "patch", false],
+      ["/income-schedules/{id}", "delete", false],
       ["/gmail/accounts", "get", false],
       ["/gmail/accounts/connect", "post", true],
       ["/gmail/accounts/{id}", "get", false],
@@ -544,7 +551,7 @@ async function main(): Promise<void> {
       ["/transactions/{id}", "patch", false],
       ["/transactions/{id}", "delete", false],
     ] as const;
-    expectEqual(cases.length, 25, "OpenAPI 500 case count");
+    expectEqual(cases.length, 30, "OpenAPI 500 case count");
     for (const [path, method, mixed] of cases) {
       const label = `${method.toUpperCase()} ${path} 500`;
       const schema =

@@ -37,6 +37,7 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
   app.use("/auth/me", authMiddleware);
   app.use("/auth/logout", authMiddleware);
   app.use("/categories/*", authMiddleware);
+  app.use("/income-schedules/*", authMiddleware);
   app.use("/transactions/*", authMiddleware);
   app.use("/balances/*", authMiddleware);
   app.use("/cashflow", authMiddleware);

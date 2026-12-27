@@ -87,6 +87,8 @@ const MIGRATIONS = [
   "database/migrations/0012_smiling_tattoo.sql",
   "database/migrations/0013_confused_stephen_strange.sql",
   "database/migrations/0014_luxuriant_katie_power.sql",
+  "database/migrations/0015_low_korg.sql",
+  "database/migrations/0016_mute_celestials.sql",
 ] as const;
 
 const FIXED_NOW = Date.parse("2026-12-26T12:00:00+07:00");
@@ -293,7 +295,7 @@ async function main(): Promise<void> {
     }): Promise<string> => {
       const id = crypto.randomUUID();
       await env.DB.prepare(
-        "INSERT INTO transactions (id, user_id, category_id, raw_event_id, income_schedule_id, kind, amount, currency, merchant, posted_at, origin, external_ref, scheduled_for, created_at, updated_at, deleted_at) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, NULL, ?, ?, ?, NULL, ?, ?, ?)",
+        "INSERT INTO transactions (id, user_id, category_id, raw_event_id, income_schedule_id, kind, amount, currency, merchant, posted_at, origin, parser_id, external_ref, scheduled_for, created_at, updated_at, deleted_at) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, NULL, ?, ?, ?, ?, NULL, ?, ?, ?)",
       )
         .bind(
           id,
@@ -305,6 +307,7 @@ async function main(): Promise<void> {
           options.currency ?? "IDR",
           options.postedAt,
           options.origin ?? "manual",
+          (options.origin ?? "manual") === "gmail" ? "bca" : null,
           options.externalRef ?? null,
           realNowAt,
           realNowAt,
@@ -322,7 +325,7 @@ async function main(): Promise<void> {
     ): Promise<void> => {
       const rawEventId = crypto.randomUUID();
       await env.DB.prepare(
-        "INSERT INTO raw_events (id, user_id, source, external_id, received_at, raw_email, status, parser_version, error_reason, processed_at, created_at) VALUES (?, ?, 'bca', ?, ?, 'synthetic report transfer', 'parsed', 'bca-html-v3', NULL, ?, ?)",
+        "INSERT INTO raw_events (id, user_id, source, external_id, received_at, raw_email, status, parser_id, parser_version, error_reason, processed_at, created_at) VALUES (?, ?, 'bca', ?, ?, 'synthetic report transfer', 'parsed', 'bca', 'bca-html-v3', NULL, ?, ?)",
       )
         .bind(
           rawEventId,

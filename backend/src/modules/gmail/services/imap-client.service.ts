@@ -1,5 +1,20 @@
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8");
+const MAX_SEARCH_COMMAND_LENGTH = 1_000;
+
+function searchCommand(range: string, senderDomains: readonly string[]): string {
+  if (senderDomains.length === 0) {
+    throw new ImapError("protocol_failed");
+  }
+  const expression = senderDomains
+    .map((domain) => `FROM ${quote(domain)}`)
+    .reduceRight((rest, part) => (rest ? `OR ${part} ${rest}` : part), "");
+  const command = `UID SEARCH UID ${range} ${expression}`;
+  if (command.length > MAX_SEARCH_COMMAND_LENGTH) {
+    throw new ImapError("protocol_failed");
+  }
+  return command;
+}
 
 export type ImapCursor = {
   uidValidity: number;
@@ -19,7 +34,7 @@ export type ImapFetchBatch = {
 };
 
 export type ImapFetchOptions = {
-  senderDomain: string;
+  senderDomains: readonly string[];
   limit: number;
 };
 
@@ -73,6 +88,9 @@ export class ImapClientService implements ImapClient {
     cursor: ImapCursor | null,
     options: ImapFetchOptions,
   ): Promise<ImapFetchBatch> {
+    const rangePreview =
+      cursor === null ? "1:*" : `${Math.max(1, cursor.lastUid + 1)}:*`;
+    searchCommand(rangePreview, options.senderDomains);
     const limit = Math.max(0, Math.floor(options.limit));
     const connection = await this.connect();
     try {
@@ -85,7 +103,7 @@ export class ImapClientService implements ImapClient {
         : "1:*";
       const candidates =
         limit > 0
-          ? await connection.searchUids(range, options.senderDomain, limit)
+          ? await connection.searchUids(range, options.senderDomains, limit)
           : [];
       const fetched =
         candidates.length > 0
@@ -189,12 +207,10 @@ class ImapConnection {
 
   async searchUids(
     range: string,
-    senderDomain: string,
+    senderDomains: readonly string[],
     limit: number,
   ): Promise<number[]> {
-    const result = await this.run(
-      `UID SEARCH UID ${range} FROM ${quote(senderDomain)}`,
-    );
+    const result = await this.run(searchCommand(range, senderDomains));
     if (result.status !== "OK") {
       throw new ImapError("protocol_failed");
     }

@@ -5,6 +5,7 @@ import { balancesDocs } from "./balances.docs";
 import { cashflowDocs } from "./cashflow.docs";
 import { categoriesDocs } from "./categories.docs";
 import { gmailDocs } from "./gmail.docs";
+import { incomeSchedulesDocs } from "./income-schedules.docs";
 import { systemDocs } from "./system.docs";
 import { transactionsDocs } from "./transactions.docs";
 import { reportsDocs } from "./reports.docs";
@@ -21,6 +22,7 @@ export const OPENAPI_DOCUMENT = {
     balancesDocs.tag,
     cashflowDocs.tag,
     gmailDocs.tag,
+    incomeSchedulesDocs.tag,
     categoriesDocs.tag,
     transactionsDocs.tag,
     reportsDocs.tag,
@@ -31,6 +33,7 @@ export const OPENAPI_DOCUMENT = {
     ...balancesDocs.paths,
     ...cashflowDocs.paths,
     ...gmailDocs.paths,
+    ...incomeSchedulesDocs.paths,
     ...categoriesDocs.paths,
     ...transactionsDocs.paths,
     ...reportsDocs.paths,

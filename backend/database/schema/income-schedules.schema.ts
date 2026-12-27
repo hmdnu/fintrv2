@@ -23,8 +23,10 @@ export const incomeSchedules = sqliteTable(
     currency: text("currency").notNull().default("IDR"),
     description: text("description").notNull(),
     dayOfMonth: integer("day_of_month").notNull(),
+    timeOfDay: text("time_of_day").notNull().default("00:00"),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
+    deletedAt: text("deleted_at"),
   },
   (table) => [
     index("income_schedules_user_idx").on(table.userId),
@@ -33,6 +35,10 @@ export const incomeSchedules = sqliteTable(
     check(
       "income_schedules_day_of_month_check",
       sql`${table.dayOfMonth} between 1 and 31`,
+    ),
+    check(
+      "income_schedules_time_of_day_check",
+      sql`(${table.timeOfDay} GLOB '[01][0-9]:[0-5][0-9]' OR ${table.timeOfDay} GLOB '2[0-3]:[0-5][0-9]')`,
     ),
   ],
 );
