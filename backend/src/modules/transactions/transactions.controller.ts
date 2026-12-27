@@ -89,6 +89,7 @@ export class TransactionsController {
       const transactions = await this.service.list(
         c.env,
         c.get("user").id,
+        c.get("user").timezone,
         parsedQuery.data,
       );
       return apiResponse(c, StatusCodes.OK, "Transactions", {

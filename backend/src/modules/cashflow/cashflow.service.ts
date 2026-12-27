@@ -43,11 +43,12 @@ export class CashflowService {
   async getSummary(
     bindings: AuthBindings,
     userId: string,
+    timeZone: string,
     period: CashflowPeriod,
     currency: string,
   ): Promise<CashflowSummary> {
     const nowEpoch = this.now();
-    const range = getCashflowPeriodRange(period, nowEpoch);
+    const range = getCashflowPeriodRange(period, nowEpoch, timeZone);
     const rows = await this.db(bindings)
       .select({
         kind: transactions.kind,

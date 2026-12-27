@@ -182,6 +182,28 @@ const offsetParameter = {
   schema: { type: "integer", minimum: 0, default: 0 },
 } satisfies ParameterObject;
 
+const monthParameter = {
+  in: "query",
+  name: "month",
+  required: false,
+  schema: { type: "string", pattern: "^\\d{4}-(0[1-9]|1[0-2])$" },
+  description:
+    "Exact calendar month in the authenticated user's IANA timezone, YYYY-MM format. Mutually exclusive with date.",
+} satisfies ParameterObject;
+
+const dateParameter = {
+  in: "query",
+  name: "date",
+  required: false,
+  schema: {
+    type: "string",
+    format: "date",
+    pattern: "^\\d{4}-\\d{2}-\\d{2}$",
+  },
+  description:
+    "Single calendar day in the authenticated user's IANA timezone, YYYY-MM-DD format. Mutually exclusive with month.",
+} satisfies ParameterObject;
+
 export const transactionsDocs = {
   tag: {
     name: "transactions",
@@ -222,7 +244,7 @@ export const transactionsDocs = {
         operationId: "listTransactions",
         summary: "List transactions",
         security: [{ cookieAuth: [] }],
-        parameters: [limitParameter, offsetParameter],
+        parameters: [limitParameter, offsetParameter, monthParameter, dateParameter],
         responses: {
           "200": {
             description: "Paginated transactions.",

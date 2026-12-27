@@ -3,6 +3,7 @@ import type { ContentfulStatusCode } from "hono/utils/http-status";
 export type PublicUser = {
   id: string;
   email: string;
+  timezone: string;
 };
 
 export type GoogleProfile = {

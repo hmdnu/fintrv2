@@ -1,8 +1,13 @@
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, gte, isNull, lt } from "drizzle-orm";
+import type { SQL } from "drizzle-orm";
 import { createDatabase } from "../../../database/client";
 import { categories } from "../../../database/schema/categories.schema";
 import { transactions } from "../../../database/schema/transactions.schema";
 import type { AuthBindings } from "../../types/app-env.types";
+import {
+  zonedDayRange,
+  zonedMonthRange,
+} from "../../libs/zoned-date.lib";
 import { isoFromEpoch, nowIso } from "../../libs/time.lib";
 import {
   categoryKindSchema,
@@ -172,17 +177,29 @@ export class TransactionsService {
   async list(
     bindings: AuthBindings,
     userId: string,
+    timeZone: string,
     query: ListTransactionsQuery,
   ): Promise<Transaction[]> {
+    const conditions: SQL[] = [
+      eq(transactions.userId, userId),
+      isNull(transactions.deletedAt),
+    ];
+    const range =
+      query.month !== undefined
+        ? zonedMonthRange(query.month, timeZone)
+        : query.date !== undefined
+          ? zonedDayRange(query.date, timeZone)
+          : null;
+    if (range !== null) {
+      conditions.push(
+        gte(transactions.postedAt, isoFromEpoch(range.startEpochMs)),
+        lt(transactions.postedAt, isoFromEpoch(range.endEpochMs)),
+      );
+    }
     const rows = await this.db(bindings)
       .select()
       .from(transactions)
-      .where(
-        and(
-          eq(transactions.userId, userId),
-          isNull(transactions.deletedAt),
-        ),
-      )
+      .where(and(...conditions))
       .orderBy(desc(transactions.postedAt), desc(transactions.id))
       .limit(query.limit)
       .offset(query.offset);

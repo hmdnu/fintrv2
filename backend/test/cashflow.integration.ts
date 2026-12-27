@@ -8,6 +8,7 @@ import {
   SESSION_COOKIE_NAME,
   SESSION_TTL_MS,
 } from "../src/constants/auth.constants";
+import { DEFAULT_USER_TIMEZONE } from "../src/constants/user.constants";
 import type { AppEnv } from "../src/types/app-env.types";
 import { sha256Hex } from "../src/libs/auth.lib";
 import { isoFromEpoch } from "../src/libs/time.lib";
@@ -91,6 +92,7 @@ const MIGRATIONS = [
   "database/migrations/0011_careless_valkyrie.sql",
   "database/migrations/0012_smiling_tattoo.sql",
   "database/migrations/0013_confused_stephen_strange.sql",
+  "database/migrations/0014_luxuriant_katie_power.sql",
 ] as const;
 
 const PERIODS = ["today", "week", "month"] as const;
@@ -368,7 +370,7 @@ async function main(): Promise<void> {
       ],
     } as const;
     for (const period of PERIODS) {
-      const range = getCashflowPeriodRange(period, FIXED_NOW);
+      const range = getCashflowPeriodRange(period, FIXED_NOW, DEFAULT_USER_TIMEZONE);
       expectEqual(
         isoFromEpoch(range.startEpochMs),
         expectedRanges[period][0],

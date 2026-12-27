@@ -3,6 +3,7 @@
   "name": "fintrv2-backend-test",
   "main": "../src/index.ts",
   "compatibility_date": "2025-09-01",
+  "compatibility_flags": ["temporal"],
   "d1_databases": [
     {
       "binding": "DB",

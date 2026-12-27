@@ -1,9 +1,16 @@
 import { z } from "zod";
+import { timezoneSchema } from "../../libs/timezone.lib";
 
 export const callbackQuerySchema = z.object({
   code: z.string().min(1),
   state: z.string().min(1),
 });
+
+export const updateTimezoneSchema = z.object({
+  timezone: timezoneSchema,
+});
+
+export type UpdateTimezoneInput = z.infer<typeof updateTimezoneSchema>;
 
 export const googleConfigSchema = z.object({
   GOOGLE_CLIENT_ID: z.string().min(1),
