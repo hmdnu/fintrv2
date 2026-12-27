@@ -84,6 +84,7 @@ const MIGRATIONS = [
   "database/migrations/0014_luxuriant_katie_power.sql",
   "database/migrations/0015_low_korg.sql",
   "database/migrations/0016_mute_celestials.sql",
+  "database/migrations/0017_old_sentinels.sql",
 ] as const;
 
 const TZ = "Asia/Jakarta";
@@ -1169,6 +1170,88 @@ async function runPostingTest(): Promise<void> {
       hardDeleteRejected = true;
     }
     expectEqual(hardDeleteRejected, true, "Posted schedule hard delete");
+  });
+
+  await withApp(fixedNow, async (context) => {
+    const user = await createUser(context, "posting-legacy-key");
+    const scheduleId = await insertSchedule(context, {
+      id: "posting-legacy-schedule",
+      userId: user.id,
+      dayOfMonth: 28,
+      timeOfDay: "09:15",
+      createdAt: occurrenceCreatedAt,
+    });
+    const legacyKey = "2026-02-28T00:00:00.000Z";
+    const executionTimestamp = "2026-02-28T03:00:00.000Z";
+    await context.db.insert(transactions).values({
+      id: "posting-legacy-transaction",
+      userId: user.id,
+      categoryId: null,
+      rawEventId: null,
+      incomeScheduleId: scheduleId,
+      kind: "income",
+      amount: 125000,
+      currency: "IDR",
+      merchant: null,
+      postedAt: "2026-02-28T02:15:00.000Z",
+      origin: "scheduled",
+      parserId: null,
+      externalRef: null,
+      scheduledFor: legacyKey,
+      createdAt: executionTimestamp,
+      updatedAt: executionTimestamp,
+      deletedAt: null,
+    });
+    let now = fixedNow;
+    const posting = createIncomePostingService({
+      imapClient: unusedImapClient,
+      now: () => now,
+    });
+
+    const first = await posting.postDue(context.env);
+    expectJsonEqual(
+      first,
+      { schedules: 1, due: 1, posted: 0, alreadyPosted: 1, failed: 0 },
+      "Legacy occurrence first summary",
+    );
+    const repeat = await posting.postDue(context.env);
+    expectJsonEqual(
+      repeat,
+      { schedules: 1, due: 1, posted: 0, alreadyPosted: 1, failed: 0 },
+      "Legacy occurrence repeat summary",
+    );
+    const legacyRows = await context.db
+      .select()
+      .from(transactions)
+      .where(eq(transactions.incomeScheduleId, scheduleId));
+    expectEqual(legacyRows.length, 1, "Legacy occurrence row count");
+    expectEqual(
+      legacyRows[0]?.id,
+      "posting-legacy-transaction",
+      "Legacy occurrence row preserved",
+    );
+    expectEqual(
+      legacyRows[0]?.scheduledFor,
+      legacyKey,
+      "Legacy occurrence format preserved",
+    );
+
+    now = Date.parse("2026-03-28T04:00:00.000Z");
+    const nextMonth = await posting.postDue(context.env);
+    expectJsonEqual(
+      nextMonth,
+      { schedules: 1, due: 1, posted: 1, alreadyPosted: 0, failed: 0 },
+      "Legacy occurrence next-month summary",
+    );
+    const occurrenceRows = await context.db
+      .select({ scheduledFor: transactions.scheduledFor })
+      .from(transactions)
+      .where(eq(transactions.incomeScheduleId, scheduleId));
+    expectJsonEqual(
+      occurrenceRows.map((row) => row.scheduledFor).sort(),
+      [legacyKey, "2026-03-28"],
+      "Legacy and next-month occurrence keys",
+    );
   });
 
   await withApp(fixedNow, async (context) => {

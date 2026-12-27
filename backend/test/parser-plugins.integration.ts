@@ -398,6 +398,7 @@ const PRE_0016_MIGRATIONS = [
 const ALL_MIGRATIONS = [
   ...PRE_0016_MIGRATIONS,
   "database/migrations/0016_mute_celestials.sql",
+  "database/migrations/0017_old_sentinels.sql",
 ] as const;
 
 function migrationStatements(path: string): string[] {

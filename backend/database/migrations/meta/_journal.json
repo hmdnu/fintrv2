@@ -120,6 +120,13 @@
       "when": 1798359210268,
       "tag": "0016_mute_celestials",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "6",
+      "when": 1798364118390,
+      "tag": "0017_old_sentinels",
+      "breakpoints": true
     }
   ]
 }

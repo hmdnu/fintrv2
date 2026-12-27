@@ -412,6 +412,7 @@ const MIGRATIONS = [
   "database/migrations/0014_luxuriant_katie_power.sql",
   "database/migrations/0015_low_korg.sql",
   "database/migrations/0016_mute_celestials.sql",
+  "database/migrations/0017_old_sentinels.sql",
 ] as const;
 
 type Envelope<T> = {

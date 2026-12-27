@@ -4,6 +4,7 @@ import {
   eq,
   isNotNull,
   isNull,
+  lt,
   ne,
   or,
   sql,
@@ -20,7 +21,7 @@ import {
   encryptSecret,
   EncryptionError,
 } from "../../libs/encryption.lib";
-import { nowIso } from "../../libs/time.lib";
+import { isoFromEpoch, nowIso } from "../../libs/time.lib";
 import { gmailCredentialsSchema, type GmailCredentialsInput } from "./gmail.dto";
 import { GmailError } from "./gmail-error";
 import { EmailParserRegistry } from "./parsers/email-parser-registry";
@@ -38,6 +39,7 @@ import { GmailFetchLockService } from "./services/gmail-fetch-lock.service";
 
 const FETCH_LIMIT = 20;
 const REPLAY_BATCH_SIZE = 50;
+const RAW_EMAIL_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
 type GmailCredentialRow = typeof gmailCredentials.$inferSelect;
 type RawEventRow = typeof rawEvents.$inferSelect;
@@ -424,6 +426,25 @@ export class GmailService {
           ),
         ),
     ]);
+  }
+
+  async purgeExpiredRawEmails(
+    bindings: AuthBindings,
+    nowEpochMs = Date.now(),
+  ): Promise<void> {
+    const cutoff = isoFromEpoch(nowEpochMs - RAW_EMAIL_RETENTION_MS);
+    await this.db(bindings)
+      .update(rawEvents)
+      .set({
+        rawEmail: null,
+        rawEmailPurgedAt: isoFromEpoch(nowEpochMs),
+      })
+      .where(
+        and(
+          isNotNull(rawEvents.rawEmail),
+          lt(rawEvents.createdAt, cutoff),
+        ),
+      );
   }
 
   async fetchAll(bindings: AuthBindings): Promise<GmailFetchSummary> {
@@ -888,6 +909,7 @@ export class GmailService {
         externalId: params.externalId,
         receivedAt: params.receivedAt,
         rawEmail: encrypted,
+        rawEmailPurgedAt: null,
         status,
         parserId: params.plugin.id,
         parserVersion: params.parserVersion,

@@ -92,7 +92,8 @@ The encryption key lives outside D1. Plaintext App Passwords are never stored or
 | `source` | `TEXT` | NO | `'bca'` | Initial source is BCA; later sources can use the same column. |
 | `external_id` | `TEXT` | NO | NONE | Stable Gmail message identifier used for deduplication and re-fetch. |
 | `received_at` | `INTEGER` | NO | NONE | Receipt time as UTC Unix epoch milliseconds. |
-| `raw_email` | `TEXT` | YES | NONE | Raw MIME; null when the message is unavailable. Retain `external_id` for re-fetch. |
+| `raw_email` | `TEXT` | YES | NONE | AES-GCM ciphertext; null after retention purge or legacy discard. Metadata and `external_id` remain. |
+| `raw_email_purged_at` | `TEXT` | YES | NONE | UTC ISO timestamp when retention removed raw content; null while ciphertext is retained. |
 | `status` | `TEXT` | NO | `'received'` | Processing status: `received`, `parsed`, or `failed`. |
 | `parser_version` | `TEXT` | YES | NONE | Parser version; required when `status = 'parsed'`. |
 | `error_reason` | `TEXT` | YES | NONE | Failure reason; required when `status = 'failed'`. |
@@ -104,13 +105,14 @@ The encryption key lives outside D1. Plaintext App Passwords are never stored or
 - `raw_events_user_source_external_unique`: UNIQUE (`user_id`, `source`, `external_id`).
 - `raw_events_user_status_idx`: (`user_id`, `status`).
 - `raw_events_user_received_idx`: (`user_id`, `received_at`).
+- `raw_events_raw_email_created_idx`: (`created_at`) `WHERE raw_email IS NOT NULL`.
 
 **Checks**
 
 - `CHECK (status IN ('received', 'parsed', 'failed'))`.
 - `CHECK (status <> 'parsed' OR (parser_version IS NOT NULL AND processed_at IS NOT NULL))`.
 - `CHECK (status <> 'failed' OR error_reason IS NOT NULL)`.
-- `CHECK (raw_email IS NOT NULL OR status = 'failed')`.
+- `CHECK ((raw_email IS NOT NULL AND raw_email_purged_at IS NULL) OR (raw_email IS NULL AND raw_email_purged_at IS NOT NULL) OR (raw_email IS NULL AND status = 'failed'))`.
 
 ### `categories`
 
