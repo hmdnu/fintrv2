@@ -127,6 +127,13 @@
       "when": 1798364118390,
       "tag": "0017_old_sentinels",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "6",
+      "when": 1798442957080,
+      "tag": "0018_furry_guardian",
+      "breakpoints": true
     }
   ]
 }

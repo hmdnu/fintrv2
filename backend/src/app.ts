@@ -1,5 +1,6 @@
 import { Scalar } from "@scalar/hono-api-reference";
 import { Hono } from "hono";
+import { cors } from "hono/cors";
 import { StatusCodes } from "http-status-codes";
 import { OPENAPI_DOCUMENT } from "./docs";
 import { createAuthMiddleware } from "./middlewares/auth.middleware";
@@ -17,6 +18,17 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
   const authMiddleware = createAuthMiddleware(appModule.authService);
   const app = new Hono<AppEnv>();
 
+  app.use(
+    "*",
+    cors({
+      origin: (origin, c) => {
+        const allowedOrigin = c.env.FRONTEND_ORIGIN || "http://localhost:5173";
+        return origin === allowedOrigin ? origin : null;
+      },
+      allowHeaders: ["Accept", "Content-Type"],
+      credentials: true,
+    }),
+  );
   app.use("*", createRequestLogMiddleware());
   app.onError((error, c) => {
     logRequestError(c, error);

@@ -1,0 +1,1108 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { AppToaster } from "@/components/shared/app-toaster";
+import TransactionsPage from "./transactions-page";
+
+const USER = {
+  id: "user-1",
+  email: "user@example.com",
+  timezone: "Asia/Jakarta",
+};
+
+const CATEGORIES = [
+  {
+    id: "cat-food",
+    name: "Food",
+    kind: "expense",
+    createdAt: "2026-12-01T00:00:00Z",
+    updatedAt: "2026-12-01T00:00:00Z",
+  },
+];
+
+function transaction(
+  id: string,
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    id,
+    categoryId: "cat-food",
+    kind: "expense",
+    amount: 250000,
+    amountFormatted: "Rp 250.000",
+    currency: "IDR",
+    merchant: `Merchant ${id}`,
+    postedAt: "2026-12-27T02:30:00Z",
+    origin: "manual",
+    createdAt: "2026-12-27T02:30:00Z",
+    updatedAt: "2026-12-27T02:30:00Z",
+    ...overrides,
+  };
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function listResponse(
+  offset: number,
+  transactions: readonly Record<string, unknown>[],
+  limit = 20,
+): Response {
+  return jsonResponse({
+    code: 200,
+    message: "OK",
+    data: { transactions, limit, offset },
+  });
+}
+
+function parseUrl(url: string): URL {
+  return new URL(url, "http://localhost");
+}
+
+type ListPageStub = (
+  offset: number,
+  search: URLSearchParams,
+) => Response | Promise<Response>;
+
+function installFetch(options: {
+  pages?: Record<number, readonly Record<string, unknown>[]>;
+  transactions?: readonly Record<string, unknown>[];
+  listPage?: ListPageStub;
+  categoriesFail?: boolean;
+  deleteResponse?: () => Response;
+  updateResponse?: () => Response;
+} = {}) {
+  const calls: { url: string; method: string; body: unknown }[] = [];
+
+  const fetchMock = vi.fn(
+    async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      const method = init?.method ?? "GET";
+      const body = init?.body ? JSON.parse(String(init.body)) : null;
+      calls.push({ url, method, body });
+
+      if (url === "/auth/me") {
+        return jsonResponse({
+          code: 200,
+          message: "OK",
+          data: { user: USER },
+        });
+      }
+
+      if (url.startsWith("/categories")) {
+        if (options.categoriesFail) {
+          return jsonResponse(
+            { code: 500, message: "Request failed", data: null },
+            500,
+          );
+        }
+        return jsonResponse({
+          code: 200,
+          message: "OK",
+          data: { categories: CATEGORIES },
+        });
+      }
+
+      if (method === "DELETE") {
+        return options.deleteResponse
+          ? options.deleteResponse()
+          : jsonResponse({ code: 200, message: "Deleted", data: null });
+      }
+
+      if (method === "PATCH") {
+        return options.updateResponse
+          ? options.updateResponse()
+          : jsonResponse({
+              code: 200,
+              message: "Updated",
+              data: { transaction: transaction("tx-1") },
+            });
+      }
+
+      if (url.startsWith("/transactions")) {
+        const parsed = parseUrl(url);
+        const offset = Number(parsed.searchParams.get("offset") ?? "0");
+        const limit = Number(parsed.searchParams.get("limit") ?? "20");
+
+        if (options.listPage) {
+          return options.listPage(offset, parsed.searchParams);
+        }
+
+        if (options.pages) {
+          return listResponse(
+            offset,
+            options.pages[offset] ?? [],
+            limit,
+          );
+        }
+
+        return listResponse(offset, options.transactions ?? [], limit);
+      }
+
+      return jsonResponse({ code: 404, message: "Not found", data: null }, 404);
+    },
+  );
+
+  vi.stubGlobal("fetch", fetchMock);
+  return { calls, fetchMock };
+}
+
+function renderPage() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <TransactionsPage />
+      <AppToaster />
+    </QueryClientProvider>,
+  );
+  return queryClient;
+}
+
+function rowsFor(merchant: string): HTMLElement[] {
+  return screen
+    .getAllByText(merchant)
+    .map((element) => element.closest("tr, li"))
+    .filter((row): row is HTMLElement => row instanceof HTMLElement);
+}
+
+const KIND_LABELS = {
+  income: "Income",
+  expense: "Expense",
+  transfer: "Transfer",
+} as const;
+
+beforeEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("TransactionsPage filters", () => {
+  it("defaults to today and toggles between all transactions and today", async () => {
+    const now = vi
+      .spyOn(Date, "now")
+      .mockReturnValue(Date.parse("2026-11-30T17:30:00Z"));
+    try {
+      const { calls } = installFetch({
+        transactions: [transaction("tx-1")],
+      });
+      renderPage();
+
+      await screen.findAllByText("Merchant tx-1");
+      const listCalls = () =>
+        calls.filter(
+          (call) =>
+            call.url.startsWith("/transactions") && call.method === "GET",
+        );
+
+      expect(screen.getByLabelText("Month")).toHaveValue("2026-12");
+      expect(screen.getByLabelText("Date")).toHaveValue("2026-12-01");
+      expect(listCalls()[0]?.url).toBe(
+        "/transactions?limit=20&offset=0&month=2026-12&date=2026-12-01",
+      );
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "View all transactions" }),
+      );
+
+      await waitFor(() => {
+        expect(listCalls().at(-1)?.url).toBe(
+          "/transactions?limit=20&offset=0",
+        );
+      });
+      expect(screen.getByLabelText("Month")).toHaveValue("");
+      expect(screen.getByLabelText("Date")).toHaveValue("");
+      expect(
+        screen.getByRole("button", { name: "Back to today" }),
+      ).toBeEnabled();
+
+      fireEvent.click(screen.getByRole("button", { name: "Back to today" }));
+
+      await waitFor(() => {
+        expect(listCalls().at(-1)?.url).toBe(
+          "/transactions?limit=20&offset=0&month=2026-12&date=2026-12-01",
+        );
+      });
+      expect(screen.getByLabelText("Month")).toHaveValue("2026-12");
+      expect(screen.getByLabelText("Date")).toHaveValue("2026-12-01");
+      expect(
+        screen.getByRole("button", { name: "View all transactions" }),
+      ).toBeEnabled();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("keeps month and date independent when either filter changes", async () => {
+    const now = vi
+      .spyOn(Date, "now")
+      .mockReturnValue(Date.parse("2026-11-30T17:30:00Z"));
+    try {
+      const { calls } = installFetch({
+        transactions: [transaction("tx-1")],
+      });
+      renderPage();
+
+      await screen.findAllByText("Merchant tx-1");
+      const listCalls = () =>
+        calls.filter(
+          (call) =>
+            call.url.startsWith("/transactions") && call.method === "GET",
+        );
+
+      fireEvent.change(screen.getByLabelText("Month"), {
+        target: { value: "2026-11" },
+      });
+
+      await waitFor(() => {
+        expect(listCalls().at(-1)?.url).toBe(
+          "/transactions?limit=20&offset=0&month=2026-11&date=2026-12-01",
+        );
+      });
+      expect(screen.getByLabelText("Date")).toHaveValue("2026-12-01");
+
+      fireEvent.change(screen.getByLabelText("Date"), {
+        target: { value: "2026-11-15" },
+      });
+
+      await waitFor(() => {
+        expect(listCalls().at(-1)?.url).toBe(
+          "/transactions?limit=20&offset=0&month=2026-11&date=2026-11-15",
+        );
+      });
+      expect(screen.getByLabelText("Month")).toHaveValue("2026-11");
+    } finally {
+      now.mockRestore();
+    }
+  });
+});
+
+describe("TransactionsPage list", () => {
+  it("appends the next offset and hides Load more on a short page", async () => {
+    const firstPage = Array.from({ length: 20 }, (_, index) =>
+      transaction(`tx-${index}`),
+    );
+    const secondPage = [transaction("tx-extra")];
+    const { calls } = installFetch({ pages: { 0: firstPage, 20: secondPage } });
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findAllByText("Merchant tx-0");
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+
+    expect(await screen.findAllByText("Merchant tx-extra")).not.toHaveLength(0);
+    const offsets = calls
+      .filter(
+        (call) => call.url.startsWith("/transactions") && call.method === "GET",
+      )
+      .map((call) => parseUrl(call.url).searchParams.get("offset"));
+    expect(offsets).toEqual(["0", "20"]);
+    expect(
+      screen.queryByRole("button", { name: "Load more" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("falls back to Uncategorized without blanking the list", async () => {
+    installFetch({
+      transactions: [transaction("tx-1")],
+      categoriesFail: true,
+    });
+    renderPage();
+
+    expect((await screen.findAllByText("Merchant tx-1")).length).toBeGreaterThan(
+      0,
+    );
+    expect(screen.getAllByText("Uncategorized").length).toBeGreaterThan(0);
+  });
+
+  it("shows Retry when the initial page fails", async () => {
+    let fail = true;
+    installFetch({
+      listPage: () =>
+        fail
+          ? jsonResponse(
+              { code: 500, message: "Request failed", data: null },
+              500,
+            )
+          : listResponse(0, [transaction("tx-1")]),
+    });
+    const user = userEvent.setup();
+    renderPage();
+
+    expect(await screen.findByText("Unable to load transactions")).toBeVisible();
+
+    fail = false;
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+
+    expect((await screen.findAllByText("Merchant tx-1")).length).toBeGreaterThan(
+      0,
+    );
+  });
+
+  it("shows Retry when the next page fails", async () => {
+    const firstPage = Array.from({ length: 20 }, (_, index) =>
+      transaction(`tx-${index}`),
+    );
+    let fail = true;
+    installFetch({
+      listPage: (offset) => {
+        if (offset === 0) return listResponse(0, firstPage);
+        if (fail) {
+          return jsonResponse(
+            { code: 500, message: "Request failed", data: null },
+            500,
+          );
+        }
+        return listResponse(20, [transaction("tx-extra")]);
+      },
+    });
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findAllByText("Merchant tx-0");
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+
+    expect(
+      await screen.findByText("Unable to load more transactions"),
+    ).toBeVisible();
+
+    fail = false;
+    const retries = screen.getAllByRole("button", { name: "Retry" });
+    await user.click(retries[retries.length - 1] as HTMLElement);
+
+    expect(await screen.findAllByText("Merchant tx-extra")).not.toHaveLength(0);
+  });
+
+  it("colors income green and expense red while transfer stays neutral", async () => {
+    installFetch({
+      transactions: [
+        transaction("tx-income", { kind: "income", categoryId: null }),
+        transaction("tx-expense"),
+        transaction("tx-transfer", { kind: "transfer", categoryId: null }),
+      ],
+    });
+    renderPage();
+
+    await screen.findAllByText("Merchant tx-income");
+    const cases = [
+      {
+        merchant: "Merchant tx-income",
+        amount: "+Rp 250.000",
+        color: "text-income",
+      },
+      {
+        merchant: "Merchant tx-expense",
+        amount: "−Rp 250.000",
+        color: "text-destructive",
+      },
+      {
+        merchant: "Merchant tx-transfer",
+        amount: "Rp 250.000",
+        color: "text-foreground",
+      },
+    ];
+
+    for (const { merchant, amount, color } of cases) {
+      const rows = rowsFor(merchant);
+      expect(rows.length).toBeGreaterThan(0);
+      for (const row of rows) {
+        expect(within(row).getByText(amount)).toHaveClass(color);
+      }
+    }
+  });
+});
+
+describe("TransactionsPage actions", () => {
+  it("shows Edit and Delete for manual income/expense and every Gmail row", async () => {
+    installFetch({
+      transactions: [
+        transaction("tx-manual-expense"),
+        transaction("tx-manual-income", { kind: "income" }),
+        transaction("tx-manual-transfer", {
+          kind: "transfer",
+          categoryId: null,
+        }),
+        transaction("tx-gmail-expense", { origin: "gmail" }),
+        transaction("tx-gmail-income", {
+          origin: "gmail",
+          kind: "income",
+          categoryId: null,
+        }),
+        transaction("tx-gmail-transfer", {
+          origin: "gmail",
+          kind: "transfer",
+          categoryId: null,
+        }),
+        transaction("tx-scheduled-income", {
+          origin: "scheduled",
+          kind: "income",
+          categoryId: null,
+        }),
+        transaction("tx-scheduled-transfer", {
+          origin: "scheduled",
+          kind: "transfer",
+          categoryId: null,
+        }),
+      ],
+    });
+    renderPage();
+
+    await screen.findAllByText("Merchant tx-manual-expense");
+
+    for (const merchant of [
+      "Merchant tx-manual-expense",
+      "Merchant tx-manual-income",
+      "Merchant tx-gmail-expense",
+      "Merchant tx-gmail-income",
+      "Merchant tx-gmail-transfer",
+    ]) {
+      const rows = rowsFor(merchant);
+      expect(rows.length).toBeGreaterThan(0);
+      for (const row of rows) {
+        const editButton = within(row).getByRole("button", {
+          name: `Edit ${merchant}`,
+        });
+        const deleteButton = within(row).getByRole("button", {
+          name: `Delete ${merchant}`,
+        });
+        expect(editButton).toBeVisible();
+        expect(editButton).toHaveClass("bg-primary");
+        expect(editButton.querySelectorAll("svg")).toHaveLength(1);
+        expect(editButton.textContent).toBe("");
+        expect(deleteButton).toBeVisible();
+        expect(deleteButton).toHaveClass("bg-destructive/10");
+        expect(deleteButton.querySelectorAll("svg")).toHaveLength(1);
+        expect(deleteButton.textContent).toBe("");
+      }
+    }
+
+    for (const merchant of [
+      "Merchant tx-manual-transfer",
+      "Merchant tx-scheduled-income",
+      "Merchant tx-scheduled-transfer",
+    ]) {
+      const rows = rowsFor(merchant);
+      expect(rows.length).toBeGreaterThan(0);
+      for (const row of rows) {
+        expect(
+          within(row).queryByRole("button", { name: `Edit ${merchant}` }),
+        ).toBeNull();
+        expect(
+          within(row).queryByRole("button", { name: `Delete ${merchant}` }),
+        ).toBeNull();
+      }
+    }
+  });
+
+  it("sends only the changed amount on edit and never sends currency", async () => {
+    const { calls } = installFetch({
+      transactions: [transaction("tx-1")],
+      updateResponse: () =>
+        jsonResponse({
+          code: 200,
+          message: "Updated",
+          data: {
+            transaction: transaction("tx-1", { amount: 300000 }),
+          },
+        }),
+    });
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findAllByText("Merchant tx-1");
+    await user.click(screen.getAllByRole("button", { name: /^Edit / })[0] as HTMLElement);
+
+    expect(
+      await screen.findByRole("dialog", { name: "Edit expense" }),
+    ).toBeVisible();
+    expect(screen.getByText("Update money spent.")).toBeVisible();
+    expect(screen.getByLabelText("Expense amount")).toHaveValue("250000");
+    expect(screen.getByLabelText("Merchant")).toHaveValue("Merchant tx-1");
+    expect(screen.getByLabelText("Date and time")).toHaveValue(
+      "2026-12-27T09:30",
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole("combobox", { name: "Expense category" }),
+      ).toHaveTextContent("Food");
+    });
+
+    await user.clear(screen.getByLabelText("Expense amount"));
+    await user.type(screen.getByLabelText("Expense amount"), "300000");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(
+      (await screen.findAllByText("Transaction updated")).length,
+    ).toBeGreaterThan(0);
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Edit expense" }),
+      ).not.toBeInTheDocument(),
+    );
+
+    const patch = calls.find((call) => call.method === "PATCH");
+    expect(patch?.url).toBe("/transactions/tx-1");
+    expect(patch?.body).toEqual({ amount: 300000 });
+  });
+
+  it("saves a no-op edit as amount-only and keeps postedAt seconds", async () => {
+    const { calls } = installFetch({
+      transactions: [
+        transaction("tx-1", { postedAt: "2026-12-27T02:30:45Z" }),
+      ],
+    });
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findAllByText("Merchant tx-1");
+    await user.click(
+      screen.getAllByRole("button", { name: /^Edit / })[0] as HTMLElement,
+    );
+
+    await screen.findByRole("dialog", { name: "Edit expense" });
+    expect(screen.getByLabelText("Date and time")).toHaveValue(
+      "2026-12-27T09:30",
+    );
+
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(
+      (await screen.findAllByText("Transaction updated")).length,
+    ).toBeGreaterThan(0);
+    await waitFor(() => {
+      const patch = calls.find((call) => call.method === "PATCH");
+      expect(patch?.body).toEqual({ amount: 250000 });
+    });
+  });
+
+  it("keeps an unchanged category when the category list fails", async () => {
+    const { calls } = installFetch({
+      transactions: [transaction("tx-1")],
+      categoriesFail: true,
+    });
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findAllByText("Merchant tx-1");
+    await user.click(screen.getAllByRole("button", { name: /^Edit / })[0] as HTMLElement);
+    await screen.findByRole("dialog", { name: "Edit expense" });
+
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(calls.some((call) => call.method === "PATCH")).toBe(true),
+    );
+    const patch = calls.find((call) => call.method === "PATCH");
+    expect(patch?.body).toEqual({ amount: 250000 });
+  });
+
+  it("sends a changed merchant with only the changed fields", async () => {
+    const { calls } = installFetch({
+      transactions: [transaction("tx-1")],
+    });
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findAllByText("Merchant tx-1");
+    await user.click(
+      screen.getAllByRole("button", { name: /^Edit / })[0] as HTMLElement,
+    );
+    await screen.findByRole("dialog", { name: "Edit expense" });
+
+    await user.clear(screen.getByLabelText("Merchant"));
+    await user.type(screen.getByLabelText("Merchant"), "Renamed merchant");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(calls.some((call) => call.method === "PATCH")).toBe(true),
+    );
+    const patch = calls.find((call) => call.method === "PATCH");
+    expect(patch?.body).toEqual({
+      amount: 250000,
+      merchant: "Renamed merchant",
+    });
+  });
+
+  it("clears a stale Gmail category when kind changes and categories fail", async () => {
+    const { calls } = installFetch({
+      transactions: [transaction("tx-gmail", { origin: "gmail" })],
+      categoriesFail: true,
+    });
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findAllByText("Merchant tx-gmail");
+    await user.click(
+      screen.getAllByRole("button", { name: /^Edit / })[0] as HTMLElement,
+    );
+    await screen.findByRole("dialog", { name: "Edit expense" });
+
+    await user.click(screen.getByRole("radio", { name: "Income" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(calls.some((call) => call.method === "PATCH")).toBe(true),
+    );
+    const patch = calls.find((call) => call.method === "PATCH");
+    expect(patch?.body).toEqual({
+      amount: 250000,
+      kind: "income",
+      categoryId: null,
+    });
+  });
+
+  it("deletes only the targeted Gmail row and invalidates finance queries", async () => {
+    let rows: Record<string, unknown>[] = [
+      transaction("tx-gmail-expense", { origin: "gmail" }),
+      transaction("tx-gmail-transfer", {
+        origin: "gmail",
+        kind: "transfer",
+        categoryId: null,
+      }),
+    ];
+    const { calls } = installFetch({
+      listPage: (offset) => listResponse(offset, rows),
+      deleteResponse: () => {
+        rows = rows.filter((row) => row.id !== "tx-gmail-expense");
+        return jsonResponse({ code: 200, message: "Deleted", data: null });
+      },
+    });
+    const user = userEvent.setup();
+    const queryClient = renderPage();
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+
+    await screen.findAllByText("Merchant tx-gmail-expense");
+    await user.click(
+      screen.getAllByRole("button", { name: /^Delete / })[0] as HTMLElement,
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "Delete transaction",
+    });
+    expect(
+      within(dialog).getByText(
+        "Remove Merchant tx-gmail-expense (Rp 250.000) from your transaction list. Later Gmail syncs will not restore this row.",
+      ),
+    ).toBeVisible();
+    expect(
+      calls.some((call) => call.method === "DELETE"),
+    ).toBe(false);
+
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+
+    expect(
+      (await screen.findAllByText("Transaction deleted")).length,
+    ).toBeGreaterThan(0);
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Delete transaction" }),
+      ).not.toBeInTheDocument(),
+    );
+
+    expect(
+      calls.filter((call) => call.method === "DELETE").map((call) => call.url),
+    ).toEqual(["/transactions/tx-gmail-expense"]);
+    expect(
+      (await screen.findAllByText("Merchant tx-gmail-transfer")).length,
+    ).toBeGreaterThan(0);
+    await waitFor(() =>
+      expect(screen.queryByText("Merchant tx-gmail-expense")).toBeNull(),
+    );
+    expect(invalidate).toHaveBeenCalledTimes(4);
+
+    const keys = invalidate.mock.calls.map((call) =>
+      JSON.stringify(call[0]?.queryKey),
+    );
+    expect(keys).toEqual(
+      expect.arrayContaining([
+        JSON.stringify(["transactions"]),
+        JSON.stringify(["balances"]),
+        JSON.stringify(["cashflow"]),
+        JSON.stringify(["reports"]),
+      ]),
+    );
+  });
+
+  it("deletes a manual row after confirmation and invalidates finance queries", async () => {
+    const { calls } = installFetch({ transactions: [transaction("tx-1")] });
+    const user = userEvent.setup();
+    const queryClient = renderPage();
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+
+    await screen.findAllByText("Merchant tx-1");
+    await user.click(screen.getAllByRole("button", { name: /^Delete / })[0] as HTMLElement);
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "Delete transaction",
+    });
+    expect(
+      calls.some((call) => call.method === "DELETE"),
+    ).toBe(false);
+
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+
+    expect(
+      (await screen.findAllByText("Transaction deleted")).length,
+    ).toBeGreaterThan(0);
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Delete transaction" }),
+      ).not.toBeInTheDocument(),
+    );
+
+    const deletion = calls.find((call) => call.method === "DELETE");
+    expect(deletion?.url).toBe("/transactions/tx-1");
+    expect(invalidate).toHaveBeenCalledTimes(4);
+
+    const keys = invalidate.mock.calls.map((call) =>
+      JSON.stringify(call[0]?.queryKey),
+    );
+    expect(keys).toEqual(
+      expect.arrayContaining([
+        JSON.stringify(["transactions"]),
+        JSON.stringify(["balances"]),
+        JSON.stringify(["cashflow"]),
+        JSON.stringify(["reports"]),
+      ]),
+    );
+  });
+
+  it("keeps a Gmail row and shows the delete error inline on failure", async () => {
+    const { calls } = installFetch({
+      transactions: [transaction("tx-gmail", { origin: "gmail" })],
+      deleteResponse: () =>
+        jsonResponse(
+          { code: 500, message: "Delete failed", data: null },
+          500,
+        ),
+    });
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findAllByText("Merchant tx-gmail");
+    await user.click(
+      screen.getAllByRole("button", { name: /^Delete / })[0] as HTMLElement,
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "Delete transaction",
+    });
+    expect(
+      within(dialog).getByText(
+        "Remove Merchant tx-gmail (Rp 250.000) from your transaction list. Later Gmail syncs will not restore this row.",
+      ),
+    ).toBeVisible();
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "Delete failed",
+    );
+    expect(
+      screen.getByRole("dialog", { name: "Delete transaction" }),
+    ).toBeVisible();
+    expect(screen.getAllByText("Merchant tx-gmail").length).toBeGreaterThan(0);
+    expect(calls.filter((call) => call.method === "DELETE")).toHaveLength(1);
+  });
+
+  it("builds deletion copy from the target row only", async () => {
+    installFetch({
+      transactions: [
+        transaction("tx-manual"),
+        transaction("tx-gmail", { origin: "gmail" }),
+      ],
+    });
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findAllByText("Merchant tx-manual");
+    await user.click(
+      screen.getAllByRole("button", { name: /^Delete / })[0] as HTMLElement,
+    );
+    let dialog = await screen.findByRole("dialog", {
+      name: "Delete transaction",
+    });
+    expect(
+      within(dialog).getByText(
+        "Remove Merchant tx-manual (Rp 250.000) from your transaction list.",
+      ),
+    ).toBeVisible();
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Delete transaction" }),
+      ).not.toBeInTheDocument(),
+    );
+
+    await user.click(
+      within(rowsFor("Merchant tx-gmail")[0] as HTMLElement).getByRole(
+        "button",
+        { name: "Delete Merchant tx-gmail" },
+      ),
+    );
+    dialog = await screen.findByRole("dialog", {
+      name: "Delete transaction",
+    });
+    expect(
+      within(dialog).getByText(
+        "Remove Merchant tx-gmail (Rp 250.000) from your transaction list. Later Gmail syncs will not restore this row.",
+      ),
+    ).toBeVisible();
+  });
+
+  it("shows Gmail transfer defaults and hides the category field", async () => {
+    installFetch({
+      transactions: [
+        transaction("tx-gmail-transfer", {
+          origin: "gmail",
+          kind: "transfer",
+          categoryId: null,
+        }),
+      ],
+    });
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findAllByText("Merchant tx-gmail-transfer");
+    await user.click(
+      screen.getAllByRole("button", { name: /^Edit / })[0] as HTMLElement,
+    );
+
+    expect(
+      await screen.findByRole("dialog", { name: "Edit transfer" }),
+    ).toBeVisible();
+    expect(
+      screen.getByText(
+        /Update transferred funds\. Later Gmail syncs will not overwrite this row\./,
+      ),
+    ).toBeVisible();
+    expect(screen.getByLabelText("Transfer amount")).toHaveValue("250000");
+    expect(screen.queryByRole("combobox", { name: /category/i })).toBeNull();
+    expect(screen.getByLabelText("Merchant")).toHaveValue(
+      "Merchant tx-gmail-transfer",
+    );
+    expect(screen.getByRole("button", { name: "Save" })).toBeVisible();
+  });
+
+  it("renders non-IDR amountFormatted and previews the row currency", async () => {
+    const { calls } = installFetch({
+      transactions: [
+        transaction("tx-eur", {
+          origin: "gmail",
+          currency: "EUR",
+          amount: 12,
+          amountFormatted: "€12",
+          merchant: "Merchant tx-eur",
+        }),
+      ],
+    });
+    const user = userEvent.setup();
+    renderPage();
+
+    expect((await screen.findAllByText("−€12")).length).toBeGreaterThan(0);
+    await user.click(
+      screen.getAllByRole("button", { name: /^Edit / })[0] as HTMLElement,
+    );
+
+    await screen.findByRole("dialog", { name: "Edit expense" });
+    expect(screen.getByLabelText("Expense amount")).toHaveValue("12");
+    expect(screen.getByText("Preview: €12")).toBeVisible();
+    expect(screen.queryByText("Whole rupiah only.")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(calls.some((call) => call.method === "PATCH")).toBe(true),
+    );
+    const patch = calls.find((call) => call.method === "PATCH");
+    expect(patch?.body).toEqual({ amount: 12 });
+  });
+
+  it("preserves a Gmail income merchant across a kind round trip", async () => {
+    const { calls } = installFetch({
+      transactions: [
+        transaction("tx-gmail-income", {
+          origin: "gmail",
+          kind: "income",
+          categoryId: null,
+          merchant: "Existing Gmail merchant",
+        }),
+      ],
+    });
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findAllByText("Existing Gmail merchant");
+    await user.click(
+      screen.getAllByRole("button", { name: /^Edit / })[0] as HTMLElement,
+    );
+    await screen.findByRole("dialog", { name: "Edit income" });
+
+    await user.click(screen.getByRole("radio", { name: "Expense" }));
+    expect(screen.getByLabelText("Merchant")).toHaveValue(
+      "Existing Gmail merchant",
+    );
+    await user.click(screen.getByRole("radio", { name: "Income" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(calls.some((call) => call.method === "PATCH")).toBe(true),
+    );
+    const patch = calls.find((call) => call.method === "PATCH");
+    expect(patch?.body).toEqual({ amount: 250000 });
+  });
+
+  it("preserves an unavailable Gmail category on save", async () => {
+    const { calls } = installFetch({
+      transactions: [
+        transaction("tx-gmail", {
+          origin: "gmail",
+          categoryId: "cat-archived",
+        }),
+      ],
+    });
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findAllByText("Merchant tx-gmail");
+    await user.click(
+      screen.getAllByRole("button", { name: /^Edit / })[0] as HTMLElement,
+    );
+    await screen.findByRole("dialog", { name: "Edit expense" });
+
+    expect(
+      screen.getByRole("combobox", { name: "Expense category" }),
+    ).toHaveTextContent("Unavailable category");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(calls.some((call) => call.method === "PATCH")).toBe(true),
+    );
+    const patch = calls.find((call) => call.method === "PATCH");
+    expect(patch?.body).toEqual({ amount: 250000 });
+  });
+
+  const KIND_TRANSITIONS = [
+    {
+      from: "income",
+      to: "expense",
+      categoryId: null,
+      expected: { amount: 250000, kind: "expense" },
+    },
+    {
+      from: "income",
+      to: "transfer",
+      categoryId: null,
+      expected: { amount: 250000, kind: "transfer" },
+    },
+    {
+      from: "expense",
+      to: "income",
+      categoryId: "cat-food",
+      expected: { amount: 250000, kind: "income", categoryId: null },
+    },
+    {
+      from: "expense",
+      to: "transfer",
+      categoryId: "cat-food",
+      expected: { amount: 250000, kind: "transfer", categoryId: null },
+    },
+    {
+      from: "transfer",
+      to: "income",
+      categoryId: null,
+      expected: { amount: 250000, kind: "income" },
+    },
+    {
+      from: "transfer",
+      to: "expense",
+      categoryId: null,
+      expected: { amount: 250000, kind: "expense" },
+    },
+  ] as const;
+
+  it.each(KIND_TRANSITIONS)(
+    "patches Gmail $from to $to with only changed fields",
+    async ({ from, to, categoryId, expected }) => {
+      const { calls } = installFetch({
+        transactions: [
+          transaction("tx-gmail", {
+            origin: "gmail",
+            kind: from,
+            categoryId,
+          }),
+        ],
+      });
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findAllByText("Merchant tx-gmail");
+      await user.click(
+        screen.getAllByRole("button", { name: /^Edit / })[0] as HTMLElement,
+      );
+      await screen.findByRole("dialog", { name: `Edit ${from}` });
+
+      await user.click(
+        screen.getByRole("radio", { name: KIND_LABELS[to] }),
+      );
+      await user.click(screen.getByRole("button", { name: "Save" }));
+
+      await waitFor(() =>
+        expect(calls.some((call) => call.method === "PATCH")).toBe(true),
+      );
+      const patch = calls.find((call) => call.method === "PATCH");
+      expect(patch?.body).toEqual(expected);
+    },
+  );
+
+  it("returns focus to Delete after cancel and Escape", async () => {
+    const { calls } = installFetch({
+      transactions: [transaction("tx-1")],
+    });
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findAllByText("Merchant tx-1");
+    const deleteButton = screen.getAllByRole("button", {
+      name: /^Delete /,
+    })[0] as HTMLElement;
+
+    await user.click(deleteButton);
+    const dialog = await screen.findByRole("dialog", {
+      name: "Delete transaction",
+    });
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Delete transaction" }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(deleteButton).toHaveFocus();
+
+    await user.click(deleteButton);
+    await screen.findByRole("dialog", { name: "Delete transaction" });
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Delete transaction" }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(deleteButton).toHaveFocus();
+    expect(calls.some((call) => call.method === "DELETE")).toBe(false);
+  });
+});

@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, isNull, lt } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, lt } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import { createDatabase } from "../../../database/client";
 import { categories } from "../../../database/schema/categories.schema";
@@ -23,6 +23,8 @@ import {
   type UpdateTransactionInput,
 } from "./transactions.dto";
 
+const MUTABLE_TRANSACTION_ORIGINS = ["manual", "gmail"] as const;
+
 type TransactionRow = typeof transactions.$inferSelect;
 type TransactionChanges = Partial<
   Pick<
@@ -34,6 +36,7 @@ type TransactionChanges = Partial<
     | "merchant"
     | "postedAt"
     | "updatedAt"
+    | "localModifiedAt"
   >
 >;
 
@@ -54,7 +57,8 @@ type TransactionErrorCode =
   | "transaction_not_found"
   | "transaction_read_only"
   | "invalid_category"
-  | "category_kind_mismatch";
+  | "category_kind_mismatch"
+  | "invalid_transaction_kind";
 
 export class TransactionError extends Error {
   readonly name = "TransactionError";
@@ -185,13 +189,15 @@ export class TransactionsService {
       eq(transactions.userId, userId),
       isNull(transactions.deletedAt),
     ];
-    const range =
-      query.month !== undefined
-        ? zonedMonthRange(query.month, timeZone)
-        : query.date !== undefined
-          ? zonedDayRange(query.date, timeZone)
-          : null;
-    if (range !== null) {
+    if (query.month !== undefined) {
+      const range = zonedMonthRange(query.month, timeZone);
+      conditions.push(
+        gte(transactions.postedAt, isoFromEpoch(range.startEpochMs)),
+        lt(transactions.postedAt, isoFromEpoch(range.endEpochMs)),
+      );
+    }
+    if (query.date !== undefined) {
+      const range = zonedDayRange(query.date, timeZone);
       conditions.push(
         gte(transactions.postedAt, isoFromEpoch(range.startEpochMs)),
         lt(transactions.postedAt, isoFromEpoch(range.endEpochMs)),
@@ -226,17 +232,24 @@ export class TransactionsService {
     if (!existing) {
       throw new TransactionError("transaction_not_found");
     }
-    if (existing.origin !== "manual") {
+    if (existing.origin !== "manual" && existing.origin !== "gmail") {
       throw new TransactionError("transaction_read_only");
     }
 
-    const existingKind = categoryKindSchema.parse(existing.kind);
+    const existingKind = transactionKindSchema.parse(existing.kind);
     const effectiveKind = input.kind ?? existingKind;
     const effectiveCategoryId =
       input.categoryId !== undefined
         ? input.categoryId
         : existing.categoryId;
-    if (
+    if (existing.origin === "manual" && effectiveKind === "transfer") {
+      throw new TransactionError("invalid_transaction_kind");
+    }
+    if (effectiveKind === "transfer") {
+      if (effectiveCategoryId !== null) {
+        throw new TransactionError("category_kind_mismatch");
+      }
+    } else if (
       (input.kind !== undefined || input.categoryId !== undefined) &&
       effectiveCategoryId !== null
     ) {
@@ -248,7 +261,11 @@ export class TransactionsService {
       );
     }
 
-    const changes: TransactionChanges = { updatedAt: nowIso() };
+    const now = nowIso();
+    const changes: TransactionChanges = { updatedAt: now };
+    if (existing.origin === "gmail") {
+      changes.localModifiedAt = now;
+    }
     if (input.categoryId !== undefined) {
       changes.categoryId = input.categoryId;
     }
@@ -275,7 +292,7 @@ export class TransactionsService {
         and(
           eq(transactions.userId, userId),
           eq(transactions.id, id),
-          eq(transactions.origin, "manual"),
+          inArray(transactions.origin, MUTABLE_TRANSACTION_ORIGINS),
           isNull(transactions.deletedAt),
         ),
       )
@@ -296,19 +313,23 @@ export class TransactionsService {
     if (!existing) {
       throw new TransactionError("transaction_not_found");
     }
-    if (existing.origin !== "manual") {
+    if (existing.origin !== "manual" && existing.origin !== "gmail") {
       throw new TransactionError("transaction_read_only");
     }
 
     const now = nowIso();
     const rows = await this.db(bindings)
       .update(transactions)
-      .set({ deletedAt: now, updatedAt: now })
+      .set({
+        deletedAt: now,
+        updatedAt: now,
+        ...(existing.origin === "gmail" ? { localModifiedAt: now } : {}),
+      })
       .where(
         and(
           eq(transactions.userId, userId),
           eq(transactions.id, id),
-          eq(transactions.origin, "manual"),
+          inArray(transactions.origin, MUTABLE_TRANSACTION_ORIGINS),
           isNull(transactions.deletedAt),
         ),
       )

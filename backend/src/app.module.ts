@@ -37,6 +37,9 @@ import { TransactionsService } from "./modules/transactions/transactions.service
 import { ReportsController } from "./modules/reports/reports.controller";
 import { ReportsModule } from "./modules/reports/reports.module";
 import { ReportsService } from "./modules/reports/reports.service";
+import { TimezonesController } from "./modules/timezones/timezones.controller";
+import { TimezonesModule } from "./modules/timezones/timezones.module";
+import { TimezonesService } from "./modules/timezones/timezones.service";
 import type { AppEnv } from "./types/app-env.types";
 
 export interface AppOptions {
@@ -44,6 +47,7 @@ export interface AppOptions {
   imapClient: ImapClient;
   now?: () => number;
   parserPlugins?: readonly EmailParserPlugin[];
+  timezoneCatalog?: readonly string[];
 }
 
 export function createIncomePostingService(
@@ -139,6 +143,12 @@ function createReportsModule(options: AppOptions): ReportsModule {
   return new ReportsModule(reportsController);
 }
 
+function createTimezonesModule(options: AppOptions): TimezonesModule {
+  const timezonesService = new TimezonesService(options.timezoneCatalog);
+  const timezonesController = new TimezonesController(timezonesService);
+  return new TimezonesModule(timezonesController);
+}
+
 export class AppModule {
   readonly authService: AuthService;
   private readonly authModule: AuthModule;
@@ -149,6 +159,7 @@ export class AppModule {
   private readonly incomeSchedulesModule: IncomeSchedulesModule;
   private readonly transactionsModule: TransactionsModule;
   private readonly reportsModule: ReportsModule;
+  private readonly timezonesModule: TimezonesModule;
 
   constructor(options: AppOptions) {
     const { authModule, authService } = createAuthModule(options);
@@ -161,6 +172,7 @@ export class AppModule {
     this.incomeSchedulesModule = createIncomeSchedulesModule(options);
     this.transactionsModule = createTransactionsModule();
     this.reportsModule = createReportsModule(options);
+    this.timezonesModule = createTimezonesModule(options);
   }
 
   register(app: Hono<AppEnv>): void {
@@ -172,6 +184,7 @@ export class AppModule {
     this.incomeSchedulesModule.register(app);
     this.transactionsModule.register(app);
     this.reportsModule.register(app);
+    this.timezonesModule.register(app);
 
     app.get("/", (c) =>
       apiResponse(c, StatusCodes.OK, "Service is healthy", {

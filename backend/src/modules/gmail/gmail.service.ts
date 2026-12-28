@@ -22,7 +22,12 @@ import {
   EncryptionError,
 } from "../../libs/encryption.lib";
 import { isoFromEpoch, nowIso } from "../../libs/time.lib";
-import { gmailCredentialsSchema, type GmailCredentialsInput } from "./gmail.dto";
+import {
+  gmailAccountStatusSchema,
+  gmailCredentialsSchema,
+  type GmailAccountStatus,
+  type GmailCredentialsInput,
+} from "./gmail.dto";
 import { GmailError } from "./gmail-error";
 import { EmailParserRegistry } from "./parsers/email-parser-registry";
 import type {
@@ -62,6 +67,9 @@ type AccountFetchResult = {
 interface GmailAccount {
   readonly id: string;
   readonly gmailAddress: string;
+  readonly status: GmailAccountStatus;
+  readonly lastAttemptAt: string | null;
+  readonly lastSuccessfulSyncAt: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -143,6 +151,15 @@ export class GmailService {
     return {
       id: row.id,
       gmailAddress: row.gmailAddress,
+      status: gmailAccountStatusSchema.parse(row.status),
+      lastAttemptAt:
+        row.lastAttemptAt === null
+          ? null
+          : new Date(row.lastAttemptAt).toISOString(),
+      lastSuccessfulSyncAt:
+        row.lastSuccessfulSyncAt === null
+          ? null
+          : new Date(row.lastSuccessfulSyncAt).toISOString(),
       createdAt: new Date(row.createdAt).toISOString(),
       updatedAt: new Date(row.updatedAt).toISOString(),
     };
@@ -277,6 +294,9 @@ export class GmailService {
           userId,
           gmailAddress: email,
           appPasswordEnc,
+          status: "ok",
+          lastAttemptAt: null,
+          lastSuccessfulSyncAt: null,
           createdAt: now,
           updatedAt: now,
         })
@@ -317,17 +337,21 @@ export class GmailService {
       accountId,
       appPassword,
     );
+    const mailboxChanged = existing.gmailAddress.toLowerCase() !== email;
     const changes = {
       gmailAddress: email,
       appPasswordEnc,
+      status: "ok",
       updatedAt: nowIso(),
+      ...(mailboxChanged
+        ? { lastAttemptAt: null, lastSuccessfulSyncAt: null }
+        : {}),
     };
     const db = this.db(bindings);
     const accountFilter = and(
       eq(gmailCredentials.id, accountId),
       eq(gmailCredentials.userId, userId),
     );
-    const mailboxChanged = existing.gmailAddress.toLowerCase() !== email;
 
     try {
       if (!mailboxChanged) {
@@ -463,7 +487,8 @@ export class GmailService {
   private async fetchAllUnlocked(
     bindings: AuthBindings,
   ): Promise<GmailFetchSummary> {
-    const rows = await this.db(bindings)
+    const db = this.db(bindings);
+    const rows = await db
       .select()
       .from(gmailCredentials)
       .orderBy(asc(gmailCredentials.createdAt), asc(gmailCredentials.id));
@@ -474,14 +499,35 @@ export class GmailService {
 
     for (const row of rows) {
       const appPasswordEnc = row.appPasswordEnc;
+      const accountFilter = and(
+        eq(gmailCredentials.id, row.id),
+        eq(gmailCredentials.userId, row.userId),
+      );
       accounts += 1;
       try {
+        await db
+          .update(gmailCredentials)
+          .set({ status: "syncing", lastAttemptAt: nowIso() })
+          .where(accountFilter);
         const result = await this.fetchAccount(bindings, row, appPasswordEnc);
         messages += result.messages;
+        await db
+          .update(gmailCredentials)
+          .set({
+            status: result.failed ? "error" : "ok",
+            ...(result.failed
+              ? {}
+              : { lastSuccessfulSyncAt: nowIso() }),
+          })
+          .where(accountFilter);
         if (result.failed) {
           failed += 1;
         }
       } catch {
+        await db
+          .update(gmailCredentials)
+          .set({ status: "error" })
+          .where(accountFilter);
         failed += 1;
       }
     }
@@ -983,6 +1029,9 @@ export class GmailService {
       const updates: BatchItem<"sqlite">[] = [];
       const insertions: BatchItem<"sqlite">[] = [];
       for (const row of existingRows) {
+        if (row.localModifiedAt !== null || row.deletedAt !== null) {
+          continue;
+        }
         if (
           row.externalRef === null ||
           !parsedByRef.has(row.externalRef)
@@ -994,6 +1043,8 @@ export class GmailService {
                 and(
                   eq(transactions.id, row.id),
                   eq(transactions.rawEventId, rawEventId),
+                  isNull(transactions.localModifiedAt),
+                  isNull(transactions.deletedAt),
                 ),
               ),
           );
@@ -1003,6 +1054,12 @@ export class GmailService {
       const now = nowIso();
       for (const transaction of parsed) {
         const existing = existingByRef.get(transaction.externalRef);
+        if (
+          existing &&
+          (existing.localModifiedAt !== null || existing.deletedAt !== null)
+        ) {
+          continue;
+        }
         if (!existing) {
           insertions.push(
             db
@@ -1025,13 +1082,17 @@ export class GmailService {
                 createdAt: now,
                 updatedAt: now,
                 deletedAt: null,
+                localModifiedAt: null,
               })
               .onConflictDoNothing(),
           );
           continue;
         }
 
+        const categoryNeedsTransferReset =
+          transaction.kind === "transfer" && existing.categoryId !== null;
         const changed =
+          categoryNeedsTransferReset ||
           existing.kind !== transaction.kind ||
           existing.amount !== transaction.amount ||
           existing.currency !== transaction.currency ||
@@ -1039,10 +1100,8 @@ export class GmailService {
           existing.postedAt !== transaction.postedAt ||
           existing.origin !== "gmail" ||
           existing.parserId !== plugin.id ||
-          existing.categoryId !== null ||
           existing.incomeScheduleId !== null ||
-          existing.scheduledFor !== null ||
-          existing.deletedAt !== null;
+          existing.scheduledFor !== null;
         if (changed) {
           updates.push(
             db
@@ -1055,7 +1114,8 @@ export class GmailService {
                 postedAt: transaction.postedAt,
                 origin: "gmail",
                 parserId: plugin.id,
-                categoryId: null,
+                categoryId:
+                  transaction.kind === "transfer" ? null : existing.categoryId,
                 incomeScheduleId: null,
                 scheduledFor: null,
                 deletedAt: null,
@@ -1065,6 +1125,8 @@ export class GmailService {
                 and(
                   eq(transactions.id, existing.id),
                   eq(transactions.rawEventId, rawEventId),
+                  isNull(transactions.localModifiedAt),
+                  isNull(transactions.deletedAt),
                 ),
               ),
           );

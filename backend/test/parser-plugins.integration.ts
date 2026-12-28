@@ -399,6 +399,7 @@ const ALL_MIGRATIONS = [
   ...PRE_0016_MIGRATIONS,
   "database/migrations/0016_mute_celestials.sql",
   "database/migrations/0017_old_sentinels.sql",
+  "database/migrations/0018_furry_guardian.sql",
 ] as const;
 
 function migrationStatements(path: string): string[] {
@@ -746,6 +747,9 @@ type TransactionRecord = {
   origin: string;
   parser_id: string | null;
   external_ref: string | null;
+  local_modified_at?: string | null;
+  updated_at?: string;
+  deleted_at?: string | null;
 };
 
 type SyncRecord = { cursor: string | null };
@@ -1146,25 +1150,59 @@ async function runSyntheticPluginIntegration(): Promise<void> {
       env,
       proxy.ctx,
     );
-    expectEqual(patchResponse.status, 409, "Gmail transaction patch status");
+    expectEqual(patchResponse.status, 200, "Gmail transaction patch status");
     const patchBody = (await patchResponse.json()) as {
       message: string;
-      data: { reason: string } | null;
+      data: {
+        transaction: {
+          amount: number;
+          origin: string;
+          localModifiedAt?: unknown;
+        };
+      };
     };
     expectEqual(
       patchBody.message,
-      "Transaction is read-only",
-      "Gmail transaction read-only message",
+      "Transaction updated",
+      "Gmail transaction update message",
+    );
+    expectEqual(patchBody.data.transaction.amount, 1, "Gmail patched amount");
+    expectEqual(
+      patchBody.data.transaction.origin,
+      "gmail",
+      "Gmail patch preserves origin",
+    );
+    expectCondition(
+      !("localModifiedAt" in patchBody.data.transaction),
+      "internal local marker is not exposed",
+    );
+    const mutatedWalletTransaction = await d1One<TransactionRecord>(
+      env.DB,
+      "SELECT id, kind, amount, origin, parser_id, external_ref, local_modified_at, updated_at, deleted_at FROM transactions WHERE id = ?",
+      walletTransaction.id,
+    );
+    expectCondition(mutatedWalletTransaction !== null, "mutated wallet row present");
+    expectEqual(mutatedWalletTransaction.amount, 1, "wallet patch persisted");
+    expectEqual(
+      typeof mutatedWalletTransaction.local_modified_at,
+      "string",
+      "wallet patch stamps local marker",
     );
     expectEqual(
-      patchBody.data?.reason,
-      "transaction_read_only",
-      "Gmail transaction read-only reason",
+      mutatedWalletTransaction.local_modified_at,
+      mutatedWalletTransaction.updated_at,
+      "wallet marker matches updatedAt",
+    );
+    expectEqual(
+      mutatedWalletTransaction.deleted_at,
+      null,
+      "wallet patch stays active",
     );
 
     const walletCallsBeforeBcaReplay = walletState.calls.length;
     const mismatchedBcaRaw = bcaNotification({
       reference: "SHARED-REF",
+      amount: "IDR 26,000.00",
       from: "Legacy <legacy@other.example>",
     });
     await d1Run(
@@ -1222,6 +1260,52 @@ async function runSyntheticPluginIntegration(): Promise<void> {
       walletState.calls.length,
       walletCallsBeforeWalletReplay + 1,
       "stale wallet replay invokes owned plugin once",
+    );
+
+    const replayedBcaTransaction = await d1One<TransactionRecord>(
+      env.DB,
+      "SELECT id, kind, amount, origin, parser_id, external_ref, local_modified_at, updated_at, deleted_at FROM transactions WHERE id = ?",
+      bcaTransaction.id,
+    );
+    expectCondition(replayedBcaTransaction !== null, "replayed BCA row present");
+    expectEqual(
+      replayedBcaTransaction.amount,
+      26000,
+      "unmarked BCA row reconciles normally",
+    );
+    expectEqual(
+      replayedBcaTransaction.local_modified_at,
+      null,
+      "unmarked BCA row stays unmarked",
+    );
+    const replayedWalletTransaction = await d1One<TransactionRecord>(
+      env.DB,
+      "SELECT id, kind, amount, origin, parser_id, external_ref, local_modified_at, updated_at, deleted_at FROM transactions WHERE id = ?",
+      walletTransaction.id,
+    );
+    expectCondition(
+      replayedWalletTransaction !== null,
+      "replayed wallet row present",
+    );
+    expectEqual(
+      replayedWalletTransaction.amount,
+      1,
+      "locally edited wallet row survives replay",
+    );
+    expectEqual(
+      replayedWalletTransaction.local_modified_at,
+      mutatedWalletTransaction.local_modified_at,
+      "wallet replay preserves local marker",
+    );
+    expectEqual(
+      replayedWalletTransaction.updated_at,
+      mutatedWalletTransaction.updated_at,
+      "wallet replay preserves updatedAt",
+    );
+    expectEqual(
+      replayedWalletTransaction.deleted_at,
+      null,
+      "wallet replay does not delete locally edited row",
     );
 
     const walletCallsBeforeCurrentNoop = walletState.calls.length;

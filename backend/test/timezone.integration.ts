@@ -413,6 +413,7 @@ const MIGRATIONS = [
   "database/migrations/0015_low_korg.sql",
   "database/migrations/0016_mute_celestials.sql",
   "database/migrations/0017_old_sentinels.sql",
+  "database/migrations/0018_furry_guardian.sql",
 ] as const;
 
 type Envelope<T> = {
@@ -495,6 +496,7 @@ async function withApp(
   now: number,
   run: (context: AppContext) => Promise<void>,
   migrations: readonly string[] = MIGRATIONS,
+  timezoneCatalog?: readonly string[],
 ): Promise<void> {
   const proxy = await getPlatformProxy<AppEnv["Bindings"]>({
     configPath: "test/wrangler.jsonc",
@@ -511,7 +513,11 @@ async function withApp(
     const context: AppContext = {
       env,
       db: createDatabase(env.DB),
-      app: createApp({ imapClient: unusedImapClient, now: () => now }),
+      app: createApp({
+        imapClient: unusedImapClient,
+        now: () => now,
+        timezoneCatalog,
+      }),
       ctx: proxy.ctx,
     };
     await run(context);
@@ -941,8 +947,202 @@ async function runDstReportTest(): Promise<void> {
   });
 }
 
+async function runTimezoneCatalogTest(): Promise<void> {
+  type CatalogData = {
+    readonly timezones: readonly string[];
+    readonly limit: number;
+    readonly offset: number;
+    readonly total: number;
+    readonly hasMore: boolean;
+  };
+
+  const now = Date.parse("2026-03-10T12:00:00.000Z");
+  const catalog = [
+    "Asia/Tokyo",
+    "Africa/Abidjan",
+    "Europe/London",
+    ...Array.from(
+      { length: 55 },
+      (_, index) => `Test/Zone${String(index).padStart(2, "0")}`,
+    ),
+  ];
+  const sortedCatalog = [...catalog].sort();
+
+  await withApp(
+    now,
+    async (context) => {
+      async function request<T>(
+        path: string,
+      ): Promise<{ response: Response; body: Envelope<T> }> {
+        const response = await context.app.fetch(
+          new Request(`http://localhost${path}`),
+          context.env,
+          context.ctx,
+        );
+        return {
+          response,
+          body: (await response.json()) as Envelope<T>,
+        };
+      }
+
+      const first = await request<CatalogData>(
+        "/timezones?limit=50&offset=0",
+      );
+      expectEqual(first.response.status, 200, "catalog first page status");
+      expectEqual(first.body.message, "Timezones", "catalog message");
+      expectEqual(
+        first.body.data.timezones.length,
+        50,
+        "catalog first page size",
+      );
+      expectEqual(first.body.data.limit, 50, "catalog first page limit");
+      expectEqual(first.body.data.offset, 0, "catalog first page offset");
+      expectEqual(
+        first.body.data.total,
+        catalog.length,
+        "catalog first page total",
+      );
+      expectEqual(first.body.data.hasMore, true, "catalog first page hasMore");
+      expectJson(
+        Object.keys(first.body.data).sort(),
+        ["hasMore", "limit", "offset", "timezones", "total"],
+        "catalog response keys",
+      );
+
+      const second = await request<CatalogData>(
+        "/timezones?limit=50&offset=50",
+      );
+      expectEqual(second.response.status, 200, "catalog second page status");
+      expectEqual(
+        second.body.data.timezones.length,
+        catalog.length - 50,
+        "catalog second page size",
+      );
+      expectEqual(second.body.data.offset, 50, "catalog second page offset");
+      expectEqual(second.body.data.hasMore, false, "catalog second page hasMore");
+      const combined = [
+        ...first.body.data.timezones,
+        ...second.body.data.timezones,
+      ];
+      expectJson(combined, sortedCatalog, "catalog pages are stable");
+      expectEqual(
+        new Set(combined).size,
+        combined.length,
+        "catalog pages have no duplicates",
+      );
+
+      const beyond = await request<CatalogData>(
+        "/timezones?limit=50&offset=999",
+      );
+      expectEqual(beyond.response.status, 200, "catalog beyond status");
+      expectJson(beyond.body.data.timezones, [], "catalog beyond items");
+      expectEqual(beyond.body.data.offset, 999, "catalog beyond offset");
+      expectEqual(
+        beyond.body.data.total,
+        catalog.length,
+        "catalog beyond total",
+      );
+      expectEqual(beyond.body.data.hasMore, false, "catalog beyond hasMore");
+
+      const search = await request<CatalogData>(
+        "/timezones?search=tOkYo&include=UTC&limit=50&offset=0",
+      );
+      expectEqual(search.response.status, 200, "catalog search status");
+      expectJson(
+        search.body.data.timezones,
+        ["Asia/Tokyo"],
+        "catalog case-insensitive search",
+      );
+      expectEqual(search.body.data.total, 1, "catalog search total");
+      expectEqual(search.body.data.hasMore, false, "catalog search hasMore");
+
+      const included = await request<CatalogData>(
+        "/timezones?include=UTC&limit=1&offset=0",
+      );
+      expectEqual(included.response.status, 200, "catalog include status");
+      expectJson(
+        included.body.data.timezones,
+        ["UTC"],
+        "catalog include is pinned first",
+      );
+      expectEqual(
+        included.body.data.total,
+        catalog.length + 1,
+        "catalog include total",
+      );
+      expectEqual(included.body.data.hasMore, true, "catalog include hasMore");
+
+      const includedSearch = await request<CatalogData>(
+        "/timezones?search=utc&include=UTC&limit=50&offset=0",
+      );
+      expectJson(
+        includedSearch.body.data.timezones,
+        ["UTC"],
+        "catalog include matches search",
+      );
+      expectEqual(
+        includedSearch.body.data.total,
+        1,
+        "catalog include search total",
+      );
+
+      for (const path of [
+        "/timezones?limit=51",
+        "/timezones?limit=0",
+        "/timezones?offset=-1",
+        `/timezones?search=${"x".repeat(101)}`,
+        "/timezones?include=Invalid%2FZone",
+      ]) {
+        const invalid = await request<{ issues?: unknown[] } | null>(path);
+        expectEqual(invalid.response.status, 400, `${path} status`);
+        expectEqual(
+          Array.isArray(invalid.body.data?.issues),
+          true,
+          `${path} issues`,
+        );
+      }
+    },
+    [],
+    catalog,
+  );
+
+  await withApp(
+    now,
+    async (context) => {
+      const originalError = console.error;
+      console.error = () => {};
+      try {
+        const response = await context.app.fetch(
+          new Request("http://localhost/timezones"),
+          context.env,
+          context.ctx,
+        );
+        const body = (await response.json()) as Envelope<{
+          requestId: string;
+        }>;
+        expectEqual(response.status, 500, "empty catalog status");
+        expectEqual(
+          body.message,
+          "Something went wrong while processing this request",
+          "empty catalog message",
+        );
+        expectEqual(
+          typeof body.data.requestId,
+          "string",
+          "empty catalog request ID",
+        );
+      } finally {
+        console.error = originalError;
+      }
+    },
+    [],
+    [],
+  );
+}
+
 await runLegacyMigrationTest();
 await runTransactionFilterTest();
 await runReportAndCashflowTest();
 await runDstReportTest();
+await runTimezoneCatalogTest();
 console.log("timezone integration passed");

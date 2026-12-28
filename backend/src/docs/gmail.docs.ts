@@ -32,10 +32,24 @@ const gmailCredentialsRequestSchema = {
 
 const gmailAccountSchema = {
   type: "object",
-  required: ["id", "gmailAddress", "createdAt", "updatedAt"],
+  required: [
+    "id",
+    "gmailAddress",
+    "status",
+    "lastAttemptAt",
+    "lastSuccessfulSyncAt",
+    "createdAt",
+    "updatedAt",
+  ],
   properties: {
     id: { type: "string", format: "uuid" },
     gmailAddress: { type: "string", format: "email" },
+    status: { type: "string", enum: ["ok", "syncing", "error"] },
+    lastAttemptAt: { type: ["string", "null"], format: "date-time" },
+    lastSuccessfulSyncAt: {
+      type: ["string", "null"],
+      format: "date-time",
+    },
     createdAt: { type: "string", format: "date-time" },
     updatedAt: { type: "string", format: "date-time" },
   },

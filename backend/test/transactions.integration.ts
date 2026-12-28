@@ -62,6 +62,7 @@ type TransactionRow = {
   merchant: string | null;
   posted_at: string;
   origin: string;
+  parser_id: string | null;
   raw_event_id: string | null;
   income_schedule_id: string | null;
   external_ref: string | null;
@@ -69,11 +70,13 @@ type TransactionRow = {
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
+  local_modified_at: string | null;
 };
 
 type Schema = {
   type?: string | string[];
   required?: string[];
+  description?: string;
   properties?: Record<string, Schema>;
   items?: Schema;
   format?: string;
@@ -92,11 +95,13 @@ type ParameterDetail = {
   in?: string;
   name?: string;
   required?: boolean;
+  description?: string;
   schema?: Schema;
 };
 
 type OperationDetail = {
   operationId?: string;
+  summary?: string;
   security?: unknown;
   parameters?: ParameterDetail[];
   requestBody?: {
@@ -104,7 +109,7 @@ type OperationDetail = {
   };
   responses?: Record<
     string,
-    { content?: Record<string, { schema?: Schema }> }
+    { description?: string; content?: Record<string, { schema?: Schema }> }
   >;
 };
 
@@ -358,6 +363,7 @@ type SeedTransaction = {
   externalRef?: string | null;
   scheduledFor?: string | null;
   deletedAt?: string | null;
+  localModifiedAt?: string | null;
 };
 
 async function main(): Promise<void> {
@@ -436,6 +442,10 @@ async function main(): Promise<void> {
       env.DB,
       "database/migrations/0017_old_sentinels.sql",
     );
+    await applyMigration(
+      env.DB,
+      "database/migrations/0018_furry_guardian.sql",
+    );
 
     stage = "fixtures";
     const db = createDatabase(env.DB);
@@ -504,7 +514,7 @@ async function main(): Promise<void> {
 
     const transactionRow = async (id: string): Promise<TransactionRow> => {
       const row = await env.DB.prepare(
-        "SELECT id, user_id, category_id, kind, amount, currency, merchant, posted_at, origin, raw_event_id, income_schedule_id, external_ref, scheduled_for, created_at, updated_at, deleted_at FROM transactions WHERE id = ?",
+        "SELECT id, user_id, category_id, kind, amount, currency, merchant, posted_at, origin, parser_id, raw_event_id, income_schedule_id, external_ref, scheduled_for, created_at, updated_at, deleted_at, local_modified_at FROM transactions WHERE id = ?",
       )
         .bind(id)
         .first<TransactionRow>();
@@ -627,6 +637,7 @@ async function main(): Promise<void> {
         createdAt: nowAt,
         updatedAt: nowAt,
         deletedAt: row.deletedAt ?? null,
+        localModifiedAt: row.localModifiedAt ?? null,
       }));
       for (let index = 0; index < values.length; index += 3) {
         await db.insert(transactions).values(values.slice(index, index + 3));
@@ -845,9 +856,6 @@ async function main(): Promise<void> {
       ...validCreate,
       kind: "transfer",
     });
-    await expectValidation("PATCH", `/transactions/${minimal.id}`, {
-      kind: "transfer",
-    });
     await expectValidation("POST", "/transactions", {
       ...validCreate,
       amount: 0,
@@ -955,7 +963,6 @@ async function main(): Promise<void> {
       "date=2026-1-01",
       "date=bogus",
       "date=",
-      "month=2026-01&date=2026-01-01",
     ]) {
       await expectValidation("GET", `/transactions?${query}`);
     }
@@ -1616,6 +1623,34 @@ async function main(): Promise<void> {
     expectTransactionJson(listedTransfer, "Transfer list");
     expectJsonEqual(listedTransfer, foundTransfer, "Transfer list/find mismatch");
 
+    stage = "gmail mutation fixtures";
+    const gmailExpenseId = crypto.randomUUID();
+    const gmailIncomeId = crypto.randomUUID();
+    await seedTransactions([
+      {
+        id: gmailExpenseId,
+        userId: userA.id,
+        kind: "expense",
+        amount: 30_000,
+        categoryId: expenseCategory,
+        postedAt: "2026-12-10T02:30:45.000Z",
+        origin: "gmail",
+        rawEventId: activeRawEventId,
+        externalRef: "GMAIL-EXPENSE-MUTABLE",
+      },
+      {
+        id: gmailIncomeId,
+        userId: userA.id,
+        kind: "income",
+        amount: 90_000,
+        categoryId: incomeCategory,
+        postedAt: "2026-12-09T08:15:30.000Z",
+        origin: "gmail",
+        rawEventId: activeRawEventId,
+        externalRef: "GMAIL-INCOME-MUTABLE",
+      },
+    ]);
+
     stage = "update";
     const detailedBeforeUpdate = await transactionRow(detailed.id);
     await Bun.sleep(5);
@@ -1676,6 +1711,11 @@ async function main(): Promise<void> {
       persistedUpdated.origin,
       "manual",
       "Update changed origin",
+    );
+    expectEqual(
+      persistedUpdated.local_modified_at,
+      null,
+      "Manual update stamped the local mutation marker",
     );
 
     stage = "update clearing";
@@ -1812,6 +1852,360 @@ async function main(): Promise<void> {
       "Kind change without a category added one",
     );
 
+    stage = "update manual transfer";
+    const minimalBeforeManualTransfer = await transactionRow(minimal.id);
+    await expectTransactionError(
+      "PATCH",
+      `/transactions/${minimal.id}`,
+      tokenA,
+      { kind: "transfer" },
+      400,
+      "Invalid transaction kind",
+      "invalid_transaction_kind",
+    );
+    const detailedBeforeManualTransfer = await transactionRow(detailed.id);
+    await expectTransactionError(
+      "PATCH",
+      `/transactions/${detailed.id}`,
+      tokenA,
+      { kind: "transfer", categoryId: null },
+      400,
+      "Invalid transaction kind",
+      "invalid_transaction_kind",
+    );
+    expectJsonEqual(
+      await transactionRow(minimal.id),
+      minimalBeforeManualTransfer,
+      "Manual income transfer rejection wrote a row",
+    );
+    expectJsonEqual(
+      await transactionRow(detailed.id),
+      detailedBeforeManualTransfer,
+      "Manual expense transfer rejection wrote a row",
+    );
+    expectEqual(
+      (await transactionRow(minimal.id)).local_modified_at,
+      null,
+      "Manual transfer rejection stamped the local mutation marker",
+    );
+
+    stage = "gmail update";
+    await expectTransactionError(
+      "PATCH",
+      `/transactions/${gmailIncomeId}`,
+      tokenB,
+      { amount: 1 },
+      404,
+      "Transaction not found",
+      "transaction_not_found",
+    );
+    await expectTransactionError(
+      "PATCH",
+      `/transactions/${crypto.randomUUID()}`,
+      tokenA,
+      { amount: 1 },
+      404,
+      "Transaction not found",
+      "transaction_not_found",
+    );
+    const gmailIncomeBeforeKindChange = await transactionRow(gmailIncomeId);
+    await expectTransactionError(
+      "PATCH",
+      `/transactions/${gmailIncomeId}`,
+      tokenA,
+      { kind: "expense" },
+      400,
+      "Category kind does not match transaction kind",
+      "category_kind_mismatch",
+    );
+    expectJsonEqual(
+      await transactionRow(gmailIncomeId),
+      gmailIncomeBeforeKindChange,
+      "Gmail kind change kept a mismatched category",
+    );
+    const gmailExpenseBeforeUpdate = await transactionRow(gmailExpenseId);
+    await Bun.sleep(5);
+    const gmailExpenseUpdate = await request<TransactionData>(
+      "PATCH",
+      `/transactions/${gmailExpenseId}`,
+      tokenA,
+      { amount: 31_000 },
+    );
+    expectEqual(
+      gmailExpenseUpdate.response.status,
+      200,
+      `${stage} amount status mismatch`,
+    );
+    expectEqual(
+      gmailExpenseUpdate.body.message,
+      "Transaction updated",
+      `${stage} amount message mismatch`,
+    );
+    const updatedGmailExpense = gmailExpenseUpdate.body.data.transaction;
+    expectTransactionJson(updatedGmailExpense, `${stage} amount`);
+    expectEqual(updatedGmailExpense.amount, 31_000, `${stage} amount mismatch`);
+    expectEqual(updatedGmailExpense.kind, "expense", `${stage} kind changed`);
+    expectEqual(
+      updatedGmailExpense.categoryId,
+      expenseCategory,
+      `${stage} category changed`,
+    );
+    expectEqual(updatedGmailExpense.currency, "IDR", `${stage} currency changed`);
+    expectEqual(updatedGmailExpense.origin, "gmail", `${stage} origin changed`);
+    expectEqual(
+      updatedGmailExpense.postedAt,
+      "2026-12-10T02:30:45.000Z",
+      `${stage} amount-only update lost posted seconds`,
+    );
+    const persistedGmailExpense = await transactionRow(gmailExpenseId);
+    expectEqual(
+      persistedGmailExpense.local_modified_at,
+      persistedGmailExpense.updated_at,
+      `${stage} marker and updated_at mismatch`,
+    );
+    expectEqual(
+      persistedGmailExpense.updated_at,
+      updatedGmailExpense.updatedAt,
+      `${stage} updatedAt JSON mismatch`,
+    );
+    assert(
+      Date.parse(persistedGmailExpense.updated_at) >
+        Date.parse(gmailExpenseBeforeUpdate.updated_at),
+      `${stage} amount update did not change updated_at`,
+    );
+    expectEqual(
+      persistedGmailExpense.origin,
+      gmailExpenseBeforeUpdate.origin,
+      `${stage} update changed origin`,
+    );
+    expectEqual(
+      persistedGmailExpense.parser_id,
+      gmailExpenseBeforeUpdate.parser_id,
+      `${stage} update changed parser_id`,
+    );
+    expectEqual(
+      persistedGmailExpense.raw_event_id,
+      activeRawEventId,
+      `${stage} update changed raw_event_id`,
+    );
+    expectEqual(
+      persistedGmailExpense.external_ref,
+      "GMAIL-EXPENSE-MUTABLE",
+      `${stage} update changed external_ref`,
+    );
+    expectEqual(
+      persistedGmailExpense.deleted_at,
+      null,
+      `${stage} update deleted the row`,
+    );
+
+    const gmailExpenseAfterAmount = await transactionRow(gmailExpenseId);
+    await expectTransactionError(
+      "PATCH",
+      `/transactions/${gmailExpenseId}`,
+      tokenA,
+      { kind: "transfer" },
+      400,
+      "Category kind does not match transaction kind",
+      "category_kind_mismatch",
+    );
+    expectJsonEqual(
+      await transactionRow(gmailExpenseId),
+      gmailExpenseAfterAmount,
+      "Transfer kind with a category wrote a row",
+    );
+
+    const gmailTransitions = [
+      {
+        input: { kind: "income", categoryId: incomeCategory },
+        kind: "income",
+        categoryId: incomeCategory,
+      },
+      {
+        input: { kind: "transfer", categoryId: null },
+        kind: "transfer",
+        categoryId: null,
+      },
+      { input: { kind: "expense" }, kind: "expense", categoryId: null },
+      { input: { kind: "transfer" }, kind: "transfer", categoryId: null },
+      { input: { kind: "income" }, kind: "income", categoryId: null },
+      { input: { kind: "expense" }, kind: "expense", categoryId: null },
+    ] as const;
+    let transitionUpdatedAt = Date.parse(gmailExpenseAfterAmount.updated_at);
+    for (const transition of gmailTransitions) {
+      await Bun.sleep(2);
+      const transitionResult = await request<TransactionData>(
+        "PATCH",
+        `/transactions/${gmailExpenseId}`,
+        tokenA,
+        transition.input,
+      );
+      expectEqual(
+        transitionResult.response.status,
+        200,
+        `${stage} transition to ${transition.kind} status mismatch`,
+      );
+      const transitionTransaction = transitionResult.body.data.transaction;
+      expectTransactionJson(
+        transitionTransaction,
+        `${stage} transition to ${transition.kind}`,
+      );
+      expectEqual(
+        transitionTransaction.kind,
+        transition.kind,
+        `${stage} transition kind mismatch`,
+      );
+      expectEqual(
+        transitionTransaction.categoryId,
+        transition.categoryId,
+        `${stage} transition category mismatch`,
+      );
+      expectEqual(
+        transitionTransaction.origin,
+        "gmail",
+        `${stage} transition changed origin`,
+      );
+      const transitionRow = await transactionRow(gmailExpenseId);
+      expectEqual(
+        transitionRow.kind,
+        transition.kind,
+        `${stage} persisted transition kind mismatch`,
+      );
+      expectEqual(
+        transitionRow.category_id,
+        transition.categoryId,
+        `${stage} persisted transition category mismatch`,
+      );
+      expectEqual(
+        transitionRow.local_modified_at,
+        transitionRow.updated_at,
+        `${stage} transition marker and updated_at mismatch`,
+      );
+      expectEqual(
+        transitionRow.updated_at,
+        transitionTransaction.updatedAt,
+        `${stage} transition updatedAt JSON mismatch`,
+      );
+      assert(
+        Date.parse(transitionRow.updated_at) >= transitionUpdatedAt,
+        `${stage} transition moved updated_at backwards`,
+      );
+      transitionUpdatedAt = Date.parse(transitionRow.updated_at);
+      expectEqual(
+        transitionRow.parser_id,
+        "bca",
+        `${stage} transition changed parser_id`,
+      );
+      expectEqual(
+        transitionRow.raw_event_id,
+        activeRawEventId,
+        `${stage} transition changed raw_event_id`,
+      );
+      expectEqual(
+        transitionRow.external_ref,
+        "GMAIL-EXPENSE-MUTABLE",
+        `${stage} transition changed external_ref`,
+      );
+      expectEqual(
+        transitionRow.deleted_at,
+        null,
+        `${stage} transition deleted the row`,
+      );
+    }
+
+    const gmailTransferBeforeUpdate = await transactionRow(gmailTransferId);
+    await expectTransactionError(
+      "PATCH",
+      `/transactions/${gmailTransferId}`,
+      tokenA,
+      { categoryId: expenseCategory },
+      400,
+      "Category kind does not match transaction kind",
+      "category_kind_mismatch",
+    );
+    expectJsonEqual(
+      await transactionRow(gmailTransferId),
+      gmailTransferBeforeUpdate,
+      "Transfer category rejection wrote a row",
+    );
+
+    await Bun.sleep(5);
+    const gmailIncomeUpdate = await request<TransactionData>(
+      "PATCH",
+      `/transactions/${gmailIncomeId}`,
+      tokenA,
+      { amount: 95_000 },
+    );
+    expectEqual(
+      gmailIncomeUpdate.response.status,
+      200,
+      `${stage} income status mismatch`,
+    );
+    expectEqual(
+      gmailIncomeUpdate.body.data.transaction.kind,
+      "income",
+      `${stage} income kind changed`,
+    );
+    expectEqual(
+      gmailIncomeUpdate.body.data.transaction.categoryId,
+      incomeCategory,
+      `${stage} income category changed`,
+    );
+    const persistedGmailIncome = await transactionRow(gmailIncomeId);
+    expectEqual(
+      persistedGmailIncome.amount,
+      95_000,
+      `${stage} income amount mismatch`,
+    );
+    expectEqual(
+      persistedGmailIncome.local_modified_at,
+      persistedGmailIncome.updated_at,
+      `${stage} income marker mismatch`,
+    );
+
+    const gmailTransferUpdate = await request<TransactionData>(
+      "PATCH",
+      `/transactions/${gmailTransferId}`,
+      tokenA,
+      { amount: 120_000 },
+    );
+    expectEqual(
+      gmailTransferUpdate.response.status,
+      200,
+      `${stage} transfer status mismatch`,
+    );
+    expectEqual(
+      gmailTransferUpdate.body.data.transaction.kind,
+      "transfer",
+      `${stage} transfer kind changed`,
+    );
+    expectEqual(
+      gmailTransferUpdate.body.data.transaction.categoryId,
+      null,
+      `${stage} transfer category mismatch`,
+    );
+    const persistedGmailTransfer = await transactionRow(gmailTransferId);
+    expectEqual(
+      persistedGmailTransfer.amount,
+      120_000,
+      `${stage} transfer amount mismatch`,
+    );
+    expectEqual(
+      persistedGmailTransfer.local_modified_at,
+      persistedGmailTransfer.updated_at,
+      `${stage} transfer marker mismatch`,
+    );
+    expectEqual(
+      persistedGmailTransfer.raw_event_id,
+      transferRawEventId,
+      `${stage} transfer raw_event_id changed`,
+    );
+    expectEqual(
+      persistedGmailTransfer.external_ref,
+      "WALLET-TRANSFER",
+      `${stage} transfer external_ref changed`,
+    );
+
     stage = "update isolation";
     const minimalBeforeIsolation = await transactionRow(minimal.id);
     await expectTransactionError(
@@ -1837,7 +2231,7 @@ async function main(): Promise<void> {
       "Transaction not found",
       "transaction_not_found",
     );
-    const readableAutomaticIds = [gmailActiveId, scheduledActiveId];
+    const readableAutomaticIds = [scheduledActiveId];
     const deletedAutomaticIds = [gmailDeletedId, scheduledDeletedId];
     const automaticSnapshots = new Map<string, TransactionRow>();
     for (const automaticId of [
@@ -1919,6 +2313,11 @@ async function main(): Promise<void> {
       "Delete dropped the category reference",
     );
     expectEqual(deletedRow.origin, "manual", "Delete changed origin");
+    expectEqual(
+      deletedRow.local_modified_at,
+      null,
+      "Manual delete stamped the local mutation marker",
+    );
     await expectTransactionError(
       "GET",
       `/transactions/${guardedTransaction.id}`,
@@ -2020,6 +2419,196 @@ async function main(): Promise<void> {
         await transactionRow(automaticId),
         automaticSnapshots.get(automaticId),
         `Delete changed deleted automatic transaction ${automaticId}`,
+      );
+    }
+
+    stage = "gmail delete";
+    await expectTransactionError(
+      "DELETE",
+      `/transactions/${gmailTransferId}`,
+      tokenB,
+      undefined,
+      404,
+      "Transaction not found",
+      "transaction_not_found",
+    );
+    expectEqual(
+      (await transactionRow(gmailTransferId)).deleted_at,
+      null,
+      "Cross-tenant Gmail delete soft-deleted the row",
+    );
+    const gmailIncomeBeforeDelete = await transactionRow(gmailIncomeId);
+    const gmailExpenseBeforeDelete = await transactionRow(gmailExpenseId);
+    await Bun.sleep(5);
+    const gmailExpenseDelete = await request<null>(
+      "DELETE",
+      `/transactions/${gmailExpenseId}`,
+      tokenA,
+    );
+    expectEqual(
+      gmailExpenseDelete.response.status,
+      200,
+      `${stage} expense delete status mismatch`,
+    );
+    expectEqual(
+      gmailExpenseDelete.body.message,
+      "Transaction deleted",
+      `${stage} expense delete message mismatch`,
+    );
+    expectEqual(gmailExpenseDelete.body.data, null, `${stage} delete data`);
+    const deletedGmailExpense = await transactionRow(gmailExpenseId);
+    expectEqual(
+      typeof deletedGmailExpense.deleted_at,
+      "string",
+      `${stage} Gmail delete was not soft`,
+    );
+    expectEqual(
+      deletedGmailExpense.updated_at,
+      deletedGmailExpense.deleted_at,
+      `${stage} delete timestamps differ`,
+    );
+    expectEqual(
+      deletedGmailExpense.local_modified_at,
+      deletedGmailExpense.deleted_at,
+      `${stage} delete marker mismatch`,
+    );
+    assert(
+      deletedGmailExpense.deleted_at !== null &&
+        Date.parse(deletedGmailExpense.deleted_at) >
+          Date.parse(gmailExpenseBeforeDelete.updated_at),
+      `${stage} delete did not advance timestamps`,
+    );
+    expectEqual(deletedGmailExpense.kind, "expense", `${stage} delete changed kind`);
+    expectEqual(
+      deletedGmailExpense.category_id,
+      null,
+      `${stage} delete changed category`,
+    );
+    expectEqual(
+      deletedGmailExpense.raw_event_id,
+      activeRawEventId,
+      `${stage} delete changed raw_event_id`,
+    );
+    expectEqual(
+      deletedGmailExpense.parser_id,
+      "bca",
+      `${stage} delete changed parser_id`,
+    );
+    expectEqual(
+      deletedGmailExpense.external_ref,
+      "GMAIL-EXPENSE-MUTABLE",
+      `${stage} delete changed external_ref`,
+    );
+    expectJsonEqual(
+      await transactionRow(gmailIncomeId),
+      gmailIncomeBeforeDelete,
+      "Gmail expense delete changed its sibling",
+    );
+    await expectTransactionError(
+      "GET",
+      `/transactions/${gmailExpenseId}`,
+      tokenA,
+      undefined,
+      404,
+      "Transaction not found",
+      "transaction_not_found",
+    );
+    await expectTransactionError(
+      "DELETE",
+      `/transactions/${gmailExpenseId}`,
+      tokenA,
+      undefined,
+      404,
+      "Transaction not found",
+      "transaction_not_found",
+    );
+
+    const gmailTransferBeforeDelete = await transactionRow(gmailTransferId);
+    await Bun.sleep(5);
+    const gmailIncomeDelete = await request<null>(
+      "DELETE",
+      `/transactions/${gmailIncomeId}`,
+      tokenA,
+    );
+    expectEqual(
+      gmailIncomeDelete.response.status,
+      200,
+      `${stage} income delete status mismatch`,
+    );
+    const deletedGmailIncome = await transactionRow(gmailIncomeId);
+    expectEqual(
+      deletedGmailIncome.updated_at,
+      deletedGmailIncome.deleted_at,
+      `${stage} income delete timestamps differ`,
+    );
+    expectEqual(
+      deletedGmailIncome.local_modified_at,
+      deletedGmailIncome.deleted_at,
+      `${stage} income delete marker mismatch`,
+    );
+    expectEqual(
+      deletedGmailIncome.kind,
+      "income",
+      `${stage} income delete changed kind`,
+    );
+    expectJsonEqual(
+      await transactionRow(gmailTransferId),
+      gmailTransferBeforeDelete,
+      "Gmail income delete changed its sibling",
+    );
+
+    await Bun.sleep(5);
+    const gmailTransferDelete = await request<null>(
+      "DELETE",
+      `/transactions/${gmailTransferId}`,
+      tokenA,
+    );
+    expectEqual(
+      gmailTransferDelete.response.status,
+      200,
+      `${stage} transfer delete status mismatch`,
+    );
+    const deletedGmailTransfer = await transactionRow(gmailTransferId);
+    expectEqual(
+      deletedGmailTransfer.updated_at,
+      deletedGmailTransfer.deleted_at,
+      `${stage} transfer delete timestamps differ`,
+    );
+    expectEqual(
+      deletedGmailTransfer.local_modified_at,
+      deletedGmailTransfer.deleted_at,
+      `${stage} transfer delete marker mismatch`,
+    );
+    expectEqual(
+      deletedGmailTransfer.kind,
+      "transfer",
+      `${stage} transfer delete changed kind`,
+    );
+    expectEqual(
+      deletedGmailTransfer.external_ref,
+      "WALLET-TRANSFER",
+      `${stage} transfer delete changed external_ref`,
+    );
+    const listAfterGmailDelete = await request<TransactionListData>(
+      "GET",
+      "/transactions?limit=100",
+      tokenA,
+    );
+    expectEqual(
+      listAfterGmailDelete.response.status,
+      200,
+      `${stage} post-delete list status`,
+    );
+    for (const deletedGmailId of [
+      gmailExpenseId,
+      gmailIncomeId,
+      gmailTransferId,
+    ]) {
+      assert(
+        !listAfterGmailDelete.body.data.transactions.some(
+          (transaction) => transaction.id === deletedGmailId,
+        ),
+        `${stage} deleted Gmail transaction ${deletedGmailId} remains listed`,
       );
     }
 
@@ -2134,6 +2723,14 @@ async function main(): Promise<void> {
       "date-jan-start",
     ]);
     await expectDateList(
+      "/transactions?month=2026-01&date=2026-01-01&limit=100",
+      ["date-jan-start"],
+    );
+    await expectDateList(
+      "/transactions?date=2026-02-01&month=2026-01&limit=100",
+      [],
+    );
+    await expectDateList(
       "/transactions?month=2026-01&limit=1&offset=1",
       ["date-jan-transfer"],
       1,
@@ -2198,6 +2795,19 @@ async function main(): Promise<void> {
         [{ cookieAuth: [] }],
         `${item.id} security mismatch`,
       );
+      if (item.id === "updateTransaction") {
+        expectEqual(
+          operation.summary,
+          "Update a manual or Gmail transaction",
+          `${item.id} summary mismatch`,
+        );
+      } else if (item.id === "deleteTransaction") {
+        expectEqual(
+          operation.summary,
+          "Soft-delete a manual or Gmail transaction",
+          `${item.id} summary mismatch`,
+        );
+      }
       expectJsonEqual(
         Object.keys(operation.responses ?? {}).sort(),
         [...item.statuses].sort(),
@@ -2212,6 +2822,22 @@ async function main(): Promise<void> {
           assert(
             schema.required?.includes(key),
             `${item.id} ${status} envelope missing ${key}`,
+          );
+        }
+        if (status === "409") {
+          const description = operation.responses?.[status]?.description;
+          assert(
+            typeof description === "string",
+            `${item.id} 409 description missing`,
+          );
+          const normalized = description.toLowerCase();
+          assert(
+            normalized.includes("scheduled"),
+            `${item.id} 409 description omits the scheduled origin`,
+          );
+          assert(
+            !normalized.includes("gmail"),
+            `${item.id} 409 description still mentions Gmail`,
           );
         }
         if (status === "500") {
@@ -2242,14 +2868,18 @@ async function main(): Promise<void> {
             dataSchema?.properties?.issues,
             `${item.id} ${status} missing issues schema`,
           );
+          const expectedReasons = [
+            "transaction_not_found",
+            "transaction_read_only",
+            "invalid_category",
+            "category_kind_mismatch",
+            ...(item.id === "updateTransaction"
+              ? ["invalid_transaction_kind"]
+              : []),
+          ];
           expectJsonEqual(
-            dataSchema?.properties?.reason?.enum,
-            [
-              "transaction_not_found",
-              "transaction_read_only",
-              "invalid_category",
-              "category_kind_mismatch",
-            ],
+            [...(dataSchema?.properties?.reason?.enum ?? [])].sort(),
+            [...expectedReasons].sort(),
             `${item.id} ${status} reason enum mismatch`,
           );
         }
@@ -2336,6 +2966,11 @@ async function main(): Promise<void> {
           "^\\d{4}-(0[1-9]|1[0-2])$",
           "Month parameter pattern",
         );
+        expectEqual(
+          monthParameter.description,
+          "Exact calendar month in the authenticated user's IANA timezone, YYYY-MM format. Combines with date when both are provided.",
+          "Month parameter description",
+        );
         expectEqual(dateParameter.in, "query", "Date parameter location");
         expectEqual(dateParameter.required, false, "Date parameter required");
         expectEqual(dateParameter.schema?.type, "string", "Date parameter type");
@@ -2344,6 +2979,11 @@ async function main(): Promise<void> {
           dateParameter.schema?.pattern,
           "^\\d{4}-\\d{2}-\\d{2}$",
           "Date parameter pattern",
+        );
+        expectEqual(
+          dateParameter.description,
+          "Single calendar day in the authenticated user's IANA timezone, YYYY-MM-DD format. Combines with month when both are provided.",
+          "Date parameter description",
         );
       } else if (item.id === "deleteTransaction") {
         assert(
@@ -2411,8 +3051,12 @@ async function main(): Promise<void> {
     );
     expectJsonEqual(
       updateRequestSchema?.properties?.kind?.enum,
-      ["income", "expense"],
+      ["income", "expense", "transfer"],
       "Update docs kind enum mismatch",
+    );
+    assert(
+      updateRequestSchema?.description?.includes("null category"),
+      "Update docs must document that transfer requires a null category",
     );
     expectJsonEqual(
       Object.keys(updateRequestSchema?.properties ?? {}).sort(),

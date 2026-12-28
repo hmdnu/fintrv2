@@ -1,5 +1,8 @@
 import { z } from "zod";
 
+export const gmailAccountStatusSchema = z.enum(["ok", "syncing", "error"]);
+export type GmailAccountStatus = z.infer<typeof gmailAccountStatusSchema>;
+
 export const gmailCredentialsSchema = z.object({
   email: z
     .string()

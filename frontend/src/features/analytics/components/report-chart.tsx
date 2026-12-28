@@ -1,0 +1,227 @@
+import { useState } from "react";
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  LabelList,
+  Line,
+  LineChart,
+  XAxis,
+  YAxis,
+} from "recharts";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import {
+  ChartContainer,
+  ChartLegend,
+  ChartLegendContent,
+  ChartTooltip,
+  ChartTooltipContent,
+  type ChartConfig,
+} from "@/components/ui/chart";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { formatDateOnly, formatIDR } from "@/lib/format";
+import type { Report } from "../api";
+
+type ChartView = "chart" | "table";
+
+type ReportChartProps = {
+  title: string;
+  kind: "income" | "spending";
+  variant: "trend" | "category";
+  report: Report;
+};
+
+function ReportTable({ title, report }: { title: string; report: Report }) {
+  const isCategory = report.groupBy === "category";
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-sm">
+        <caption className="sr-only">
+          {`${title}, ${formatDateOnly(report.from)} to ${formatDateOnly(report.to)}`}
+        </caption>
+        <thead>
+          <tr className="border-b text-left text-muted-foreground">
+            <th scope="col" className="py-2 pr-3 font-medium">
+              {isCategory ? "Category" : "Period"}
+            </th>
+            <th scope="col" className="py-2 text-right font-medium">
+              Amount
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {report.points.map((point) => (
+            <tr key={point.key} className="border-b last:border-0">
+              <th scope="row" className="py-2 pr-3 text-left font-normal">
+                {point.label}
+              </th>
+              <td className="py-2 text-right tabular-nums">
+                {formatIDR(point.amount)}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+        <tfoot>
+          <tr>
+            <th scope="row" className="py-2 pr-3 text-left font-medium">
+              Total
+            </th>
+            <td className="py-2 text-right font-medium tabular-nums">
+              {formatIDR(report.total)}
+            </td>
+          </tr>
+        </tfoot>
+      </table>
+    </div>
+  );
+}
+
+export default function ReportChart({
+  title,
+  kind,
+  variant,
+  report,
+}: ReportChartProps) {
+  const [view, setView] = useState<ChartView>("chart");
+  const label = kind === "income" ? "Income" : "Spending";
+
+  const chartConfig = {
+    amount: {
+      label,
+      color: kind === "income" ? "var(--chart-2)" : "var(--chart-1)",
+    },
+  } satisfies ChartConfig;
+
+  const period = `${formatDateOnly(report.from)} – ${formatDateOnly(report.to)}`;
+
+  return (
+    <Card>
+      <CardHeader>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="space-y-1">
+            <CardTitle role="heading" aria-level={2}>
+              {title}
+            </CardTitle>
+            <CardDescription>{period}</CardDescription>
+          </div>
+          <ToggleGroup
+            type="single"
+            size="sm"
+            value={view}
+            aria-label={`${title} view`}
+            onValueChange={(value) => {
+              if (value === "chart" || value === "table") setView(value);
+            }}
+          >
+            <ToggleGroupItem value="chart">Chart</ToggleGroupItem>
+            <ToggleGroupItem value="table">Table</ToggleGroupItem>
+          </ToggleGroup>
+        </div>
+      </CardHeader>
+      <CardContent>
+        {report.total === 0 || report.points.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            No activity in this range.
+          </p>
+        ) : view === "table" ? (
+          <ReportTable title={title} report={report} />
+        ) : variant === "category" ? (
+          <ChartContainer
+            config={chartConfig}
+            role="img"
+            aria-label={`${title} chart`}
+            className="aspect-auto w-full"
+            style={{ height: Math.max(220, report.points.length * 40 + 32) }}
+          >
+            <BarChart
+              data={report.points}
+              layout="vertical"
+              margin={{ top: 4, right: 88, bottom: 4, left: 4 }}
+            >
+              <XAxis type="number" hide domain={[0, "dataMax"]} />
+              <YAxis
+                dataKey="label"
+                type="category"
+                width={132}
+                interval={0}
+                tickLine={false}
+                axisLine={false}
+                tick={{ fontSize: 12 }}
+                tickFormatter={(value: string) =>
+                  value.length > 18 ? `${value.slice(0, 17)}…` : value
+                }
+              />
+              <ChartTooltip
+                content={
+                  <ChartTooltipContent
+                    formatter={(value) => formatIDR(Number(value))}
+                  />
+                }
+              />
+              <Bar
+                dataKey="amount"
+                fill="var(--color-amount)"
+                radius={4}
+                isAnimationActive={false}
+              >
+                <LabelList
+                  dataKey="amount"
+                  position="right"
+                  fontSize={12}
+                  className="fill-foreground"
+                  formatter={(value) => formatIDR(Number(value))}
+                />
+              </Bar>
+            </BarChart>
+          </ChartContainer>
+        ) : (
+          <ChartContainer
+            config={chartConfig}
+            role="img"
+            aria-label={`${title} chart`}
+            className="aspect-auto h-64 w-full"
+          >
+            <LineChart
+              data={report.points}
+              margin={{ top: 8, right: 16, bottom: 4, left: 4 }}
+            >
+              <CartesianGrid vertical={false} />
+              <XAxis
+                dataKey="label"
+                tickLine={false}
+                axisLine={false}
+                tick={{ fontSize: 12 }}
+                tickFormatter={(value: string) =>
+                  value.length > 18 ? `${value.slice(0, 17)}…` : value
+                }
+              />
+              <YAxis hide domain={[0, "dataMax"]} />
+              <ChartTooltip
+                content={
+                  <ChartTooltipContent
+                    formatter={(value) => formatIDR(Number(value))}
+                  />
+                }
+              />
+              <ChartLegend content={<ChartLegendContent />} />
+              <Line
+                dataKey="amount"
+                type="monotone"
+                stroke="var(--color-amount)"
+                strokeWidth={2}
+                dot={{ r: 3 }}
+                isAnimationActive={false}
+              />
+            </LineChart>
+          </ChartContainer>
+        )}
+      </CardContent>
+    </Card>
+  );
+}

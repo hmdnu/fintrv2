@@ -1,4 +1,6 @@
+import { sql } from "drizzle-orm";
 import {
+  check,
   index,
   sqliteTable,
   text,
@@ -15,6 +17,9 @@ export const gmailCredentials = sqliteTable(
       .references(() => users.id, { onDelete: "restrict" }),
     gmailAddress: text("gmail_address").notNull(),
     appPasswordEnc: text("app_password_enc").notNull(),
+    status: text("status").notNull().default("ok"),
+    lastAttemptAt: text("last_attempt_at"),
+    lastSuccessfulSyncAt: text("last_successful_sync_at"),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
   },
@@ -23,5 +28,9 @@ export const gmailCredentials = sqliteTable(
       table.gmailAddress,
     ),
     index("gmail_credentials_user_idx").on(table.userId),
+    check(
+      "gmail_credentials_status_check",
+      sql`${table.status} in ('ok', 'syncing', 'error')`,
+    ),
   ],
 );

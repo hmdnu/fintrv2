@@ -43,15 +43,6 @@ const userResponseSchema = responseEnvelopeSchema({
   },
 });
 
-const callbackResponseSchema = responseEnvelopeSchema({
-  type: "object",
-  required: ["user", "token"],
-  properties: {
-    user: userSchema,
-    token: { type: "string" },
-  },
-});
-
 const authorizationResponseSchema = responseEnvelopeSchema({
   type: "object",
   required: ["authorizationUrl"],
@@ -107,21 +98,22 @@ export const authDocs = {
           },
         ],
         responses: {
-          "200": {
-            description: "User authenticated, session cookie set, and session token returned.",
-            content: json(callbackResponseSchema),
-          },
-          "400": {
-            description: "Invalid callback or OAuth state.",
-            content: json(messageSchema),
+          "303": {
+            description:
+              "Success: session cookie set; Location: /auth/callback. Redirected 4xx/502 failure: authentication failed; Location: /auth/callback?error=auth_failed; no sensitive details are included.",
+            headers: {
+              Location: {
+                description: "Callback redirect destination.",
+                schema: {
+                  type: "string",
+                  enum: ["/auth/callback", "/auth/callback?error=auth_failed"],
+                },
+              },
+            },
           },
           "500": {
             description: "OAuth is not configured or an unexpected error occurred.",
             content: json(withUnexpectedErrorResponse(messageSchema)),
-          },
-          "502": {
-            description: "Google authentication failed.",
-            content: json(messageSchema),
           },
         },
       },

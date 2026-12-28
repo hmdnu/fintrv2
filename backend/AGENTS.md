@@ -90,7 +90,9 @@ No build, test, lint, or format script exists. Typecheck uses `tsc --noEmit`. Re
 
 ## Runtime/Tooling Preferences
 
+- Dev server lifecycle: first check whether the required server is already running and confirm its workspace. Reuse an existing server and leave it running when done. If it is not running, start it for the current task and stop that server when done. Never stop a server that was already running before the task.
 - Target Cloudflare Workers with workerd. Use Bun for packages and local scripts, not as the server runtime. Do not assume Node built-ins; Node types are not configured.
+- Credentialed CORS allows only `FRONTEND_ORIGIN`, defaulting to `http://localhost:5173`. Set the exact frontend origin for direct cross-origin browser requests; never use a wildcard with credentials.
 - Direct pins: Hono 4.13.23, Zod 4.6.6, Drizzle ORM 0.45.4, Drizzle Kit 0.31.11, Scalar 0.12.30, http-status-codes 2.3.0, TypeScript 7.0.2, Wrangler 4.171.0, and Workers types 5.20261203.1.
 - TypeScript uses ESNext, bundler resolution, strict mode, and Workers types. It includes `src/**/*.ts` and `database/**/*.ts`.
 - The D1 binding is `DB`, database name is `fintrv2`, and the checked-in database ID is an all-zero placeholder. Replace it before remote use.

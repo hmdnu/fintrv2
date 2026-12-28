@@ -9,6 +9,7 @@ import { incomeSchedulesDocs } from "./income-schedules.docs";
 import { systemDocs } from "./system.docs";
 import { transactionsDocs } from "./transactions.docs";
 import { reportsDocs } from "./reports.docs";
+import { timezonesDocs } from "./timezones.docs";
 
 export const OPENAPI_DOCUMENT = {
   openapi: "3.1.0",
@@ -26,6 +27,7 @@ export const OPENAPI_DOCUMENT = {
     categoriesDocs.tag,
     transactionsDocs.tag,
     reportsDocs.tag,
+    timezonesDocs.tag,
   ],
   paths: {
     ...systemDocs.paths,
@@ -37,6 +39,7 @@ export const OPENAPI_DOCUMENT = {
     ...categoriesDocs.paths,
     ...transactionsDocs.paths,
     ...reportsDocs.paths,
+    ...timezonesDocs.paths,
   },
   components: {
     securitySchemes: {

@@ -1,4 +1,5 @@
 GOOGLE_CLIENT_ID="your-google-client-id"
 GOOGLE_CLIENT_SECRET="your-google-client-secret"
-GOOGLE_REDIRECT_URI="http://localhost:8787/auth/google/callback"
+GOOGLE_REDIRECT_URI="http://localhost:5173/auth/google/callback"
+FRONTEND_ORIGIN="http://localhost:5173"
 GMAIL_TOKEN_ENCRYPTION_KEY="your-base64-32-byte-key"

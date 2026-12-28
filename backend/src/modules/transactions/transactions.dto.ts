@@ -32,7 +32,7 @@ export const createTransactionSchema = z.object({
 export const updateTransactionSchema = z
   .object({
     categoryId: categoryIdSchema.optional(),
-    kind: categoryKindSchema.optional(),
+    kind: transactionKindSchema.optional(),
     amount: amountSchema.optional(),
     currency: currencySchema.optional(),
     merchant: merchantSchema.optional(),
@@ -42,23 +42,15 @@ export const updateTransactionSchema = z
     message: "At least one field is required",
   });
 
-export const listTransactionsQuerySchema = z
-  .object({
-    limit: z.coerce.number().int().min(1).max(100).default(50),
-    offset: z.coerce.number().int().min(0).default(0),
-    month: z
-      .string()
-      .regex(/^\d{4}-(0[1-9]|1[0-2])$/)
-      .optional(),
-    date: z.iso.date().optional(),
-  })
-  .refine(
-    (value) => value.month === undefined || value.date === undefined,
-    {
-      message: "Use either month or date",
-      path: ["date"],
-    },
-  );
+export const listTransactionsQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  offset: z.coerce.number().int().min(0).default(0),
+  month: z
+    .string()
+    .regex(/^\d{4}-(0[1-9]|1[0-2])$/)
+    .optional(),
+  date: z.iso.date().optional(),
+});
 
 export type CreateTransactionInput = z.infer<
   typeof createTransactionSchema

@@ -17,7 +17,6 @@ type JsonBody = {
   message?: string;
   data?: {
     authorizationUrl?: string;
-    token?: string;
     user?: { id: string; email: string; timezone: string };
     issues?: {
       code: string;
@@ -86,6 +85,7 @@ type OperationDetail = {
     string,
     {
       content?: Record<string, { schema?: ResponseSchema }>;
+      headers?: Record<string, { schema?: { enum?: string[] } }>;
     }
   >;
 };
@@ -120,6 +120,18 @@ function assertJsonResponses(
       `${label} missing JSON response ${status}`,
     );
   }
+}
+
+function assertCallbackRedirect(
+  response: Response,
+  location: string,
+  label: string,
+): void {
+  assert(response.status === 303, `${label} status mismatch`);
+  assert(
+    response.headers.get("location") === location,
+    `${label} location mismatch`,
+  );
 }
 
 function cookieValue(cookies: string[], name: string): string {
@@ -261,6 +273,10 @@ async function main(): Promise<void> {
       env.DB,
       "database/migrations/0017_old_sentinels.sql",
     );
+    await applyMigration(
+      env.DB,
+      "database/migrations/0018_furry_guardian.sql",
+    );
 
     stage = "key-generation";
     const { publicKey, privateKey } = await crypto.subtle.generateKey(
@@ -332,7 +348,11 @@ async function main(): Promise<void> {
       },
     });
     const sensitiveValues: string[] = ["test-access-token"];
-    const authBodies: { pathname: string; text: string }[] = [];
+    const authBodies: {
+      pathname: string;
+      text: string;
+      location: string | null;
+    }[] = [];
     const request = async (
       path: string,
       init?: RequestInit,
@@ -350,7 +370,11 @@ async function main(): Promise<void> {
           `Missing no-store header for ${pathname}`,
         );
         const text = await response.clone().text();
-        authBodies.push({ pathname, text });
+        authBodies.push({
+          pathname,
+          text,
+          location: response.headers.get("location"),
+        });
       }
       return response;
     };
@@ -513,11 +537,10 @@ async function main(): Promise<void> {
 
     const callbackPath = `/auth/google/callback?code=test-code&state=${encodeURIComponent(state)}`;
     response = await request(callbackPath);
-    assert(response.status === 400, "Missing browser cookie status mismatch");
-    const missingBrowserBody = (await response.json()) as JsonBody;
-    assert(
-      missingBrowserBody.message === "Invalid OAuth state",
-      "Missing browser cookie body mismatch",
+    assertCallbackRedirect(
+      response,
+      "/auth/callback?error=auth_failed",
+      "Missing browser cookie",
     );
     assert((await count("oauth_flow_states")) === 1, "Missing browser consumed flow");
     assert((await count("sessions")) === 0, "Missing browser created a session");
@@ -526,11 +549,10 @@ async function main(): Promise<void> {
     response = await request(callbackPath, {
       headers: { Cookie: `${OAUTH_BROWSER_COOKIE_NAME}=wrong-browser` },
     });
-    assert(response.status === 400, "Wrong browser cookie status mismatch");
-    const wrongBrowserBody = (await response.json()) as JsonBody;
-    assert(
-      wrongBrowserBody.message === "Invalid OAuth state",
-      "Wrong browser cookie body mismatch",
+    assertCallbackRedirect(
+      response,
+      "/auth/callback?error=auth_failed",
+      "Wrong browser cookie",
     );
     assert((await count("oauth_flow_states")) === 1, "Wrong browser consumed flow");
     assert((await count("sessions")) === 0, "Wrong browser created a session");
@@ -552,16 +574,12 @@ async function main(): Promise<void> {
     response = await request(callbackPath, {
       headers: { Cookie: `${OAUTH_BROWSER_COOKIE_NAME}=${browserToken}` },
     });
-    assert(response.status === 200, "Valid callback status mismatch");
-    const callbackBody = (await response.json()) as JsonBody;
-    const user = callbackBody.data?.user;
-    assert(user, "Missing callback user");
-    assert(user.email === "user@example.test", "Callback email mismatch");
-    assert(user.timezone === "Asia/Jakarta", "Callback timezone mismatch");
+    assertCallbackRedirect(response, "/auth/callback", "Valid callback");
+    const callbackBodyText = await response.text();
+    assert(callbackBodyText === "", "Valid callback returned a response body");
 
     const callbackCookies = response.headers.getSetCookie();
     const sessionToken = cookieValue(callbackCookies, SESSION_COOKIE_NAME);
-    assert(callbackBody.data?.token === sessionToken, "Callback token mismatch");
     sensitiveValues.push(sessionToken);
     assert(
       callbackCookies.some(
@@ -584,6 +602,16 @@ async function main(): Promise<void> {
         .map((cookie) => cookie.replace(/=([^;]*)/, "=<redacted>"))
         .join(" | ")}`,
     );
+    response = await request("/auth/me", {
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${sessionToken}` },
+    });
+    assert(response.status === 200, "Callback session restoration status mismatch");
+    const restoredBody = (await response.json()) as JsonBody;
+    const user = restoredBody.data?.user;
+    assert(user, "Missing restored callback user");
+    assert(user.email === "user@example.test", "Callback email mismatch");
+    assert(user.timezone === "Asia/Jakarta", "Callback timezone mismatch");
+
     expectEqual(tokenRequestCount, 1, "Valid callback token request count mismatch");
     assert(
       lastTokenForm?.get("grant_type") === "authorization_code",
@@ -639,15 +667,6 @@ async function main(): Promise<void> {
     assert(userRow.google_sub === "google-user-1", "User subject mismatch");
     assert(userRow.email === "user@example.test", "User email mismatch");
     assert(userRow.timezone === "Asia/Jakarta", "User timezone mismatch");
-
-    response = await request("/auth/me", {
-      headers: { Cookie: `${SESSION_COOKIE_NAME}=${sessionToken}` },
-    });
-    assert(response.status === 200, "Authenticated me status mismatch");
-    const meBody = (await response.json()) as JsonBody;
-    assert(meBody.data?.user?.id === user.id, "Authenticated user mismatch");
-    assert(meBody.data?.user?.email === user.email, "Authenticated email mismatch");
-    assert(meBody.data?.user?.timezone === "Asia/Jakarta", "Authenticated timezone mismatch");
 
     const patchTimezone = (
       body: string | undefined,
@@ -791,9 +810,11 @@ async function main(): Promise<void> {
     response = await request(callbackPath, {
       headers: { Cookie: `${OAUTH_BROWSER_COOKIE_NAME}=${browserToken}` },
     });
-    assert(response.status === 400, "Replay status mismatch");
-    const replayBody = (await response.json()) as JsonBody;
-    assert(replayBody.message === "Invalid OAuth state", "Replay body mismatch");
+    assertCallbackRedirect(
+      response,
+      "/auth/callback?error=auth_failed",
+      "Replay",
+    );
     assert((await count("sessions")) === 1, "Replay created a session");
     expectEqual(tokenRequestCount, 1, "Replay reached token endpoint");
 
@@ -801,11 +822,10 @@ async function main(): Promise<void> {
       "/auth/google/callback?code=test-code&state=unknown",
       { headers: { Cookie: `${OAUTH_BROWSER_COOKIE_NAME}=${browserToken}` } },
     );
-    assert(response.status === 400, "Unknown state status mismatch");
-    const unknownStateBody = (await response.json()) as JsonBody;
-    assert(
-      unknownStateBody.message === "Invalid OAuth state",
-      "Unknown state body mismatch",
+    assertCallbackRedirect(
+      response,
+      "/auth/callback?error=auth_failed",
+      "Unknown state",
     );
     assert((await count("sessions")) === 1, "Unknown state created a session");
     expectEqual(tokenRequestCount, 1, "Unknown state reached token endpoint");
@@ -852,11 +872,10 @@ async function main(): Promise<void> {
       `/auth/google/callback?code=test-code&state=${encodeURIComponent(secondState)}`,
       { headers: { Cookie: `${OAUTH_BROWSER_COOKIE_NAME}=${secondBrowserToken}` } },
     );
-    assert(response.status === 502, "Wrong nonce status mismatch");
-    const wrongNonceBody = (await response.json()) as JsonBody;
-    assert(
-      wrongNonceBody.message === "Google authentication failed",
-      "Wrong nonce body mismatch",
+    assertCallbackRedirect(
+      response,
+      "/auth/callback?error=auth_failed",
+      "Wrong nonce",
     );
     assert((await count("sessions")) === 1, "Wrong nonce created a session");
     assert((await count("users")) === 1, "Wrong nonce created a user");
@@ -908,11 +927,10 @@ async function main(): Promise<void> {
         },
       },
     );
-    assert(response.status === 502, "Bad signature status mismatch");
-    const badSignatureBody = (await response.json()) as JsonBody;
-    assert(
-      badSignatureBody.message === "Google authentication failed",
-      "Bad signature body mismatch",
+    assertCallbackRedirect(
+      response,
+      "/auth/callback?error=auth_failed",
+      "Bad signature",
     );
     assert((await count("sessions")) === 1, "Bad signature created a session");
     assert((await count("users")) === 1, "Bad signature created a user");
@@ -922,11 +940,10 @@ async function main(): Promise<void> {
     response = await request("/auth/google/callback?code=test-code", {
       headers: { Cookie: `${OAUTH_BROWSER_COOKIE_NAME}=${secondBrowserToken}` },
     });
-    assert(response.status === 400, "Missing state status mismatch");
-    const missingStateBody = (await response.json()) as JsonBody;
-    assert(
-      missingStateBody.message === "Invalid OAuth callback",
-      "Missing state body mismatch",
+    assertCallbackRedirect(
+      response,
+      "/auth/callback?error=auth_failed",
+      "Missing state",
     );
     assert(
       response.headers.getSetCookie().some(
@@ -978,11 +995,10 @@ async function main(): Promise<void> {
       `/auth/google/callback?code=status-201&state=${encodeURIComponent(statusState)}`,
       { headers: { Cookie: `${OAUTH_BROWSER_COOKIE_NAME}=${statusBrowserToken}` } },
     );
-    assert(response.status === 502, "Non-200 token status mismatch");
-    const statusBody = (await response.json()) as JsonBody;
-    assert(
-      statusBody.message === "Google authentication failed",
-      "Non-200 token body mismatch",
+    assertCallbackRedirect(
+      response,
+      "/auth/callback?error=auth_failed",
+      "Non-200 token",
     );
     assert((await count("sessions")) === 1, "Non-200 token created a session");
     assert((await count("users")) === 1, "Non-200 token created a user");
@@ -1085,13 +1101,11 @@ async function main(): Promise<void> {
         },
       },
     );
-    assert(response.status === 200, "Re-authentication callback status mismatch");
-    const reauthBody = (await response.json()) as JsonBody;
-    const reauthUser = reauthBody.data?.user;
-    assert(reauthUser, "Missing re-authentication user");
-    assert(reauthUser.id === user.id, "Re-authentication created a different user");
-    assert(reauthUser.email === "reauth@example.test", "Re-authentication email update mismatch");
-    assert(reauthUser.timezone === "US/Eastern", "Re-authentication reset the custom timezone");
+    assertCallbackRedirect(
+      response,
+      "/auth/callback",
+      "Re-authentication callback",
+    );
     const reauthSessionToken = cookieValue(
       response.headers.getSetCookie(),
       SESSION_COOKIE_NAME,
@@ -1100,6 +1114,65 @@ async function main(): Promise<void> {
     expectEqual(await count("users"), 1, "Re-authentication user count mismatch");
     expectEqual(await count("sessions"), 1, "Re-authentication session count mismatch");
     expectEqual(await count("oauth_flow_states"), 0, "Re-authentication left an OAuth flow");
+
+    response = await request("/auth/me", {
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${reauthSessionToken}` },
+    });
+    assert(response.status === 200, "Re-authentication restoration status mismatch");
+    const reauthBody = (await response.json()) as JsonBody;
+    const reauthUser = reauthBody.data?.user;
+    assert(reauthUser, "Missing re-authentication user");
+    assert(reauthUser.id === user.id, "Re-authentication created a different user");
+    assert(reauthUser.email === "reauth@example.test", "Re-authentication email update mismatch");
+    assert(reauthUser.timezone === "US/Eastern", "Re-authentication reset the custom timezone");
+
+    response = await request("/auth/google");
+    assert(response.status === 200, "Known callback error start status mismatch");
+    const knownErrorStartBody = (await response.json()) as JsonBody;
+    const knownErrorAuthorizationUrl = knownErrorStartBody.data?.authorizationUrl;
+    assert(knownErrorAuthorizationUrl, "Missing known-error authorization URL");
+    const knownErrorState = new URL(knownErrorAuthorizationUrl).searchParams.get("state");
+    assert(knownErrorState, "Missing known-error OAuth state");
+    const knownErrorBrowserToken = cookieValue(
+      response.headers.getSetCookie(),
+      OAUTH_BROWSER_COOKIE_NAME,
+    );
+    sensitiveValues.push(knownErrorBrowserToken);
+    const previousClientId = env.GOOGLE_CLIENT_ID;
+    env.GOOGLE_CLIENT_ID = "";
+    try {
+      response = await request(
+        `/auth/google/callback?code=config-error&state=${encodeURIComponent(knownErrorState)}`,
+        {
+          headers: {
+            Cookie: `${OAUTH_BROWSER_COOKIE_NAME}=${knownErrorBrowserToken}`,
+          },
+        },
+      );
+      assert(response.status === 500, "Known callback error status mismatch");
+      assert(
+        response.headers.get("location") === null,
+        "Known callback error returned a redirect",
+      );
+      const knownErrorBody = (await response.json()) as JsonBody;
+      assert(
+        knownErrorBody.message === "OAuth is not configured",
+        "Known callback error message mismatch",
+      );
+      assert(knownErrorBody.data === null, "Known callback error data mismatch");
+      assert(
+        response.headers.getSetCookie().some(
+          (cookie) =>
+            cookie.startsWith(`${OAUTH_BROWSER_COOKIE_NAME}=`) &&
+            cookie.includes("; Max-Age=0;"),
+        ),
+        "Known callback error did not expire browser cookie",
+      );
+    } finally {
+      env.GOOGLE_CLIENT_ID = previousClientId;
+    }
+    expectEqual(await count("sessions"), 1, "Known callback error created a session");
+    expectEqual(await count("oauth_flow_states"), 0, "Known callback error left a flow");
 
     response = await request("/docs/openapi.json");
     assert(response.status === 200, "OpenAPI status mismatch");
@@ -1127,7 +1200,20 @@ async function main(): Promise<void> {
       document.paths?.["/auth/logout"] as Operation | undefined
     )?.post;
     assertJsonResponses(startOperation, ["200", "500"], "Start docs");
-    assertJsonResponses(callbackOperation, ["200", "400", "500", "502"], "Callback docs");
+    assertJsonResponses(callbackOperation, ["500"], "Callback docs");
+    const callbackRedirect = callbackOperation?.responses?.["303"];
+    assert(callbackRedirect, "Callback docs missing 303 response");
+    assert(
+      JSON.stringify(callbackRedirect.headers?.Location?.schema?.enum) ===
+        JSON.stringify(["/auth/callback", "/auth/callback?error=auth_failed"]),
+      "Callback docs Location mismatch",
+    );
+    for (const status of ["200", "400", "502"]) {
+      assert(
+        callbackOperation?.responses?.[status] === undefined,
+        `Callback docs retained old ${status} response`,
+      );
+    }
     assertJsonResponses(meOperation, ["200", "401", "500"], "Me docs");
     assertJsonResponses(mePatchOperation, ["200", "400", "401", "500"], "Me PATCH docs");
     assertJsonResponses(logoutOperation, ["200", "401", "500"], "Logout docs");
@@ -1159,21 +1245,6 @@ async function main(): Promise<void> {
       startSchema?.properties?.data?.required?.includes("authorizationUrl"),
       "Start schema missing authorizationUrl",
     );
-    const callbackSchema = callbackOperation?.responses?.["200"]?.content?.[
-      "application/json"
-    ]?.schema;
-    assert(callbackSchema?.required?.includes("code"), "Callback schema missing code");
-    assert(callbackSchema?.required?.includes("message"), "Callback schema missing message");
-    assert(callbackSchema?.required?.includes("data"), "Callback schema missing data");
-    assert(
-      callbackSchema?.properties?.data?.required?.includes("user"),
-      "Callback schema missing user",
-    );
-    assert(
-      callbackSchema?.properties?.data?.required?.includes("token"),
-      "Callback schema missing token",
-    );
-
     const meSchema = meOperation?.responses?.["200"]?.content?.[
       "application/json"
     ]?.schema;
@@ -1199,17 +1270,14 @@ async function main(): Promise<void> {
     assert(cookieAuth.type === "apiKey", "Cookie scheme type mismatch");
     assert(cookieAuth.in === "cookie", "Cookie scheme location mismatch");
     assert(cookieAuth.name === SESSION_COOKIE_NAME, "Cookie scheme name mismatch");
-    for (const { pathname, text } of authBodies) {
+    for (const { pathname, text, location } of authBodies) {
       for (const value of sensitiveValues) {
         assert(value.length > 0, "Empty sensitive value registered");
-        // The callback intentionally returns its session token in JSON.
-        if (
-          pathname === "/auth/google/callback" &&
-          (value === sessionToken || value === reauthSessionToken)
-        ) {
-          continue;
-        }
         assert(!text.includes(value), `Sensitive value leaked in ${pathname}`);
+        assert(
+          !location || !location.includes(value),
+          `Sensitive value leaked in ${pathname} Location`,
+        );
       }
     }
   } finally {

@@ -1,6 +1,5 @@
 import { getCookie, setCookie } from "hono/cookie";
 import type { Context } from "hono";
-import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { StatusCodes } from "http-status-codes";
 import type { AppEnv } from "../../types/app-env.types";
 import { AuthError } from "../../libs/auth.lib";
@@ -50,43 +49,39 @@ export class AuthController {
 
   async callback(c: Context<AppEnv>): Promise<Response> {
     let secure = false;
-    let status: ContentfulStatusCode = StatusCodes.INTERNAL_SERVER_ERROR;
-    let message = "Internal Server Error";
-    let data: unknown = null;
+    let location = "/auth/callback?error=auth_failed";
+    let knownError: AuthError | null = null;
 
     try {
       secure = new URL(c.req.url).protocol === "https:";
       const parsed = callbackQuerySchema.safeParse(c.req.query());
       if (!parsed.success) {
-        status = StatusCodes.BAD_REQUEST;
-        message = "Invalid OAuth callback";
-        data = { issues: parsed.error.issues };
-      } else {
-        const result = await this.authService.callback(c.env, {
-          code: parsed.data.code,
-          state: parsed.data.state,
-          browserToken: getCookie(c, OAUTH_BROWSER_COOKIE_NAME),
-        });
-        setCookie(c, SESSION_COOKIE_NAME, result.sessionToken, {
-          httpOnly: true,
-          sameSite: "Lax",
-          secure,
-          path: "/",
-          maxAge: SESSION_TTL_SECONDS,
-        });
-        status = StatusCodes.OK;
-        message = "Authenticated";
-        data = { user: result.user, token: result.sessionToken };
+        throw new AuthError(
+          StatusCodes.BAD_REQUEST,
+          "Invalid OAuth callback",
+        );
       }
+
+      const result = await this.authService.callback(c.env, {
+        code: parsed.data.code,
+        state: parsed.data.state,
+        browserToken: getCookie(c, OAUTH_BROWSER_COOKIE_NAME),
+      });
+      setCookie(c, SESSION_COOKIE_NAME, result.sessionToken, {
+        httpOnly: true,
+        sameSite: "Lax",
+        secure,
+        path: "/",
+        maxAge: SESSION_TTL_SECONDS,
+      });
+      location = "/auth/callback";
     } catch (error) {
       if (error instanceof AuthError) {
         logRequestError(c, error);
-        status = error.status;
-        message = error.message;
+        knownError = error;
       } else {
         throw error;
       }
-      data = null;
     } finally {
       setCookie(c, OAUTH_BROWSER_COOKIE_NAME, "", {
         httpOnly: true,
@@ -97,7 +92,14 @@ export class AuthController {
       });
     }
 
-    return apiResponse(c, status, message, data);
+    if (
+      knownError &&
+      knownError.status >= StatusCodes.INTERNAL_SERVER_ERROR &&
+      knownError.status !== StatusCodes.BAD_GATEWAY
+    ) {
+      return apiResponse(c, knownError.status, knownError.message, null);
+    }
+    return c.redirect(location, StatusCodes.SEE_OTHER);
   }
 
   me(c: Context<AppEnv>): Response {

@@ -49,6 +49,11 @@ export class TransactionsController {
         { reason: "category_kind_mismatch" },
       );
     }
+    if (error.code === "invalid_transaction_kind") {
+      return apiResponse(c, StatusCodes.BAD_REQUEST, "Invalid transaction kind", {
+        reason: "invalid_transaction_kind",
+      });
+    }
     return apiResponse(c, StatusCodes.NOT_FOUND, "Transaction not found", {
       reason: "transaction_not_found",
     });

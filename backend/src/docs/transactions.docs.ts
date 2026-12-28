@@ -98,9 +98,11 @@ const createTransactionRequestSchema = {
 const updateTransactionRequestSchema = {
   type: "object",
   minProperties: 1,
+  description:
+    "Manual rows accept income/expense only. Gmail rows also accept transfer; transfer requires a null category.",
   properties: {
     categoryId: categoryIdSchema,
-    kind: manualTransactionKindSchema,
+    kind: transactionKindSchema,
     amount: amountSchema,
     currency: currencySchema,
     merchant: merchantSchema,
@@ -129,6 +131,16 @@ const transactionListDataSchema = {
   },
 } satisfies SchemaObject;
 
+const transactionErrorReasonSchema = {
+  type: "string",
+  enum: [
+    "transaction_not_found",
+    "transaction_read_only",
+    "invalid_category",
+    "category_kind_mismatch",
+  ],
+} satisfies SchemaObject;
+
 const transactionErrorDataSchema = {
   ...errorDataSchema,
   properties: {
@@ -136,13 +148,19 @@ const transactionErrorDataSchema = {
       type: "array",
       items: { type: "object" },
     },
+    reason: transactionErrorReasonSchema,
+  },
+} satisfies SchemaObject;
+
+const updateTransactionErrorDataSchema = {
+  ...transactionErrorDataSchema,
+  properties: {
+    ...transactionErrorDataSchema.properties,
     reason: {
-      type: "string",
+      ...transactionErrorReasonSchema,
       enum: [
-        "transaction_not_found",
-        "transaction_read_only",
-        "invalid_category",
-        "category_kind_mismatch",
+        ...transactionErrorReasonSchema.enum,
+        "invalid_transaction_kind",
       ],
     },
   },
@@ -156,6 +174,9 @@ const deleteTransactionResponseSchema = responseEnvelopeSchema({
   type: "null",
 });
 const errorResponseSchema = responseEnvelopeSchema(transactionErrorDataSchema);
+const updateErrorResponseSchema = responseEnvelopeSchema(
+  updateTransactionErrorDataSchema,
+);
 
 const json = (schema: SchemaObject) => ({
   "application/json": { schema },
@@ -188,7 +209,7 @@ const monthParameter = {
   required: false,
   schema: { type: "string", pattern: "^\\d{4}-(0[1-9]|1[0-2])$" },
   description:
-    "Exact calendar month in the authenticated user's IANA timezone, YYYY-MM format. Mutually exclusive with date.",
+    "Exact calendar month in the authenticated user's IANA timezone, YYYY-MM format. Combines with date when both are provided.",
 } satisfies ParameterObject;
 
 const dateParameter = {
@@ -201,7 +222,7 @@ const dateParameter = {
     pattern: "^\\d{4}-\\d{2}-\\d{2}$",
   },
   description:
-    "Single calendar day in the authenticated user's IANA timezone, YYYY-MM-DD format. Mutually exclusive with month.",
+    "Single calendar day in the authenticated user's IANA timezone, YYYY-MM-DD format. Combines with month when both are provided.",
 } satisfies ParameterObject;
 
 export const transactionsDocs = {
@@ -298,7 +319,7 @@ export const transactionsDocs = {
       patch: {
         tags: ["transactions"],
         operationId: "updateTransaction",
-        summary: "Update a manual transaction",
+        summary: "Update a manual or Gmail transaction",
         security: [{ cookieAuth: [] }],
         parameters: [transactionIdParameter],
         requestBody: {
@@ -311,21 +332,21 @@ export const transactionsDocs = {
             content: json(transactionResponseSchema),
           },
           "400": {
-            description: "Invalid transaction ID, body, or category.",
-            content: json(errorResponseSchema),
+            description: "Invalid transaction ID, body, kind, or category.",
+            content: json(updateErrorResponseSchema),
           },
           "401": {
             description: "Missing, invalid, or expired session.",
-            content: json(errorResponseSchema),
+            content: json(updateErrorResponseSchema),
           },
           "404": {
             description: "Transaction not found.",
-            content: json(errorResponseSchema),
+            content: json(updateErrorResponseSchema),
           },
           "409": {
             description:
-              "Transaction is read-only because it has a gmail or scheduled origin.",
-            content: json(errorResponseSchema),
+              "Transaction is read-only because it has a scheduled origin.",
+            content: json(updateErrorResponseSchema),
           },
           "500": {
             description: "Unexpected error.",
@@ -336,7 +357,7 @@ export const transactionsDocs = {
       delete: {
         tags: ["transactions"],
         operationId: "deleteTransaction",
-        summary: "Soft-delete a manual transaction",
+        summary: "Soft-delete a manual or Gmail transaction",
         security: [{ cookieAuth: [] }],
         parameters: [transactionIdParameter],
         responses: {
@@ -358,7 +379,7 @@ export const transactionsDocs = {
           },
           "409": {
             description:
-              "Transaction is read-only because it has a gmail or scheduled origin.",
+              "Transaction is read-only because it has a scheduled origin.",
             content: json(errorResponseSchema),
           },
           "500": {
