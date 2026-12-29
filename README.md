@@ -1,8 +1,6 @@
 # K.A.S
 
-**K.A.S** stands for **KAS Analyzes Spending**. The initials **K**, **A**, and **S** spell KAS, so the expansion repeats the name. It is a recursive acronym.
-
-K.A.S is a personal finance tracker for Indonesia. It brings manual transactions and supported bank notification emails into one place, then turns them into balances, cash-flow views, schedules, and reports.
+**K.A.S** stands for **KAS Analyzes Spending**.
 
 **Live app:** [https://kas.hmdnu.my.id](https://kas.hmdnu.my.id)
 
@@ -43,30 +41,30 @@ API responses use a consistent `{ code, message, data }` envelope. Frontend requ
 
 ## Tech stack
 
-| Layer | Tools |
-| --- | --- |
-| Frontend | React 19, TypeScript, Vite, TanStack Router, TanStack Query |
-| Forms and validation | React Hook Form, Zod |
-| Styling | Tailwind CSS, shadcn/ui, lucide-react |
-| Charts | Recharts |
-| Backend | Hono on Cloudflare Workers |
-| Database | Cloudflare D1, SQLite, Drizzle ORM |
-| API documentation | OpenAPI and Scalar |
-| Testing | Vitest, Testing Library, backend integration scripts |
-| Tooling | Bun, oxlint, Wrangler, GitHub Actions |
+| Layer                | Tools                                                       |
+| -------------------- | ----------------------------------------------------------- |
+| Frontend             | React 19, TypeScript, Vite, TanStack Router, TanStack Query |
+| Forms and validation | React Hook Form, Zod                                        |
+| Styling              | Tailwind CSS, shadcn/ui, lucide-react                       |
+| Charts               | Recharts                                                    |
+| Backend              | Hono on Cloudflare Workers                                  |
+| Database             | Cloudflare D1, SQLite, Drizzle ORM                          |
+| API documentation    | OpenAPI and Scalar                                          |
+| Testing              | Vitest, Testing Library, backend integration scripts        |
+| Tooling              | Bun, oxlint, Wrangler, GitHub Actions                       |
 
 ## Project structure
 
-| Path | Purpose |
-| --- | --- |
-| `frontend/` | React SPA, routes, feature modules, components, and browser tests |
-| `frontend/src/features/` | Auth, dashboard, transactions, categories, schedules, analytics, Gmail, balances, and settings |
-| `frontend/src/lib/api-types.ts` | Generated OpenAPI contracts; do not edit by hand |
-| `backend/` | Hono Worker, API modules, services, and Worker entrypoint |
-| `backend/database/` | Drizzle schemas, D1 client, and migrations |
-| `backend/test/` | Backend and deployment integration scripts |
-| `backend/docs/parser-plugins.md` | Guide for adding email parser plugins |
-| `.github/workflows/ci-cd.yml` | Verification and production deployment pipeline |
+| Path                             | Purpose                                                                                        |
+| -------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `frontend/`                      | React SPA, routes, feature modules, components, and browser tests                              |
+| `frontend/src/features/`         | Auth, dashboard, transactions, categories, schedules, analytics, Gmail, balances, and settings |
+| `frontend/src/lib/api-types.ts`  | Generated OpenAPI contracts; do not edit by hand                                               |
+| `backend/`                       | Hono Worker, API modules, services, and Worker entrypoint                                      |
+| `backend/database/`              | Drizzle schemas, D1 client, and migrations                                                     |
+| `backend/test/`                  | Backend and deployment integration scripts                                                     |
+| `backend/docs/parser-plugins.md` | Guide for adding email parser plugins                                                          |
+| `.github/workflows/ci-cd.yml`    | Verification and production deployment pipeline                                                |
 
 ## Getting started
 
@@ -101,14 +99,14 @@ cp .dev.vars.example .dev.vars
 
 Edit both files. Do not commit `.env`, `.dev.vars`, client secrets, app passwords, or encryption keys.
 
-| Variable | Purpose |
-| --- | --- |
-| `API_BASE_URL` | Frontend API origin and Vite proxy target. Use `http://localhost:8787` locally. Leave it empty for same-origin production requests. |
-| `GOOGLE_CLIENT_ID` | Google OAuth web client ID. |
-| `GOOGLE_CLIENT_SECRET` | Google OAuth web client secret. Keep it server-side. |
-| `GOOGLE_REDIRECT_URI` | Google callback URL. The local example uses `http://localhost:5173/auth/google/callback`. |
-| `FRONTEND_ORIGIN` | SPA origin used after authentication. Use `http://localhost:5173` locally. |
-| `GMAIL_TOKEN_ENCRYPTION_KEY` | Base64-encoded 32-byte key used to encrypt Gmail app passwords and raw email content. |
+| Variable                     | Purpose                                                                                                                             |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `API_BASE_URL`               | Frontend API origin and Vite proxy target. Use `http://localhost:8787` locally. Leave it empty for same-origin production requests. |
+| `GOOGLE_CLIENT_ID`           | Google OAuth web client ID.                                                                                                         |
+| `GOOGLE_CLIENT_SECRET`       | Google OAuth web client secret. Keep it server-side.                                                                                |
+| `GOOGLE_REDIRECT_URI`        | Google callback URL. The local example uses `http://localhost:5173/auth/google/callback`.                                           |
+| `FRONTEND_ORIGIN`            | SPA origin used after authentication. Use `http://localhost:5173` locally.                                                          |
+| `GMAIL_TOKEN_ENCRYPTION_KEY` | Base64-encoded 32-byte key used to encrypt Gmail app passwords and raw email content.                                               |
 
 Register the exact local callback URI in Google Cloud Console. For the current production deployment, the callback is `https://kas.hmdnu.my.id/auth/google/callback` and the frontend origin is `https://kas.hmdnu.my.id`.
 
@@ -160,18 +158,18 @@ The command writes `frontend/src/lib/api-types.ts`. Review the generated diff in
 
 ## Development commands
 
-| Task | Command |
-| --- | --- |
-| Frontend dev server | `cd frontend && bun run dev` |
-| Backend dev server | `cd backend && bun run dev` |
-| Frontend typecheck | `cd frontend && bun run typecheck` |
-| Frontend lint | `cd frontend && bun run lint` |
-| Frontend tests | `cd frontend && bun run test` |
-| Frontend production build | `cd frontend && bun run build` |
-| Backend typecheck | `cd backend && bun run typecheck` |
-| Generate a migration | `cd backend && bun run db:generate` |
-| Apply local migrations | `cd backend && bun run db:migrate:local` |
-| Apply remote migrations | `cd backend && bun run db:migrate:remote` |
+| Task                      | Command                                   |
+| ------------------------- | ----------------------------------------- |
+| Frontend dev server       | `cd frontend && bun run dev`              |
+| Backend dev server        | `cd backend && bun run dev`               |
+| Frontend typecheck        | `cd frontend && bun run typecheck`        |
+| Frontend lint             | `cd frontend && bun run lint`             |
+| Frontend tests            | `cd frontend && bun run test`             |
+| Frontend production build | `cd frontend && bun run build`            |
+| Backend typecheck         | `cd backend && bun run typecheck`         |
+| Generate a migration      | `cd backend && bun run db:generate`       |
+| Apply local migrations    | `cd backend && bun run db:migrate:local`  |
+| Apply remote migrations   | `cd backend && bun run db:migrate:remote` |
 
 Run the backend integration scripts after building the frontend, because the deployment integration test reads `frontend/dist/index.html`:
 
