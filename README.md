@@ -2,8 +2,6 @@
 
 **K.A.S** stands for **KAS Analyzes Spending**.
 
-**Live app:** [https://kas.hmdnu.my.id](https://kas.hmdnu.my.id)
-
 K.A.S does not move money or connect directly to a bank account. It records financial activity and reads supported notification emails through a separate, read-only Gmail connection.
 
 ## What it does
