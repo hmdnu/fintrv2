@@ -76,7 +76,7 @@ export default function AuthCallbackPage() {
       <main className="flex min-h-svh items-center justify-center bg-background px-4 py-10">
         <Card className="w-full max-w-[400px]">
           <CardHeader className="gap-2">
-            <span className="text-2xl font-semibold tracking-tight">KAS</span>
+            <span className="text-2xl font-semibold tracking-tight">K.A.S</span>
             <p className="text-sm text-muted-foreground">
               We could not finish signing you in.
             </p>
@@ -111,7 +111,7 @@ export default function AuthCallbackPage() {
     >
       <Card className="w-full max-w-[400px]">
         <CardHeader className="gap-2">
-          <span className="text-2xl font-semibold tracking-tight">KAS</span>
+          <span className="text-2xl font-semibold tracking-tight">K.A.S</span>
           <Skeleton className="h-4 w-2/3" />
         </CardHeader>
         <CardContent>

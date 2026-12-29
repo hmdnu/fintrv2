@@ -57,7 +57,7 @@ export default function LoginPage() {
       >
         <Card className="w-full max-w-[400px]">
           <CardHeader className="gap-2">
-            <span className="text-2xl font-semibold tracking-tight">KAS</span>
+            <span className="text-2xl font-semibold tracking-tight">K.A.S</span>
             <Skeleton className="h-4 w-3/4" />
           </CardHeader>
           <CardContent>
@@ -76,7 +76,7 @@ export default function LoginPage() {
     <main className="flex min-h-svh items-center justify-center bg-background px-4 py-10">
       <Card className="w-full max-w-[400px]">
         <CardHeader className="gap-2">
-          <span className="text-2xl font-semibold tracking-tight">KAS</span>
+          <span className="text-2xl font-semibold tracking-tight">K.A.S</span>
           <p className="text-sm text-muted-foreground">
             Track your income and spending in one place.
           </p>

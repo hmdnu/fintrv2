@@ -144,7 +144,7 @@ export function AppShell({ user }: { user: PublicUser }) {
       {isDesktop ? (
         <aside className="fixed inset-y-0 left-0 z-30 flex w-60 flex-col border-r border-border bg-sidebar">
           <div className="flex h-16 items-center px-6 text-lg font-semibold tracking-tight">
-            KAS
+            K.A.S
           </div>
           <nav
             aria-label="Main navigation"
@@ -176,7 +176,7 @@ export function AppShell({ user }: { user: PublicUser }) {
         </aside>
       ) : (
         <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-2 border-b border-border bg-background px-4">
-          <span className="text-base font-semibold tracking-tight">KAS</span>
+          <span className="text-base font-semibold tracking-tight">K.A.S</span>
           <div className="min-w-0 max-w-[60vw]">
             <UserMenu user={user} />
           </div>

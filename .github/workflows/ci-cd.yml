@@ -99,7 +99,7 @@ jobs:
         working-directory: frontend
         run: bun run build
 
-      # Required reviewers on the production environment approve main-branch releases.
+      # Production deploys after the Verify job passes.
       # Review and run D1 migrations separately with bun run db:migrate:remote.
       - name: Deploy Worker
         working-directory: backend

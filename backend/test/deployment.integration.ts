@@ -180,8 +180,8 @@ async function main(): Promise<void> {
 
     stage = "frontend-brand";
     assert(
-      INDEX_HTML.includes("<title>KAS</title>"),
-      "frontend index missing KAS title",
+      INDEX_HTML.includes("<title>K.A.S</title>"),
+      "frontend index missing K.A.S title",
     );
 
     stage = "root-json";
@@ -254,7 +254,7 @@ async function main(): Promise<void> {
       "docs HTML content type",
     );
     const docsBody = await docsHtml.text();
-    assert(docsBody.includes("KAS API"), "docs HTML missing API title");
+    assert(docsBody.includes("K.A.S API"), "docs HTML missing API title");
     assert(
       docsBody.includes("/docs/openapi.json"),
       "docs HTML missing document path",

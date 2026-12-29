@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-KAS frontend is a React SPA for personal finance tracking. The current vertical slice implements Google login/callback, cookie-session restoration and guards, a responsive authenticated shell, Dashboard summaries/chart/recent transactions, and manual transaction create.
+K.A.S frontend is a React SPA for personal finance tracking. The current vertical slice implements Google login/callback, cookie-session restoration and guards, a responsive authenticated shell, Dashboard summaries/chart/recent transactions, and manual transaction create.
 
 Internal `fintr` storage, event, and package identifiers remain unchanged for compatibility.
 
@@ -90,7 +90,7 @@ The `@/*` alias maps to `./src/*` in `vite.config.ts:9`, `tsconfig.app.json:21`,
 
 | File | Role |
 |---|---|
-| `index.html:1` | HTML entry, KAS title, and root element |
+| `index.html:1` | HTML entry, K.A.S title, and root element |
 | `src/main.tsx:1` | React mount, `StrictMode`, and CSS import |
 | `src/App.tsx:1` | Providers, toaster, and unauthorized listener |
 | `src/app/router.tsx:1` | Lazy public/protected routes and router registration |

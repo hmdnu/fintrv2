@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-KAS is a personal finance tracker for Indonesia. This backend targets a Cloudflare Workers REST API with Hono, D1, and Drizzle.
+K.A.S is a personal finance tracker for Indonesia. This backend targets a Cloudflare Workers REST API with Hono, D1, and Drizzle.
 
 Internal Worker, D1, cookie, and service identifiers retain their existing `fintr` names for compatibility.
 

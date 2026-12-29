@@ -65,7 +65,7 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
     "/docs",
     Scalar.serve<AppEnv>({
       document: OPENAPI_DOCUMENT,
-      pageTitle: "KAS API",
+      pageTitle: "K.A.S API",
     }),
   );
 
