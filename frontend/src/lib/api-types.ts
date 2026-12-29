@@ -11,7 +11,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get scaffold status */
+        /** Get scaffold status or the frontend shell */
         get: operations["getSystemStatus"];
         put?: never;
         post?: never;
@@ -317,7 +317,7 @@ export interface paths {
         delete: operations["deleteTransaction"];
         options?: never;
         head?: never;
-        /** Update a manual or Gmail transaction */
+        /** Update a manual, Gmail, or scheduled income transaction */
         patch: operations["updateTransaction"];
         trace?: never;
     };
@@ -393,7 +393,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Scaffold is running. */
+            /** @description JSON requests receive the service health envelope. Browser HTML navigations receive the frontend index.html. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -409,6 +409,7 @@ export interface operations {
                             status: string;
                         };
                     };
+                    "text/html": string;
                 };
             };
         };
@@ -523,6 +524,8 @@ export interface operations {
             /** @description Authenticated user. */
             200: {
                 headers: {
+                    /** @description Present when this authenticated request renews the session. The cookie keeps the same token and uses HttpOnly, SameSite=Lax, Path=/, Max-Age=3600, and Secure on HTTPS. */
+                    "Set-Cookie"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -595,6 +598,8 @@ export interface operations {
             /** @description Timezone updated. */
             200: {
                 headers: {
+                    /** @description Present when this authenticated request renews the session. The cookie keeps the same token and uses HttpOnly, SameSite=Lax, Path=/, Max-Age=3600, and Secure on HTTPS. */
+                    "Set-Cookie"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -671,7 +676,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Session revoked and cookie expired. */
+            /** @description Session revoked and cookie expired. Logout does not renew the session. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -3230,7 +3235,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description Invalid transaction ID, body, kind, or category. */
+            /** @description Invalid transaction ID, body, kind, or category. Scheduled occurrences must remain income. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -3284,7 +3289,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description Transaction is read-only because it has a scheduled origin. */
+            /** @description Transaction is read-only for this origin. */
             409: {
                 headers: {
                     [name: string]: unknown;

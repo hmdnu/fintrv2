@@ -130,8 +130,8 @@ The Transactions page contains:
 - A month filter or a single-date filter. These filters are mutually exclusive.
 - A transaction table on desktop and transaction cards on small screens.
 - Date, merchant, category, origin, and signed amount columns.
-- Create, edit, and delete actions for manual transactions.
-- Read-only rows for Gmail and scheduled transactions.
+- Create, edit, and delete actions for manual and Gmail transactions. Scheduled income transactions support edit only.
+- Scheduled income rows support edit but not delete. Gmail rows support edit and delete actions.
 - A Load more action using `limit` and `offset`.
 
 Do not show total page counts. The current API does not return a total count.
@@ -157,7 +157,7 @@ Validate with Zod and React Hook Form. Disable submit while pending. Show field 
 
 After a successful mutation, close the form, show a toast, and invalidate transactions, balances, cashflow, and reports.
 
-Require confirmation before deletion. Imported and scheduled transactions must not expose edit or delete actions.
+Require confirmation before deletion. Manual and Gmail transactions support edit and delete actions. Scheduled income transactions support edit only; changes apply to the posted occurrence, not the schedule template or future occurrences. Later Gmail syncs must preserve locally edited or deleted rows.
 
 ### Categories
 
@@ -344,7 +344,7 @@ The MVP is accepted when:
 - Gmail status and last successful sync match the backend contract.
 - A user can set a timezone and starter balance.
 - A user can create, edit, and delete a manual transaction.
-- Gmail and scheduled transactions remain read-only.
+- Scheduled income transactions support occurrence edits but not deletion. Gmail transactions support edit and delete actions without later syncs overwriting or restoring them.
 - Category duplicate and in-use errors are understandable.
 - A user can manage scheduled income and understands the short-month rule.
 - Analytics rejects invalid and over-366-day ranges.

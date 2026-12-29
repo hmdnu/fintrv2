@@ -1,3 +1,6 @@
+# Local development values. Replace every placeholder before remote use.
+# Remote callback: https://<worker-host>/auth/google/callback
+# Remote frontend origin: https://<worker-host>
 GOOGLE_CLIENT_ID="your-google-client-id"
 GOOGLE_CLIENT_SECRET="your-google-client-secret"
 GOOGLE_REDIRECT_URI="http://localhost:5173/auth/google/callback"

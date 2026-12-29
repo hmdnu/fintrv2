@@ -10,9 +10,10 @@ For the planned BCA Gmail import, `../bca-expense.eml` is the expense email exam
 
 ## Architecture & Data Flow
 
-- `src/index.ts` is the sole Worker entrypoint. It default-exports `createApp()`.
+- `src/index.ts` is the sole Worker entrypoint. It exports fetch and scheduled handlers, routes API requests to Hono, and sends frontend requests to the assets binding.
 - `src/app.ts` is the composition root. It constructs `AppModule`, registers middleware and error handlers, and mounts Scalar.
 - `src/app.module.ts` constructs feature modules and registers their endpoints plus the root health route.
+- `src/libs/spa.lib.ts` separates JSON API requests from HTML navigations and serves the SPA `index.html` fallback through `ASSETS`.
 - `src/modules/gmail/services/gmail-fetch-lock.service.ts` serializes scheduled Gmail fetches with a singleton D1 lease. Abandoned leases expire after 16 minutes.
 - `src/modules/gmail/parsers/` contains compile-time email parser plugins and their shared contract. Gmail owns transport and persistence. See the [parser plugin guide](docs/parser-plugins.md) before adding a bank or e-wallet parser.
 - `src/docs/index.ts` composes a static OpenAPI 3.1 document. Scalar serves `/docs` and `/docs/openapi.json`; routes do not generate the document.
@@ -45,9 +46,10 @@ Run from `backend/`.
 | Generate a migration | `bun run db:generate` |
 | Apply local migrations | `bun run db:migrate:local` |
 | Apply remote migrations | `bun run db:migrate:remote` |
+| Validate deployment bundle | `bunx wrangler deploy --dry-run` |
 | Deploy | `bun run deploy` |
 
-No build, test, lint, or format script exists. Typecheck uses `tsc --noEmit`. Remote migration and deploy require a real D1 ID and Cloudflare authentication.
+No build, test, lint, or format script exists. Typecheck uses `tsc --noEmit`. Run `bun run build` in `../frontend` before deployment so `../frontend/dist` is current. Remote migration and deploy require a real D1 ID, production bindings, and Cloudflare authentication.
 
 ## Code Conventions & Common Patterns
 
@@ -69,7 +71,7 @@ No build, test, lint, or format script exists. Typecheck uses `tsc --noEmit`. Re
 
 | Path | Role |
 |---|---|
-| `src/index.ts` | Worker entrypoint. |
+| `src/index.ts` | Worker fetch, asset routing, and scheduled entrypoints. |
 | `src/app.ts` | Composition root, middleware, error handlers, and Scalar mount. |
 | `src/app.module.ts` | Feature module construction and endpoint registration. |
 | `src/modules/gmail/services/gmail-fetch-lock.service.ts` | Atomic D1 lease for scheduled Gmail fetches. |
@@ -79,11 +81,12 @@ No build, test, lint, or format script exists. Typecheck uses `tsc --noEmit`. Re
 | `src/modules/auth/auth.dto.ts` | Auth Zod DTO schemas and inferred types. |
 | `src/constants/auth.constants.ts` | Shared auth endpoints, cookie names, and TTL constants. |
 | `src/libs/response.lib.ts` | Shared `{ code, message, data }` response envelope helper. |
+| `src/libs/spa.lib.ts` | API detection, static asset forwarding, and SPA fallback. |
 | `src/types/app-env.types.ts` | Worker binding and request environment types. |
 | `src/docs/index.ts` | OpenAPI document composition. |
 | `database/client.ts` | Typed D1 client factory and schema registration. |
 | `database/database-config.ts` | Drizzle Kit schema and migration paths. |
-| `wrangler.jsonc` | Worker entrypoint, compatibility date, and D1 binding. |
+| `wrangler.jsonc` | Worker entrypoint, frontend assets, compatibility date, and D1 binding. |
 | `package.json` | Exact dependency pins and available scripts. |
 | `tsconfig.json` | Strict, no-emit TypeScript configuration. |
 | `../prd.md` | Product scope and planned features, not proof of current behavior. |
@@ -102,12 +105,14 @@ No build, test, lint, or format script exists. Typecheck uses `tsc --noEmit`. Re
 
 ## Testing & QA
 
-Integration coverage lives in `test/auth.integration.ts`; run it with `bun test/auth.integration.ts`. Current QA also includes typecheck and HTTP smoke checks. Parser changes must follow the [parser plugin guide](docs/parser-plugins.md) and include synthetic redacted tests.
+Integration coverage includes `test/auth.integration.ts` and `test/deployment.integration.ts`; run them with `bun test/auth.integration.ts` and `bun test/deployment.integration.ts`. Current QA also includes typecheck and HTTP smoke checks. Parser changes must follow the [parser plugin guide](docs/parser-plugins.md) and include synthetic redacted tests.
 
 With the local Worker running on port 8787:
 
 | Check | Expected result |
 |---|---|
 | `bun run typecheck` | Exit code 0. |
+| `bun test/deployment.integration.ts` | API, asset, and SPA routing checks pass. |
 | `curl -fsS http://127.0.0.1:8787/` | `{"code":200,"message":"Service is healthy","data":{"name":"fintrv2-backend","status":"ok"}}` |
+| `curl -fsS -H 'Accept: text/html' http://127.0.0.1:8787/` | Frontend `index.html`. |
 | `curl -fsS http://127.0.0.1:8787/docs/openapi.json` | OpenAPI 3.1 JSON containing `/` and `/auth/google`. |

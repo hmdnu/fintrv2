@@ -6,6 +6,7 @@ import {
 import type { AppEnv } from "./types/app-env.types";
 import { ImapClientService } from "./modules/gmail/services/imap-client.service";
 import { connectImapSocket } from "./modules/gmail/services/imap-socket.service";
+import { isApiRequest, serveFrontend } from "./libs/spa.lib";
 
 const imapClient = new ImapClientService(connectImapSocket);
 const app = createApp({ imapClient });
@@ -18,7 +19,10 @@ export default {
     env: AppEnv["Bindings"],
     ctx: ExecutionContext,
   ): Promise<Response> {
-    return app.fetch(request, env, ctx);
+    if (isApiRequest(request)) {
+      return app.fetch(request, env, ctx);
+    }
+    return serveFrontend(request, env.ASSETS);
   },
   scheduled(
     _controller: ScheduledController,

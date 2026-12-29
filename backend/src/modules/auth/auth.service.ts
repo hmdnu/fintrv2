@@ -8,7 +8,11 @@ import {
 } from "../../libs/auth.lib";
 import { GoogleOAuthService } from "./services/google-oauth.service";
 import { OAuthFlowService } from "./services/oauth-flow.service";
-import { SessionService } from "./services/session.service";
+import {
+  SessionService,
+  type AuthenticateSessionOptions,
+  type AuthenticatedSession,
+} from "./services/session.service";
 import { UserService } from "./services/user.service";
 
 export class AuthService {
@@ -76,8 +80,9 @@ export class AuthService {
   async authenticate(
     bindings: AuthBindings,
     token: string,
-  ): Promise<PublicUser | null> {
-    return this.sessions.authenticate(bindings, token);
+    options: AuthenticateSessionOptions = {},
+  ): Promise<AuthenticatedSession | null> {
+    return this.sessions.authenticate(bindings, token, options);
   }
 
   async updateTimezone(

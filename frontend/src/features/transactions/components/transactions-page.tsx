@@ -16,9 +16,11 @@ import { categoriesQueryOptions } from "@/features/categories/api";
 import {
   deleteTransaction,
   fetchTransactions,
+  isDeletableTransaction,
   isEditableTransaction,
   TRANSACTION_PAGE_SIZE,
   transactionsKeys,
+  type DeletableTransaction,
   type EditableTransaction,
   type Transaction,
 } from "../api";
@@ -38,7 +40,7 @@ type TransactionsViewProps = {
 
 function getDefaultFilters(timezone: string) {
   const date = currentLocalDate(timezone);
-  return { month: date.slice(0, 7), date };
+  return { month: "", date };
 }
 
 function TransactionsView({ timezone }: TransactionsViewProps) {
@@ -47,7 +49,7 @@ function TransactionsView({ timezone }: TransactionsViewProps) {
   const { month, date } = filters;
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<EditableTransaction | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<EditableTransaction | null>(
+  const [deleteTarget, setDeleteTarget] = useState<DeletableTransaction | null>(
     null,
   );
   const [deletePending, setDeletePending] = useState(false);
@@ -89,7 +91,7 @@ function TransactionsView({ timezone }: TransactionsViewProps) {
     setFormOpen(true);
   }
 
-  function openDelete(transaction: EditableTransaction) {
+  function openDelete(transaction: DeletableTransaction) {
     setDeleteTarget(transaction);
     setDeleteError(null);
   }
@@ -134,17 +136,19 @@ function TransactionsView({ timezone }: TransactionsViewProps) {
         >
           <Pencil aria-hidden="true" />
         </Button>
-        <Button
-          type="button"
-          variant="destructive"
-          size="icon"
-          className="size-11 md:size-8"
-          aria-label={`Delete ${actionTarget}`}
-          title={`Delete ${actionTarget}`}
-          onClick={() => openDelete(transaction)}
-        >
-          <Trash2 aria-hidden="true" />
-        </Button>
+        {isDeletableTransaction(transaction) ? (
+          <Button
+            type="button"
+            variant="destructive"
+            size="icon"
+            className="size-11 md:size-8"
+            aria-label={`Delete ${actionTarget}`}
+            title={`Delete ${actionTarget}`}
+            onClick={() => openDelete(transaction)}
+          >
+            <Trash2 aria-hidden="true" />
+          </Button>
+        ) : null}
       </div>
     );
   };
@@ -179,7 +183,7 @@ function TransactionsView({ timezone }: TransactionsViewProps) {
               value={month}
               onChange={(event) => {
                 const value = event.target.value;
-                setFilters((current) => ({ ...current, month: value }));
+                setFilters({ month: value, date: "" });
               }}
             />
           </div>
@@ -192,7 +196,7 @@ function TransactionsView({ timezone }: TransactionsViewProps) {
               value={date}
               onChange={(event) => {
                 const value = event.target.value;
-                setFilters((current) => ({ ...current, date: value }));
+                setFilters({ month: "", date: value });
               }}
             />
           </div>

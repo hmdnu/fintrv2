@@ -47,6 +47,8 @@ export const OPENAPI_DOCUMENT = {
         type: "apiKey",
         in: "cookie",
         name: SESSION_COOKIE_NAME,
+        description:
+          "HttpOnly session cookie. Authenticated requests during the final 15 minutes before expiry slide the session forward one hour and return Set-Cookie with the same token and Max-Age=3600. Logout revokes without renewal.",
       },
     },
   },

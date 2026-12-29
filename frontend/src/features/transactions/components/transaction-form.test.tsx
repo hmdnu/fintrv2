@@ -58,6 +58,15 @@ const GMAIL_TRANSACTION: EditableTransaction = {
   origin: "gmail",
 };
 
+const SCHEDULED_TRANSACTION: EditableTransaction = {
+  ...EDIT_TRANSACTION,
+  id: "scheduled-tx-1",
+  categoryId: "cat-salary",
+  kind: "income",
+  merchant: null,
+  origin: "scheduled",
+};
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -784,6 +793,46 @@ describe("TransactionForm editing", () => {
       amount: 250000,
       kind: "income",
       categoryId: null,
+    });
+  });
+
+  it("edits a scheduled income occurrence without allowing kind changes", async () => {
+    const fetchMock = stubFetch((url) => {
+      if (url === "/categories") return categoriesResponse();
+      if (url === "/transactions/scheduled-tx-1") {
+        return updatedResponse(SCHEDULED_TRANSACTION);
+      }
+      return jsonResponse(
+        { code: 404, message: "Not found", data: null },
+        404,
+      );
+    });
+    const user = userEvent.setup();
+    renderForm(SCHEDULED_TRANSACTION);
+    await openForm(user);
+
+    expect(
+      screen.getByRole("dialog", { name: "Edit income" }),
+    ).toBeVisible();
+    expect(
+      screen.getByText(/Update money received\./),
+    ).toHaveTextContent(
+      "This edits only this posted occurrence. Future occurrences and the schedule stay unchanged.",
+    );
+    expect(screen.getByRole("radio", { name: "Income" })).toBeChecked();
+    expect(screen.queryByRole("radio", { name: "Expense" })).toBeNull();
+    expect(screen.queryByRole("radio", { name: "Transfer" })).toBeNull();
+    expect(screen.getByLabelText("Income amount")).toHaveValue("250000");
+
+    await user.clear(screen.getByLabelText("Income amount"));
+    await user.type(screen.getByLabelText("Income amount"), "300000");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(toastSuccess).toHaveBeenCalledWith("Transaction updated"),
+    );
+    expect(patchRequestBody(fetchMock, "scheduled-tx-1")).toEqual({
+      amount: 300000,
     });
   });
 

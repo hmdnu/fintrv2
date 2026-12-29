@@ -23,7 +23,12 @@ import {
   type UpdateTransactionInput,
 } from "./transactions.dto";
 
-const MUTABLE_TRANSACTION_ORIGINS = ["manual", "gmail"] as const;
+const EDITABLE_TRANSACTION_ORIGINS = [
+  "manual",
+  "gmail",
+  "scheduled",
+] as const;
+const DELETABLE_TRANSACTION_ORIGINS = ["manual", "gmail"] as const;
 
 type TransactionRow = typeof transactions.$inferSelect;
 type TransactionChanges = Partial<
@@ -232,7 +237,11 @@ export class TransactionsService {
     if (!existing) {
       throw new TransactionError("transaction_not_found");
     }
-    if (existing.origin !== "manual" && existing.origin !== "gmail") {
+    if (
+      existing.origin !== "manual" &&
+      existing.origin !== "gmail" &&
+      existing.origin !== "scheduled"
+    ) {
       throw new TransactionError("transaction_read_only");
     }
 
@@ -243,6 +252,9 @@ export class TransactionsService {
         ? input.categoryId
         : existing.categoryId;
     if (existing.origin === "manual" && effectiveKind === "transfer") {
+      throw new TransactionError("invalid_transaction_kind");
+    }
+    if (existing.origin === "scheduled" && effectiveKind !== "income") {
       throw new TransactionError("invalid_transaction_kind");
     }
     if (effectiveKind === "transfer") {
@@ -292,7 +304,7 @@ export class TransactionsService {
         and(
           eq(transactions.userId, userId),
           eq(transactions.id, id),
-          inArray(transactions.origin, MUTABLE_TRANSACTION_ORIGINS),
+          inArray(transactions.origin, EDITABLE_TRANSACTION_ORIGINS),
           isNull(transactions.deletedAt),
         ),
       )
@@ -329,7 +341,7 @@ export class TransactionsService {
         and(
           eq(transactions.userId, userId),
           eq(transactions.id, id),
-          inArray(transactions.origin, MUTABLE_TRANSACTION_ORIGINS),
+          inArray(transactions.origin, DELETABLE_TRANSACTION_ORIGINS),
           isNull(transactions.deletedAt),
         ),
       )

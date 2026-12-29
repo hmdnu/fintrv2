@@ -2231,30 +2231,14 @@ async function main(): Promise<void> {
       "Transaction not found",
       "transaction_not_found",
     );
-    const readableAutomaticIds = [scheduledActiveId];
+    const readOnlyDeleteAutomaticIds = [scheduledActiveId];
     const deletedAutomaticIds = [gmailDeletedId, scheduledDeletedId];
     const automaticSnapshots = new Map<string, TransactionRow>();
     for (const automaticId of [
-      ...readableAutomaticIds,
+      ...readOnlyDeleteAutomaticIds,
       ...deletedAutomaticIds,
     ]) {
       automaticSnapshots.set(automaticId, await transactionRow(automaticId));
-    }
-    for (const automaticId of readableAutomaticIds) {
-      await expectTransactionError(
-        "PATCH",
-        `/transactions/${automaticId}`,
-        tokenA,
-        { amount: 2_000 },
-        409,
-        "Transaction is read-only",
-        "transaction_read_only",
-      );
-      expectJsonEqual(
-        await transactionRow(automaticId),
-        automaticSnapshots.get(automaticId),
-        `Update changed automatic transaction ${automaticId}`,
-      );
     }
     for (const automaticId of deletedAutomaticIds) {
       await expectTransactionError(
@@ -2389,7 +2373,7 @@ async function main(): Promise<void> {
       "Transaction not found",
       "transaction_not_found",
     );
-    for (const automaticId of readableAutomaticIds) {
+    for (const automaticId of readOnlyDeleteAutomaticIds) {
       await expectTransactionError(
         "DELETE",
         `/transactions/${automaticId}`,
@@ -2798,7 +2782,7 @@ async function main(): Promise<void> {
       if (item.id === "updateTransaction") {
         expectEqual(
           operation.summary,
-          "Update a manual or Gmail transaction",
+          "Update a manual, Gmail, or scheduled income transaction",
           `${item.id} summary mismatch`,
         );
       } else if (item.id === "deleteTransaction") {
@@ -2824,7 +2808,7 @@ async function main(): Promise<void> {
             `${item.id} ${status} envelope missing ${key}`,
           );
         }
-        if (status === "409") {
+        if (status === "409" && item.id === "deleteTransaction") {
           const description = operation.responses?.[status]?.description;
           assert(
             typeof description === "string",
@@ -2838,6 +2822,17 @@ async function main(): Promise<void> {
           assert(
             !normalized.includes("gmail"),
             `${item.id} 409 description still mentions Gmail`,
+          );
+        }
+        if (status === "409" && item.id === "updateTransaction") {
+          const description = operation.responses?.[status]?.description;
+          assert(
+            typeof description === "string",
+            `${item.id} 409 description missing`,
+          );
+          assert(
+            !description.toLowerCase().includes("scheduled"),
+            `${item.id} 409 description still marks scheduled rows read-only`,
           );
         }
         if (status === "500") {

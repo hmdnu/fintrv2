@@ -16,5 +16,6 @@ export const SESSION_COOKIE_NAME = "fintr_session";
 export const OAUTH_BROWSER_COOKIE_NAME = "fintr_oauth_browser";
 export const SESSION_TTL_SECONDS = 3600;
 export const SESSION_TTL_MS = 3_600_000;
+export const SESSION_RENEWAL_WINDOW_MS = 15 * 60 * 1000;
 export const OAUTH_FLOW_TTL_MS = 600_000;
 export const OAUTH_BROWSER_TTL_SECONDS = 600;

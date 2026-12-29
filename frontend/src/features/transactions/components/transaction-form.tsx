@@ -111,6 +111,7 @@ export function TransactionForm({
   const isTransfer = kind === "transfer";
   const isEditing = transaction !== null;
   const isGmail = transaction?.origin === "gmail";
+  const isScheduled = transaction?.origin === "scheduled";
   const currency = transaction?.currency ?? "IDR";
   const modalTitle = isEditing
     ? isTransfer
@@ -130,9 +131,11 @@ export function TransactionForm({
     : isIncome
       ? "Record money received."
       : "Record money spent.";
-  const gmailSyncDescription = isGmail
+  const originDescription = isGmail
     ? " Later Gmail syncs will not overwrite this row."
-    : "";
+    : isScheduled
+      ? " This edits only this posted occurrence. Future occurrences and the schedule stay unchanged."
+      : "";
   const submitLabel = isEditing
     ? "Save"
     : isIncome
@@ -275,9 +278,10 @@ export function TransactionForm({
                   value={field.value}
                   onValueChange={(value) => {
                     if (
-                      value !== "income" &&
-                      value !== "expense" &&
-                      !(isGmail && value === "transfer")
+                      (isScheduled && value !== "income") ||
+                      (value !== "income" &&
+                        value !== "expense" &&
+                        !(isGmail && value === "transfer"))
                     ) {
                       return;
                     }
@@ -302,12 +306,14 @@ export function TransactionForm({
                   >
                     Income
                   </ToggleGroupItem>
-                  <ToggleGroupItem
-                    value="expense"
-                    className="min-h-11 flex-1"
-                  >
-                    Expense
-                  </ToggleGroupItem>
+                  {!isScheduled ? (
+                    <ToggleGroupItem
+                      value="expense"
+                      className="min-h-11 flex-1"
+                    >
+                      Expense
+                    </ToggleGroupItem>
+                  ) : null}
                   {isGmail ? (
                     <ToggleGroupItem
                       value="transfer"
@@ -599,7 +605,7 @@ export function TransactionForm({
             <DialogTitle>{modalTitle}</DialogTitle>
             <DialogDescription>
               {modalDescription}
-              {gmailSyncDescription}
+              {originDescription}
             </DialogDescription>
           </DialogHeader>
           {body}
@@ -626,7 +632,7 @@ export function TransactionForm({
           <SheetTitle>{modalTitle}</SheetTitle>
           <SheetDescription>
             {modalDescription}
-            {gmailSyncDescription}
+            {originDescription}
           </SheetDescription>
         </SheetHeader>
         {body}

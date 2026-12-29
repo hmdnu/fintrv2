@@ -16,6 +16,9 @@ import { AppModule, type AppOptions } from "./app.module";
 export function createApp(options: AppOptions): Hono<AppEnv> {
   const appModule = new AppModule(options);
   const authMiddleware = createAuthMiddleware(appModule.authService);
+  const logoutAuthMiddleware = createAuthMiddleware(appModule.authService, {
+    renewSession: false,
+  });
   const app = new Hono<AppEnv>();
 
   app.use(
@@ -47,7 +50,7 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
     await next();
   });
   app.use("/auth/me", authMiddleware);
-  app.use("/auth/logout", authMiddleware);
+  app.use("/auth/logout", logoutAuthMiddleware);
   app.use("/categories/*", authMiddleware);
   app.use("/income-schedules/*", authMiddleware);
   app.use("/transactions/*", authMiddleware);

@@ -77,7 +77,10 @@ function createAuthModule(options: AppOptions): {
 } {
   const googleOAuthService = new GoogleOAuthService(options.googleEndpoints);
   const oauthFlowService = new OAuthFlowService(createDatabase);
-  const sessionService = new SessionService(createDatabase);
+  const sessionService = new SessionService(
+    createDatabase,
+    options.now ?? Date.now,
+  );
   const userService = new UserService(createDatabase);
   const authService = new AuthService(
     googleOAuthService,

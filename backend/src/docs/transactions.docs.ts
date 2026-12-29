@@ -319,7 +319,7 @@ export const transactionsDocs = {
       patch: {
         tags: ["transactions"],
         operationId: "updateTransaction",
-        summary: "Update a manual or Gmail transaction",
+        summary: "Update a manual, Gmail, or scheduled income transaction",
         security: [{ cookieAuth: [] }],
         parameters: [transactionIdParameter],
         requestBody: {
@@ -332,7 +332,8 @@ export const transactionsDocs = {
             content: json(transactionResponseSchema),
           },
           "400": {
-            description: "Invalid transaction ID, body, kind, or category.",
+            description:
+              "Invalid transaction ID, body, kind, or category. Scheduled occurrences must remain income.",
             content: json(updateErrorResponseSchema),
           },
           "401": {
@@ -344,8 +345,7 @@ export const transactionsDocs = {
             content: json(updateErrorResponseSchema),
           },
           "409": {
-            description:
-              "Transaction is read-only because it has a scheduled origin.",
+            description: "Transaction is read-only for this origin.",
             content: json(updateErrorResponseSchema),
           },
           "500": {

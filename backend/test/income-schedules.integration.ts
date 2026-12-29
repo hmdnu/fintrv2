@@ -1375,20 +1375,81 @@ async function runAggregateTest(): Promise<void> {
       throw new Error("Missing posted transaction response");
     }
 
-    const readOnlyUpdate = await request<ErrorData>(
+    const editedUpdate = await request<{
+      transaction: { amount: number; origin: string; kind: string };
+    }>(context, `/transactions/${posted.id}`, user.token, {
+      method: "PATCH",
+      body: JSON.stringify({ amount: 130000 }),
+    });
+    expectEqual(editedUpdate.response.status, 200, "Scheduled edit status");
+    expectEqual(
+      editedUpdate.body.data.transaction.amount,
+      130000,
+      "Scheduled edit amount",
+    );
+    expectEqual(
+      editedUpdate.body.data.transaction.origin,
+      "scheduled",
+      "Scheduled edit origin",
+    );
+    expectEqual(
+      editedUpdate.body.data.transaction.kind,
+      "income",
+      "Scheduled edit kind",
+    );
+
+    const invalidKindUpdate = await request<ErrorData>(
       context,
       `/transactions/${posted.id}`,
       user.token,
       {
         method: "PATCH",
-        body: JSON.stringify({ amount: 130000 }),
+        body: JSON.stringify({ kind: "expense" }),
       },
     );
-    expectEqual(readOnlyUpdate.response.status, 409, "Scheduled edit status");
     expectEqual(
-      readOnlyUpdate.body.data?.reason,
-      "transaction_read_only",
-      "Scheduled edit reason",
+      invalidKindUpdate.response.status,
+      400,
+      "Scheduled kind change status",
+    );
+    expectEqual(
+      invalidKindUpdate.body.data?.reason,
+      "invalid_transaction_kind",
+      "Scheduled kind change reason",
+    );
+
+    const repost = await posting.postDue(context.env);
+    expectEqual(repost.posted, 0, "Edited occurrence was posted again");
+    expectEqual(repost.alreadyPosted, 1, "Edited occurrence dedup count");
+    const afterRepost = await request<{
+      transactions: Array<{ id: string; amount: number; kind: string }>;
+    }>(context, "/transactions?limit=100", user.token);
+    expectEqual(
+      afterRepost.body.data.transactions.length,
+      1,
+      "Edited occurrence duplicate count",
+    );
+    expectEqual(
+      afterRepost.body.data.transactions[0]?.amount,
+      130000,
+      "Repost overwrote the edited amount",
+    );
+    expectEqual(
+      afterRepost.body.data.transactions[0]?.kind,
+      "income",
+      "Invalid kind change wrote the occurrence",
+    );
+
+    const restoredUpdate = await request<{
+      transaction: { amount: number };
+    }>(context, `/transactions/${posted.id}`, user.token, {
+      method: "PATCH",
+      body: JSON.stringify({ amount: 125000 }),
+    });
+    expectEqual(
+      restoredUpdate.response.status,
+      200,
+      "Scheduled edit restore status",
     );
     const readOnlyDelete = await request<ErrorData>(
       context,

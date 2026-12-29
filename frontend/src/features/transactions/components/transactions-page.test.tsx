@@ -211,10 +211,10 @@ describe("TransactionsPage filters", () => {
             call.url.startsWith("/transactions") && call.method === "GET",
         );
 
-      expect(screen.getByLabelText("Month")).toHaveValue("2026-12");
+      expect(screen.getByLabelText("Month")).toHaveValue("");
       expect(screen.getByLabelText("Date")).toHaveValue("2026-12-01");
       expect(listCalls()[0]?.url).toBe(
-        "/transactions?limit=20&offset=0&month=2026-12&date=2026-12-01",
+        "/transactions?limit=20&offset=0&date=2026-12-01",
       );
 
       fireEvent.click(
@@ -236,10 +236,10 @@ describe("TransactionsPage filters", () => {
 
       await waitFor(() => {
         expect(listCalls().at(-1)?.url).toBe(
-          "/transactions?limit=20&offset=0&month=2026-12&date=2026-12-01",
+          "/transactions?limit=20&offset=0&date=2026-12-01",
         );
       });
-      expect(screen.getByLabelText("Month")).toHaveValue("2026-12");
+      expect(screen.getByLabelText("Month")).toHaveValue("");
       expect(screen.getByLabelText("Date")).toHaveValue("2026-12-01");
       expect(
         screen.getByRole("button", { name: "View all transactions" }),
@@ -249,7 +249,7 @@ describe("TransactionsPage filters", () => {
     }
   });
 
-  it("keeps month and date independent when either filter changes", async () => {
+  it("clears the other filter when either filter changes", async () => {
     const now = vi
       .spyOn(Date, "now")
       .mockReturnValue(Date.parse("2026-11-30T17:30:00Z"));
@@ -272,10 +272,11 @@ describe("TransactionsPage filters", () => {
 
       await waitFor(() => {
         expect(listCalls().at(-1)?.url).toBe(
-          "/transactions?limit=20&offset=0&month=2026-11&date=2026-12-01",
+          "/transactions?limit=20&offset=0&month=2026-11",
         );
       });
-      expect(screen.getByLabelText("Date")).toHaveValue("2026-12-01");
+      expect(screen.getByLabelText("Month")).toHaveValue("2026-11");
+      expect(screen.getByLabelText("Date")).toHaveValue("");
 
       fireEvent.change(screen.getByLabelText("Date"), {
         target: { value: "2026-11-15" },
@@ -283,10 +284,11 @@ describe("TransactionsPage filters", () => {
 
       await waitFor(() => {
         expect(listCalls().at(-1)?.url).toBe(
-          "/transactions?limit=20&offset=0&month=2026-11&date=2026-11-15",
+          "/transactions?limit=20&offset=0&date=2026-11-15",
         );
       });
-      expect(screen.getByLabelText("Month")).toHaveValue("2026-11");
+      expect(screen.getByLabelText("Month")).toHaveValue("");
+      expect(screen.getByLabelText("Date")).toHaveValue("2026-11-15");
     } finally {
       now.mockRestore();
     }
@@ -494,7 +496,6 @@ describe("TransactionsPage actions", () => {
 
     for (const merchant of [
       "Merchant tx-manual-transfer",
-      "Merchant tx-scheduled-income",
       "Merchant tx-scheduled-transfer",
     ]) {
       const rows = rowsFor(merchant);
@@ -507,6 +508,33 @@ describe("TransactionsPage actions", () => {
           within(row).queryByRole("button", { name: `Delete ${merchant}` }),
         ).toBeNull();
       }
+    }
+  });
+
+  it("shows Edit but not Delete for scheduled income", async () => {
+    installFetch({
+      transactions: [
+        transaction("tx-scheduled-income", {
+          origin: "scheduled",
+          kind: "income",
+          categoryId: null,
+        }),
+      ],
+    });
+    renderPage();
+
+    await screen.findAllByText("Merchant tx-scheduled-income");
+    for (const row of rowsFor("Merchant tx-scheduled-income")) {
+      expect(
+        within(row).getByRole("button", {
+          name: "Edit Merchant tx-scheduled-income",
+        }),
+      ).toBeVisible();
+      expect(
+        within(row).queryByRole("button", {
+          name: "Delete Merchant tx-scheduled-income",
+        }),
+      ).toBeNull();
     }
   });
 

@@ -2,6 +2,12 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "fintrv2-backend",
   "main": "src/index.ts",
+  "assets": {
+    "directory": "../frontend/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "none",
+    "run_worker_first": true
+  },
   "compatibility_date": "2025-09-01",
   "compatibility_flags": ["temporal"],
   "d1_databases": [

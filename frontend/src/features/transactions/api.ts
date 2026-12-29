@@ -15,6 +15,10 @@ type UpdateTransactionBody = NonNullable<
 export type Transaction = CreateTransactionResponse["data"]["transaction"];
 
 export type EditableTransaction = Transaction & {
+  origin: "manual" | "gmail" | "scheduled";
+};
+
+export type DeletableTransaction = Transaction & {
   origin: "manual" | "gmail";
 };
 
@@ -49,13 +53,22 @@ export const transactionsKeys = {
     ["transactions", "list", "page", timezone, month, date] as const,
 };
 
-export function isEditableTransaction(
+export function isDeletableTransaction(
   transaction: Transaction,
-): transaction is EditableTransaction {
+): transaction is DeletableTransaction {
   return (
     transaction.origin === "gmail" ||
     (transaction.origin === "manual" &&
       (transaction.kind === "income" || transaction.kind === "expense"))
+  );
+}
+
+export function isEditableTransaction(
+  transaction: Transaction,
+): transaction is EditableTransaction {
+  return (
+    isDeletableTransaction(transaction) ||
+    (transaction.origin === "scheduled" && transaction.kind === "income")
   );
 }
 

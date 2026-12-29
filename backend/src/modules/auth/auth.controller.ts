@@ -8,9 +8,9 @@ import {
   OAUTH_BROWSER_COOKIE_NAME,
   OAUTH_BROWSER_TTL_SECONDS,
   SESSION_COOKIE_NAME,
-  SESSION_TTL_SECONDS,
 } from "../../constants/auth.constants";
 import { apiResponse } from "../../libs/response.lib";
+import { setSessionCookie } from "../../libs/session-cookie.lib";
 import {
   callbackQuerySchema,
   updateTimezoneSchema,
@@ -67,13 +67,7 @@ export class AuthController {
         state: parsed.data.state,
         browserToken: getCookie(c, OAUTH_BROWSER_COOKIE_NAME),
       });
-      setCookie(c, SESSION_COOKIE_NAME, result.sessionToken, {
-        httpOnly: true,
-        sameSite: "Lax",
-        secure,
-        path: "/",
-        maxAge: SESSION_TTL_SECONDS,
-      });
+      setSessionCookie(c, result.sessionToken);
       location = "/auth/callback";
     } catch (error) {
       if (error instanceof AuthError) {
@@ -137,13 +131,7 @@ export class AuthController {
       }
 
       await this.authService.logout(c.env, token);
-      setCookie(c, SESSION_COOKIE_NAME, "", {
-        httpOnly: true,
-        sameSite: "Lax",
-        secure: new URL(c.req.url).protocol === "https:",
-        path: "/",
-        maxAge: 0,
-      });
+      setSessionCookie(c, "", 0);
       return apiResponse(c, StatusCodes.OK, "Logged out", null);
     } catch (error) {
       return this.errorResponse(c, error);

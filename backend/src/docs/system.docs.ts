@@ -11,10 +11,11 @@ export const systemDocs = {
       get: {
         tags: ["system"],
         operationId: "getSystemStatus",
-        summary: "Get scaffold status",
+        summary: "Get scaffold status or the frontend shell",
         responses: {
           "200": {
-            description: "Scaffold is running.",
+            description:
+              "JSON requests receive the service health envelope. Browser HTML navigations receive the frontend index.html.",
             content: {
               "application/json": {
                 schema: responseEnvelopeSchema({
@@ -25,6 +26,12 @@ export const systemDocs = {
                     status: { type: "string", example: "ok" },
                   },
                 }),
+              },
+              "text/html": {
+                schema: {
+                  type: "string",
+                  description: "Frontend SPA index.html for browser navigation.",
+                },
               },
             },
           },

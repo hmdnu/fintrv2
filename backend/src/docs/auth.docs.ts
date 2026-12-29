@@ -1,4 +1,7 @@
-import type { SchemaObject } from "@scalar/types/openapi/3.1";
+import type {
+  HeaderObject,
+  SchemaObject,
+} from "@scalar/types/openapi/3.1";
 import type { DocsModule } from "./docs.types";
 import {
   errorDataSchema,
@@ -54,6 +57,12 @@ const authorizationResponseSchema = responseEnvelopeSchema({
 const json = (schema: SchemaObject) => ({
   "application/json": { schema },
 });
+
+const sessionRenewalHeader = {
+  description:
+    "Present when this authenticated request renews the session. The cookie keeps the same token and uses HttpOnly, SameSite=Lax, Path=/, Max-Age=3600, and Secure on HTTPS.",
+  schema: { type: "string" },
+} satisfies HeaderObject;
 
 export const authDocs = {
   tag: {
@@ -127,6 +136,7 @@ export const authDocs = {
         responses: {
           "200": {
             description: "Authenticated user.",
+            headers: { "Set-Cookie": sessionRenewalHeader },
             content: json(userResponseSchema),
           },
           "401": {
@@ -151,6 +161,7 @@ export const authDocs = {
         responses: {
           "200": {
             description: "Timezone updated.",
+            headers: { "Set-Cookie": sessionRenewalHeader },
             content: json(userResponseSchema),
           },
           "400": {
@@ -176,7 +187,8 @@ export const authDocs = {
         security: [{ cookieAuth: [] }],
         responses: {
           "200": {
-            description: "Session revoked and cookie expired.",
+            description:
+              "Session revoked and cookie expired. Logout does not renew the session.",
             content: json(messageSchema),
           },
           "401": {
