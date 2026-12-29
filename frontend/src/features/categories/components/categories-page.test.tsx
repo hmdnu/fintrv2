@@ -3,6 +3,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { AppToaster } from "@/components/shared/app-toaster";
+import { ThemeProvider } from "@/components/shared/theme-provider";
 import CategoriesPage from "./categories-page";
 
 const { toastSuccess } = vi.hoisted(() => ({ toastSuccess: vi.fn() }));
@@ -76,10 +77,12 @@ function renderPage() {
     defaultOptions: { queries: { retry: false } },
   });
   render(
-    <QueryClientProvider client={queryClient}>
-      <CategoriesPage />
-      <AppToaster />
-    </QueryClientProvider>,
+    <ThemeProvider>
+      <QueryClientProvider client={queryClient}>
+        <CategoriesPage />
+        <AppToaster />
+      </QueryClientProvider>
+    </ThemeProvider>,
   );
   return queryClient;
 }

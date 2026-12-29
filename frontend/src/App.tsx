@@ -4,6 +4,7 @@ import { RouterProvider } from "@tanstack/react-router";
 import { queryClient } from "@/app/query-client";
 import { router } from "@/app/router";
 import { AppToaster } from "@/components/shared/app-toaster";
+import { ThemeProvider } from "@/components/shared/theme-provider";
 import { clearReturnTo, normalizeReturnTo } from "@/features/auth/utils";
 
 function UnauthorizedRedirectListener() {
@@ -35,10 +36,12 @@ function UnauthorizedRedirectListener() {
 
 export default function App() {
   return (
-    <QueryClientProvider client={queryClient}>
-      <UnauthorizedRedirectListener />
-      <AppToaster />
-      <RouterProvider router={router} />
-    </QueryClientProvider>
+    <ThemeProvider>
+      <QueryClientProvider client={queryClient}>
+        <UnauthorizedRedirectListener />
+        <AppToaster />
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    </ThemeProvider>
   );
 }

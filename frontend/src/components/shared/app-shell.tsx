@@ -12,6 +12,7 @@ import {
   Tags,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ThemeControl } from "@/components/shared/theme-control";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -91,7 +92,7 @@ function UserMenu({ user }: { user: PublicUser }) {
         >
           <span
             aria-hidden="true"
-            className="flex size-7 shrink-0 items-center justify-center rounded-full bg-primary-subtle text-xs font-semibold text-primary"
+            className="flex size-7 shrink-0 items-center justify-center rounded-full bg-primary-subtle text-xs font-semibold text-primary-text"
           >
             {user.email.slice(0, 1).toUpperCase()}
           </span>
@@ -145,7 +146,10 @@ export function AppShell({ user }: { user: PublicUser }) {
           <div className="flex h-16 items-center px-6 text-lg font-semibold tracking-tight">
             FINTR
           </div>
-          <nav aria-label="Main navigation" className="flex-1 px-3 py-2">
+          <nav
+            aria-label="Main navigation"
+            className="flex-1 overflow-y-auto px-3 py-2"
+          >
             {desktopNavItems.map((item) => {
               const active = location.pathname === item.to;
               return (
@@ -166,6 +170,7 @@ export function AppShell({ user }: { user: PublicUser }) {
             })}
           </nav>
           <div className="border-t border-sidebar-border p-3">
+            <ThemeControl className="mb-3" />
             <UserMenu user={user} />
           </div>
         </aside>
@@ -209,7 +214,7 @@ export function AppShell({ user }: { user: PublicUser }) {
                   to={item.to}
                   className={cn(
                     "flex min-h-11 flex-1 flex-col items-center justify-center gap-1 text-[13px] font-medium",
-                    active ? "text-primary" : "text-muted-foreground",
+                    active ? "text-primary-text" : "text-muted-foreground",
                   )}
                 >
                   <item.icon aria-hidden="true" className="size-[18px]" />
@@ -224,7 +229,7 @@ export function AppShell({ user }: { user: PublicUser }) {
               onClick={() => setMoreOpen(true)}
               className={cn(
                 "flex min-h-11 flex-1 flex-col items-center justify-center gap-1 text-[13px] font-medium",
-                moreActive ? "text-primary" : "text-muted-foreground",
+                moreActive ? "text-primary-text" : "text-muted-foreground",
               )}
             >
               <Menu aria-hidden="true" className="size-[18px]" />
@@ -236,14 +241,14 @@ export function AppShell({ user }: { user: PublicUser }) {
             <SheetContent
               side="right"
               className={cn(
-                "w-72 max-w-none border-l-0 pb-[calc(1rem+env(safe-area-inset-bottom))] data-[side=right]:w-72",
+                "w-72 max-w-none overflow-y-auto border-l-0 pb-[calc(1rem+env(safe-area-inset-bottom))] data-[side=right]:w-72",
                 "[&_[data-slot=sheet-close]]:size-11",
               )}
             >
               <SheetHeader>
                 <SheetTitle>More</SheetTitle>
                 <SheetDescription>
-                  Scheduled income and settings.
+                  Scheduled income, settings, and theme.
                 </SheetDescription>
               </SheetHeader>
               <nav
@@ -270,6 +275,9 @@ export function AppShell({ user }: { user: PublicUser }) {
                   );
                 })}
               </nav>
+              <div className="mt-auto border-t border-border px-4 pt-4">
+                <ThemeControl />
+              </div>
             </SheetContent>
           </Sheet>
         </>

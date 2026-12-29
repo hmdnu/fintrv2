@@ -44,7 +44,7 @@ export function RecentTransactions({
         <CardAction>
           <Link
             to="/transactions"
-            className="inline-flex min-h-11 items-center text-[13px] font-medium text-primary hover:underline lg:min-h-7"
+            className="inline-flex min-h-11 items-center text-[13px] font-medium text-primary-text hover:underline lg:min-h-7"
           >
             View all
           </Link>

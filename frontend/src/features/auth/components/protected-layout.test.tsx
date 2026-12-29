@@ -11,6 +11,7 @@ import {
 } from "@tanstack/react-router";
 import { describe, expect, it, vi } from "vitest";
 import { mockMatchMedia } from "@/test/match-media";
+import { ThemeProvider } from "@/components/shared/theme-provider";
 import { ProtectedLayout } from "./protected-layout";
 
 function LoginProbe() {
@@ -114,9 +115,11 @@ function renderApp() {
   const router = makeRouter();
   const client = makeQueryClient();
   render(
-    <QueryClientProvider client={client}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
+    <ThemeProvider>
+      <QueryClientProvider client={client}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    </ThemeProvider>,
   );
   return { client, router };
 }

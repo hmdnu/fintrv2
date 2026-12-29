@@ -185,7 +185,7 @@ export function GmailForm({
               href={APP_PASSWORD_HELP_URL}
               target="_blank"
               rel="noopener noreferrer"
-              className="font-medium text-primary underline underline-offset-4"
+              className="font-medium text-primary-text underline underline-offset-4"
             >
               Google app password
             </a>

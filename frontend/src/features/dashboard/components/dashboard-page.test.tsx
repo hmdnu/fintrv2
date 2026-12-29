@@ -11,6 +11,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { AppToaster } from "@/components/shared/app-toaster";
+import { ThemeProvider } from "@/components/shared/theme-provider";
 import DashboardPage from "./dashboard-page";
 
 const USER = {
@@ -200,10 +201,12 @@ function renderDashboard() {
     },
   });
   render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={makeRouter()} />
-      <AppToaster />
-    </QueryClientProvider>,
+    <ThemeProvider>
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={makeRouter()} />
+        <AppToaster />
+      </QueryClientProvider>
+    </ThemeProvider>,
   );
   return queryClient;
 }

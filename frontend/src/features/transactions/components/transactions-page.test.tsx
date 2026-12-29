@@ -9,6 +9,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppToaster } from "@/components/shared/app-toaster";
+import { ThemeProvider } from "@/components/shared/theme-provider";
 import TransactionsPage from "./transactions-page";
 
 const USER = {
@@ -168,10 +169,12 @@ function renderPage() {
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   render(
-    <QueryClientProvider client={queryClient}>
-      <TransactionsPage />
-      <AppToaster />
-    </QueryClientProvider>,
+    <ThemeProvider>
+      <QueryClientProvider client={queryClient}>
+        <TransactionsPage />
+        <AppToaster />
+      </QueryClientProvider>
+    </ThemeProvider>,
   );
   return queryClient;
 }

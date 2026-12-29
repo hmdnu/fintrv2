@@ -3,6 +3,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { AppToaster } from "@/components/shared/app-toaster";
+import { ThemeProvider } from "@/components/shared/theme-provider";
 import { jsonResponse, stubFetch, type FetchHandler } from "@/test/fetch";
 import SettingsPage from "./settings-page";
 
@@ -102,10 +103,12 @@ function renderPage() {
     defaultOptions: { queries: { retry: false } },
   });
   render(
-    <QueryClientProvider client={queryClient}>
-      <SettingsPage />
-      <AppToaster />
-    </QueryClientProvider>,
+    <ThemeProvider>
+      <QueryClientProvider client={queryClient}>
+        <SettingsPage />
+        <AppToaster />
+      </QueryClientProvider>
+    </ThemeProvider>,
   );
   return queryClient;
 }

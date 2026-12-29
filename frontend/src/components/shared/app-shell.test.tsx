@@ -14,6 +14,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mockMatchMedia } from "@/test/match-media";
 import { readReturnTo, saveReturnTo } from "@/features/auth/utils";
 import type { PublicUser } from "@/features/auth/api";
+import { ThemeProvider } from "@/components/shared/theme-provider";
 import { AppShell } from "./app-shell";
 
 const publicUser: PublicUser = {
@@ -91,9 +92,11 @@ function renderShell(initialEntries: string[] = ["/"]) {
   });
   client.setQueryData(seededKey, [seededTransaction]);
   render(
-    <QueryClientProvider client={client}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
+    <ThemeProvider>
+      <QueryClientProvider client={client}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    </ThemeProvider>,
   );
   return { client, router };
 }
@@ -206,7 +209,7 @@ describe("AppShell", () => {
       .toEqual(["Dashboard", "Transactions", "Categories", "Analytics"]);
 
     const more = within(nav).getByRole("button", { name: "More" });
-    expect(more).not.toHaveClass("text-primary");
+    expect(more).not.toHaveClass("text-primary-text");
 
     await user.click(more);
 
@@ -236,7 +239,7 @@ describe("AppShell", () => {
     await screen.findByText("Settings route");
     const nav = screen.getByRole("navigation", { name: "Primary navigation" });
     expect(within(nav).getByRole("button", { name: "More" })).toHaveClass(
-      "text-primary",
+      "text-primary-text",
     );
 
     await user.click(within(nav).getByRole("button", { name: "More" }));
@@ -349,5 +352,51 @@ describe("AppShell", () => {
     expect(client.getQueryData(seededKey)).toEqual([seededTransaction]);
     expect(router.state.location.pathname).toBe("/");
     expect(screen.getByText("Dashboard route")).toBeInTheDocument();
+  });
+
+  it("places the theme control above Account menu at the desktop sidebar bottom", async () => {
+    mockMatchMedia(true);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(unauthorizedResponse()));
+    const user = userEvent.setup();
+    renderShell();
+
+    await screen.findByText("Dashboard route");
+    const sidebar = screen.getByRole("complementary");
+    const group = within(sidebar).getByRole("radiogroup", { name: "Theme" });
+    const account = within(sidebar).getByRole("button", {
+      name: "Account menu",
+    });
+
+    expect(group.parentElement?.parentElement).toBe(account.parentElement);
+    expect(
+      group.compareDocumentPosition(account) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    await user.click(within(group).getByRole("radio", { name: "Dark" }));
+    expect(document.documentElement).toHaveClass("dark");
+  });
+
+  it("places a working theme control after navigation in the mobile More sheet", async () => {
+    mockMatchMedia(false);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(unauthorizedResponse()));
+    const user = userEvent.setup();
+    renderShell();
+
+    await screen.findByText("Dashboard route");
+    await user.click(screen.getByRole("button", { name: "More" }));
+    const dialog = await screen.findByRole("dialog", { name: "More" });
+    const navigation = within(dialog).getByRole("navigation", {
+      name: "More navigation",
+    });
+    const group = within(dialog).getByRole("radiogroup", { name: "Theme" });
+
+    expect(
+      group.compareDocumentPosition(navigation) &
+        Node.DOCUMENT_POSITION_PRECEDING,
+    ).toBeTruthy();
+
+    await user.click(within(group).getByRole("radio", { name: "Dark" }));
+    expect(document.documentElement).toHaveClass("dark");
   });
 });

@@ -3,6 +3,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppToaster } from "@/components/shared/app-toaster";
+import { ThemeProvider } from "@/components/shared/theme-provider";
 import type { IncomeSchedule } from "../api";
 import IncomeSchedulesPage from "./income-schedules-page";
 
@@ -157,10 +158,12 @@ function renderPage() {
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   render(
-    <QueryClientProvider client={queryClient}>
-      <IncomeSchedulesPage />
-      <AppToaster />
-    </QueryClientProvider>,
+    <ThemeProvider>
+      <QueryClientProvider client={queryClient}>
+        <IncomeSchedulesPage />
+        <AppToaster />
+      </QueryClientProvider>
+    </ThemeProvider>,
   );
   return queryClient;
 }
