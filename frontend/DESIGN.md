@@ -2,11 +2,11 @@
 
 ## Status and sources
 
-This document defines the target UI for the MVP described in [the frontend PRD](../prd-fe.md). Current implementation status is distinct from remaining design targets.
+This document defines the target UI for the MVP. Current implementation status is distinct from remaining design targets.
 
-The current vertical slice implements the design tokens, Google login/callback, session guards, responsive authenticated shell, Dashboard summaries/chart/recent transactions, manual transaction create, and automated tests. Dashboard `View all`, additional navigation destinations, other PRD pages, transaction edit/delete, session renewal, and deployment remain targets until their routes and contracts exist. Repository conventions are documented in [AGENTS.md](AGENTS.md). Current styling comes from [src/index.css](src/index.css) and [components.json](components.json).
+The current vertical slice implements the design tokens, Google login/callback, session guards, responsive authenticated shell, Dashboard summaries/chart/recent transactions, manual transaction create, and automated tests. Dashboard `View all`, additional navigation destinations, other planned pages, transaction edit/delete, session renewal, and deployment remain targets until their routes and contracts exist. Repository conventions are documented in [AGENTS.md](AGENTS.md). Current styling comes from [src/index.css](src/index.css) and [components.json](components.json).
 
-The PRD is authoritative when references conflict. Use these references for specific patterns, not as feature scope:
+Use these references for specific patterns, not as feature scope:
 
 - [Copilot Money](https://www.copilot.money/) — summary hierarchy and review patterns.
 - [Actual Budget transactions](https://actualbudget.org/docs/tour/accounts/) — transaction density and filtering.
@@ -15,7 +15,7 @@ The PRD is authoritative when references conflict. Use these references for spec
 - [myBCA Financial Diary](https://www.bca.co.id/id/informasi/edukatips/2024/11/07/09/49/fitur-catatan-finansial-bca-untuk-kelola-keuangan) — Indonesian finance terminology and drill-down order.
 - [shadcn dashboard](https://ui.shadcn.com/examples/dashboard) — application shell and component composition.
 
-UI copy is English, matching `index.html` and the PRD. Format IDR values with the Indonesian locale. Do not mix Indonesian labels into English navigation.
+UI copy is English, matching `index.html`. Format IDR values with the Indonesian locale. Do not mix Indonesian labels into English navigation.
 
 ## Design principles
 
@@ -157,7 +157,7 @@ Use the same centered 400px layout for restoring, success, and failure states. O
 - First row: Current balance, Income, and Spending cards. The today/week/month selector affects Income and Spending only. Current balance remains independent of that selector.
 - Second row: current-month Spending by category chart. Use horizontal bars for long category names.
 - Final row: ten recent transactions with date, merchant, category, origin, and signed amount, plus View all.
-- Do not add Net cash flow or Upcoming income cards. They are not PRD requirements.
+- Do not add Net cash flow or Upcoming income cards. They are outside the current design scope.
 
 Every card and chart has independent loading, empty, and error states. Empty recent transactions offers Add transaction. Empty charts explain that the selected period has no data. Widget errors include Retry.
 
@@ -208,7 +208,7 @@ Summary and chart loading use matching skeletons. Empty results explain that the
 
 ### `/settings`
 
-Use one column up to 768px with four cards in PRD order: Profile, Timezone, Starter balance, Gmail accounts.
+Use one column up to 768px with four cards in this order: Profile, Timezone, Starter balance, Gmail accounts.
 
 Profile shows read-only email. Timezone uses an IANA selector. Starter balance uses the IDR amount pattern.
 
@@ -257,4 +257,4 @@ Pair every series with direct labels or a legend. Provide a Chart/Table toggle f
 
 `src/index.css` implements the teal light-theme tokens while preserving the neutral baseline, radius, system font, and existing `.dark` block. Generated shadcn primitives live under `src/components/ui/` through the existing `components.json` configuration.
 
-Extend the current router and feature modules according to the PRD. Treat pages and navigation items not listed in the current-status section as targets, not implemented functionality.
+Extend the current router and feature modules according to this design. Treat pages and navigation items not listed in the current-status section as targets, not implemented functionality.

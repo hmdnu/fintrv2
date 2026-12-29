@@ -4,7 +4,7 @@
 
 FINTR V2 is a personal finance tracker for Indonesia. This backend targets a Cloudflare Workers REST API with Hono, D1, and Drizzle.
 
-Current code serves `GET /`, auth endpoints, and Scalar docs. Gmail ingestion, finance features, schedules, and queues are plans only. Read `../prd.md` for product scope. Inspect code to confirm current behavior.
+Current code serves `GET /`, auth endpoints, and Scalar docs. Gmail ingestion, finance features, schedules, and queues are plans only. Inspect code to confirm current behavior.
 
 For the planned BCA Gmail import, `../bca-expense.eml` is the expense email example. It contains personal and card data. Redact it before using it in fixtures, and never log its contents.
 
@@ -89,7 +89,6 @@ No build, test, lint, or format script exists. Typecheck uses `tsc --noEmit`. Ru
 | `wrangler.jsonc` | Worker entrypoint, frontend assets, compatibility date, and D1 binding. |
 | `package.json` | Exact dependency pins and available scripts. |
 | `tsconfig.json` | Strict, no-emit TypeScript configuration. |
-| `../prd.md` | Product scope and planned features, not proof of current behavior. |
 
 ## Runtime/Tooling Preferences
 

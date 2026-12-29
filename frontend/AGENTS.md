@@ -4,7 +4,7 @@
 
 FINTR V2 frontend is a React SPA for personal finance tracking. The current vertical slice implements Google login/callback, cookie-session restoration and guards, a responsive authenticated shell, Dashboard summaries/chart/recent transactions, and manual transaction create.
 
-Other PRD capabilities remain planned. `../prd-fe.md` describes the full product target, not only current functionality.
+Other product capabilities remain planned. Inspect code to confirm current functionality.
 
 ## Architecture & Data Flow
 
@@ -118,9 +118,9 @@ The `@/*` alias maps to `./src/*` in `vite.config.ts:9`, `tsconfig.app.json:21`,
 - No Node version, `engines`, or `packageManager` field is pinned. `cn@0.5.2` declares Node 22 or newer for direct Node usage.
 - Use oxlint, not ESLint. No Prettier or other formatter is configured.
 - Set `API_BASE_URL` in `.env` to configure browser API requests, the Vite proxy, and OpenAPI generation. Leave it empty for same-origin relative browser requests; the local example uses `http://localhost:8787`. Vite exposes only this endpoint to client code. Direct cross-origin requests require backend `FRONTEND_ORIGIN` and credentialed CORS. `/auth/callback` remains an SPA route.
-- Production uses `../backend/wrangler.jsonc` to serve the API, Scalar docs, and `frontend/dist` from one Cloudflare Worker origin. Worker-first routing preserves JSON API and root health responses while HTML navigations receive static assets or the SPA `index.html` fallback (`../prd-fe.md:53`). Run `bun run build` here before `cd ../backend && bun run deploy`. Validate locally with `cd ../backend && bunx wrangler deploy --dry-run`. Remote deployment still requires a real D1 ID, Cloudflare authentication, and production bindings.
+- Production uses `../backend/wrangler.jsonc` to serve the API, Scalar docs, and `frontend/dist` from one Cloudflare Worker origin. Worker-first routing preserves JSON API and root health responses while HTML navigations receive static assets or the SPA `index.html` fallback. Run `bun run build` here before `cd ../backend && bun run deploy`. Validate locally with `cd ../backend && bunx wrangler deploy --dry-run`. Remote deployment still requires a real D1 ID, Cloudflare authentication, and production bindings.
 - `.gitignore` covers `node_modules`, `dist`, `.wrangler`, and local `.env` files. Keep `.env.example` tracked and never commit credentials.
-- Follow the security rules for auth or Gmail: no tokens or app passwords in browser storage, and no credential, cookie, or raw-email logging (`../prd-fe.md:325`).
+- Follow the security rules for auth or Gmail: no tokens or app passwords in browser storage, and no credential, cookie, or raw-email logging.
 
 ## Testing & QA
 
@@ -137,6 +137,6 @@ bun run build
 
 Run a focused file with `bunx vitest run <path>`. No coverage threshold or CI workflow is defined. Playwright remains planned, not installed.
 
-For UI changes, inspect the actual page through the Vite dev server and check the browser console. Current routes are `/`, `/login`, and `/auth/callback`; other PRD routes are not implemented.
+For UI changes, inspect the actual page through the Vite dev server and check the browser console. Current routes are `/`, `/login`, and `/auth/callback`; other planned routes are not implemented.
 
 For same-origin deployment checks, build this frontend, reuse the backend Worker on port 8787, and inspect `http://localhost:8787`. Verify HTML navigations, JSON API requests, static assets, Scalar docs, and the browser console.

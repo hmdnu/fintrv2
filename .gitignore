@@ -1,3 +1,8 @@
 *.eml
 *.pdf
 
+# Local product documents
+/dbschema.md
+/prd.md
+/prd-fe.md
+
