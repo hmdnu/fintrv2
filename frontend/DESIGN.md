@@ -1,4 +1,4 @@
-# FINTR Frontend Design
+# KAS Frontend Design
 
 ## Status and sources
 
@@ -104,7 +104,7 @@ Use a fixed 240px sidebar with this order:
 5. Analytics — `/analytics`
 6. Settings — `/settings`
 
-Use 18px Lucide icons and 13px labels. Active items use `#F0FDFA`, `#0F766E`, and a subtle left indicator. Keep the FINTR identity at the top and the user menu at the bottom.
+Use 18px Lucide icons and 13px labels. Active items use `#F0FDFA`, `#0F766E`, and a subtle left indicator. Keep the KAS identity at the top and the user menu at the bottom.
 
 The desktop header contains the page title, page-specific filters, primary action, and user menu. Logout lives in the user menu.
 
@@ -143,7 +143,7 @@ Authenticated pages use the responsive shell and the shared component states abo
 
 ### `/login`
 
-Center a card up to 400px wide. Include FINTR identity, one short product explanation, and one full-width Google SSO button. No marketing hero.
+Center a card up to 400px wide. Include KAS identity, one short product explanation, and one full-width Google SSO button. No marketing hero.
 
 The button shows a pending state while authorization starts and disables duplicate submission. Show authentication failures inline with Retry. This page has no empty state.
 

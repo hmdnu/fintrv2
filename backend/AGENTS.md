@@ -2,7 +2,9 @@
 
 ## Project Overview
 
-FINTR V2 is a personal finance tracker for Indonesia. This backend targets a Cloudflare Workers REST API with Hono, D1, and Drizzle.
+KAS is a personal finance tracker for Indonesia. This backend targets a Cloudflare Workers REST API with Hono, D1, and Drizzle.
+
+Internal Worker, D1, cookie, and service identifiers retain their existing `fintr` names for compatibility.
 
 Current code serves `GET /`, auth endpoints, and Scalar docs. Gmail ingestion, finance features, schedules, and queues are plans only. Inspect code to confirm current behavior.
 

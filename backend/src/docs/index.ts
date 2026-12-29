@@ -14,7 +14,7 @@ import { timezonesDocs } from "./timezones.docs";
 export const OPENAPI_DOCUMENT = {
   openapi: "3.1.0",
   info: {
-    title: "FINTR V2 Backend API",
+    title: "KAS API",
     version: "0.1.0",
   },
   tags: [

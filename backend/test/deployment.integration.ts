@@ -178,6 +178,12 @@ async function main(): Promise<void> {
       expectEqual(await response.text(), INDEX_HTML, `${label} index body`);
     };
 
+    stage = "frontend-brand";
+    assert(
+      INDEX_HTML.includes("<title>KAS</title>"),
+      "frontend index missing KAS title",
+    );
+
     stage = "root-json";
     const rootJson = await request("/", {
       headers: { accept: "application/json" },
@@ -248,7 +254,7 @@ async function main(): Promise<void> {
       "docs HTML content type",
     );
     const docsBody = await docsHtml.text();
-    assert(docsBody.includes("FINTR V2 API"), "docs HTML missing API title");
+    assert(docsBody.includes("KAS API"), "docs HTML missing API title");
     assert(
       docsBody.includes("/docs/openapi.json"),
       "docs HTML missing document path",

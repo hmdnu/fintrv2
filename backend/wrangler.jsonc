@@ -11,15 +11,15 @@
   "workers_dev": false,
   "routes": [
     {
-      "pattern": "fintr.hmdnu.my.id",
+      "pattern": "kas.hmdnu.my.id",
       "custom_domain": true
     }
   ],
   "compatibility_date": "2025-09-01",
   "compatibility_flags": ["temporal"],
   "vars": {
-    "GOOGLE_REDIRECT_URI": "https://fintr.hmdnu.my.id/auth/google/callback",
-    "FRONTEND_ORIGIN": "https://fintr.hmdnu.my.id"
+    "GOOGLE_REDIRECT_URI": "https://kas.hmdnu.my.id/auth/google/callback",
+    "FRONTEND_ORIGIN": "https://kas.hmdnu.my.id"
   },
   "d1_databases": [
     {

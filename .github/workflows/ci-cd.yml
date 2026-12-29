@@ -77,7 +77,7 @@ jobs:
     timeout-minutes: 15
     environment:
       name: production
-      url: https://fintr.hmdnu.my.id
+      url: https://kas.hmdnu.my.id
     steps:
       - name: Checkout
         uses: actions/checkout@v6
