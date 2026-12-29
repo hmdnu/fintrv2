@@ -8,13 +8,24 @@
     "not_found_handling": "none",
     "run_worker_first": true
   },
+  "workers_dev": false,
+  "routes": [
+    {
+      "pattern": "fintr.hmdnu.my.id",
+      "custom_domain": true
+    }
+  ],
   "compatibility_date": "2025-09-01",
   "compatibility_flags": ["temporal"],
+  "vars": {
+    "GOOGLE_REDIRECT_URI": "https://fintr.hmdnu.my.id/auth/google/callback",
+    "FRONTEND_ORIGIN": "https://fintr.hmdnu.my.id"
+  },
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "fintrv2",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "9053135f-031f-4a0a-9d57-eaad9adbe9f8",
       "migrations_dir": "database/migrations"
     }
   ],
