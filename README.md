@@ -242,4 +242,4 @@ Additional project conventions are in [frontend/AGENTS.md](frontend/AGENTS.md), 
 
 ## License
 
-No `LICENSE` file is currently included. Add an explicit license before distributing this project as open source.
+This project is licensed under the [MIT License](LICENSE).
