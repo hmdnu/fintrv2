@@ -54,16 +54,16 @@ jobs:
         working-directory: backend
         run: bun run typecheck
 
+      - name: Build frontend
+        working-directory: frontend
+        run: bun run build
+
       - name: Backend integration scripts
         working-directory: backend
         run: |
           for test_file in test/*.integration.ts; do
             bun "$test_file"
           done
-
-      - name: Build frontend
-        working-directory: frontend
-        run: bun run build
 
       - name: Validate Worker bundle
         working-directory: backend
