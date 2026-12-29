@@ -11,7 +11,9 @@ import {
 } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import { createDatabase } from "../../../database/client";
+import { categories } from "../../../database/schema/categories.schema";
 import { gmailCredentials } from "../../../database/schema/gmail-credentials.schema";
+import { merchantRules } from "../../../database/schema/merchant-rules.schema";
 import { rawEvents } from "../../../database/schema/raw-events.schema";
 import { syncState } from "../../../database/schema/sync-state.schema";
 import { transactions } from "../../../database/schema/transactions.schema";
@@ -22,6 +24,8 @@ import {
   EncryptionError,
 } from "../../libs/encryption.lib";
 import { isoFromEpoch, nowIso } from "../../libs/time.lib";
+import { categoryKindSchema } from "../categories/categories.dto";
+import { createMerchantCategoryMatcher } from "../categories/merchant-rule-matcher";
 import {
   gmailAccountStatusSchema,
   gmailCredentialsSchema,
@@ -1010,10 +1014,38 @@ export class GmailService {
   ): Promise<boolean> {
     const db = this.db(bindings);
     try {
-      const existingRows = await db
-        .select()
-        .from(transactions)
-        .where(eq(transactions.rawEventId, rawEventId));
+      const [existingRows, merchantRuleRows] = await Promise.all([
+        db
+          .select()
+          .from(transactions)
+          .where(eq(transactions.rawEventId, rawEventId)),
+        db
+          .select({
+            categoryId: merchantRules.categoryId,
+            normalizedMerchant: merchantRules.normalizedMerchant,
+            kind: categories.kind,
+          })
+          .from(merchantRules)
+          .innerJoin(
+            categories,
+            eq(merchantRules.categoryId, categories.id),
+          )
+          .where(
+            and(
+              eq(merchantRules.userId, userId),
+              eq(categories.userId, userId),
+              isNull(merchantRules.deletedAt),
+              isNull(categories.deletedAt),
+            ),
+          ),
+      ]);
+      const matchMerchantCategory = createMerchantCategoryMatcher(
+        merchantRuleRows.map((rule) => ({
+          categoryId: rule.categoryId,
+          normalizedMerchant: rule.normalizedMerchant,
+          kind: categoryKindSchema.parse(rule.kind),
+        })),
+      );
       const existingByRef = new Map<string, TransactionRow>();
       const parsedByRef = new Map<string, ParsedEmailBatch[number]>();
       for (const row of existingRows) {
@@ -1060,6 +1092,10 @@ export class GmailService {
         ) {
           continue;
         }
+        const matchedCategoryId = matchMerchantCategory(
+          transaction.kind,
+          transaction.merchant,
+        );
         if (!existing) {
           insertions.push(
             db
@@ -1067,7 +1103,7 @@ export class GmailService {
               .values({
                 id: crypto.randomUUID(),
                 userId,
-                categoryId: null,
+                categoryId: matchedCategoryId,
                 rawEventId,
                 incomeScheduleId: null,
                 kind: transaction.kind,
@@ -1089,10 +1125,12 @@ export class GmailService {
           continue;
         }
 
-        const categoryNeedsTransferReset =
-          transaction.kind === "transfer" && existing.categoryId !== null;
+        const nextCategoryId =
+          transaction.kind === "transfer"
+            ? null
+            : (existing.categoryId ?? matchedCategoryId);
         const changed =
-          categoryNeedsTransferReset ||
+          existing.categoryId !== nextCategoryId ||
           existing.kind !== transaction.kind ||
           existing.amount !== transaction.amount ||
           existing.currency !== transaction.currency ||
@@ -1114,8 +1152,7 @@ export class GmailService {
                 postedAt: transaction.postedAt,
                 origin: "gmail",
                 parserId: plugin.id,
-                categoryId:
-                  transaction.kind === "transfer" ? null : existing.categoryId,
+                categoryId: nextCategoryId,
                 incomeScheduleId: null,
                 scheduledFor: null,
                 deletedAt: null,

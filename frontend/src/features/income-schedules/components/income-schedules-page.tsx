@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CalendarClock, Plus } from "lucide-react";
+import { CalendarClock, Pencil, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { RoutePending } from "@/app/route-state";
@@ -163,30 +163,32 @@ function IncomeSchedulesView({ timezone }: IncomeSchedulesViewProps) {
                     <span className="font-medium tabular-nums text-income">
                       +{formatIDR(schedule.amount)}
                     </span>
-                    <div className="flex shrink-0 gap-1">
+                    <div className="flex shrink-0 justify-end gap-1">
                       <Button
                         type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="h-11 md:h-8"
+                        variant="default"
+                        size="icon"
+                        className="size-11 md:size-8"
                         aria-label={`Edit ${schedule.description}`}
+                        title={`Edit ${schedule.description}`}
                         onClick={() => {
                           openEdit(schedule);
                         }}
                       >
-                        Edit
+                        <Pencil aria-hidden="true" />
                       </Button>
                       <Button
                         type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="h-11 md:h-8"
+                        variant="destructive"
+                        size="icon"
+                        className="size-11 md:size-8"
                         aria-label={`Delete ${schedule.description}`}
+                        title={`Delete ${schedule.description}`}
                         onClick={() => {
                           openDelete(schedule);
                         }}
                       >
-                        Delete
+                        <Trash2 aria-hidden="true" />
                       </Button>
                     </div>
                   </div>

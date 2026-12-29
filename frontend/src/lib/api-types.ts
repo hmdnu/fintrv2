@@ -284,6 +284,42 @@ export interface paths {
         patch: operations["updateCategory"];
         trace?: never;
     };
+    "/categories/{id}/merchant-rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List merchant rules */
+        get: operations["listMerchantRules"];
+        put?: never;
+        /** Create a merchant rule */
+        post: operations["createMerchantRule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/categories/{id}/merchant-rules/{ruleId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete a merchant rule */
+        delete: operations["deleteMerchantRule"];
+        options?: never;
+        head?: never;
+        /** Update a merchant rule */
+        patch: operations["updateMerchantRule"];
+        trace?: never;
+    };
     "/transactions": {
         parameters: {
             query?: never;
@@ -2690,6 +2726,488 @@ export interface operations {
                             issues?: Record<string, never>[];
                             /** @enum {string} */
                             reason?: "category_not_found" | "category_name_taken" | "category_in_use";
+                        } | null;
+                    };
+                };
+            };
+            /** @description Unexpected error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        code: number;
+                        message: string;
+                        data: {
+                            /**
+                             * Format: uuid
+                             * @description Correlation ID for detailed server logs.
+                             */
+                            requestId: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    listMerchantRules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Merchant rules ordered by merchant and ID. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        code: number;
+                        message: string;
+                        data: {
+                            merchantRules: {
+                                /** Format: uuid */
+                                id: string;
+                                /** Format: uuid */
+                                categoryId: string;
+                                merchant: string;
+                                /** Format: date-time */
+                                createdAt: string;
+                                /** Format: date-time */
+                                updatedAt: string;
+                            }[];
+                        };
+                    };
+                };
+            };
+            /** @description Invalid category ID. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        code: number;
+                        message: string;
+                        /** @description Detailed error information or null when no details are available. */
+                        data: {
+                            issues?: Record<string, never>[];
+                            /** @enum {string} */
+                            reason?: "category_not_found" | "merchant_rule_not_found" | "merchant_rule_taken" | "merchant_rule_income";
+                        } | null;
+                    };
+                };
+            };
+            /** @description Missing, invalid, or expired session. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        code: number;
+                        message: string;
+                        /** @description Detailed error information or null when no details are available. */
+                        data: {
+                            issues?: Record<string, never>[];
+                            /** @enum {string} */
+                            reason?: "category_not_found" | "merchant_rule_not_found" | "merchant_rule_taken" | "merchant_rule_income";
+                        } | null;
+                    };
+                };
+            };
+            /** @description Category not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        code: number;
+                        message: string;
+                        /** @description Detailed error information or null when no details are available. */
+                        data: {
+                            issues?: Record<string, never>[];
+                            /** @enum {string} */
+                            reason?: "category_not_found" | "merchant_rule_not_found" | "merchant_rule_taken" | "merchant_rule_income";
+                        } | null;
+                    };
+                };
+            };
+            /** @description Unexpected error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        code: number;
+                        message: string;
+                        data: {
+                            /**
+                             * Format: uuid
+                             * @description Correlation ID for detailed server logs.
+                             */
+                            requestId: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    createMerchantRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    merchant: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Merchant rule created. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        code: number;
+                        message: string;
+                        data: {
+                            merchantRule: {
+                                /** Format: uuid */
+                                id: string;
+                                /** Format: uuid */
+                                categoryId: string;
+                                merchant: string;
+                                /** Format: date-time */
+                                createdAt: string;
+                                /** Format: date-time */
+                                updatedAt: string;
+                            };
+                        };
+                    };
+                };
+            };
+            /** @description Invalid category ID or merchant input. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        code: number;
+                        message: string;
+                        /** @description Detailed error information or null when no details are available. */
+                        data: {
+                            issues?: Record<string, never>[];
+                            /** @enum {string} */
+                            reason?: "category_not_found" | "merchant_rule_not_found" | "merchant_rule_taken" | "merchant_rule_income";
+                        } | null;
+                    };
+                };
+            };
+            /** @description Missing, invalid, or expired session. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        code: number;
+                        message: string;
+                        /** @description Detailed error information or null when no details are available. */
+                        data: {
+                            issues?: Record<string, never>[];
+                            /** @enum {string} */
+                            reason?: "category_not_found" | "merchant_rule_not_found" | "merchant_rule_taken" | "merchant_rule_income";
+                        } | null;
+                    };
+                };
+            };
+            /** @description Category not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        code: number;
+                        message: string;
+                        /** @description Detailed error information or null when no details are available. */
+                        data: {
+                            issues?: Record<string, never>[];
+                            /** @enum {string} */
+                            reason?: "category_not_found" | "merchant_rule_not_found" | "merchant_rule_taken" | "merchant_rule_income";
+                        } | null;
+                    };
+                };
+            };
+            /** @description Duplicate merchant or income category. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        code: number;
+                        message: string;
+                        /** @description Detailed error information or null when no details are available. */
+                        data: {
+                            issues?: Record<string, never>[];
+                            /** @enum {string} */
+                            reason?: "category_not_found" | "merchant_rule_not_found" | "merchant_rule_taken" | "merchant_rule_income";
+                        } | null;
+                    };
+                };
+            };
+            /** @description Unexpected error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        code: number;
+                        message: string;
+                        data: {
+                            /**
+                             * Format: uuid
+                             * @description Correlation ID for detailed server logs.
+                             */
+                            requestId: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    deleteMerchantRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                ruleId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Merchant rule deleted. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        code: number;
+                        message: string;
+                        data: null;
+                    };
+                };
+            };
+            /** @description Invalid category ID or rule ID. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        code: number;
+                        message: string;
+                        /** @description Detailed error information or null when no details are available. */
+                        data: {
+                            issues?: Record<string, never>[];
+                            /** @enum {string} */
+                            reason?: "category_not_found" | "merchant_rule_not_found" | "merchant_rule_taken" | "merchant_rule_income";
+                        } | null;
+                    };
+                };
+            };
+            /** @description Missing, invalid, or expired session. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        code: number;
+                        message: string;
+                        /** @description Detailed error information or null when no details are available. */
+                        data: {
+                            issues?: Record<string, never>[];
+                            /** @enum {string} */
+                            reason?: "category_not_found" | "merchant_rule_not_found" | "merchant_rule_taken" | "merchant_rule_income";
+                        } | null;
+                    };
+                };
+            };
+            /** @description Category or merchant rule not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        code: number;
+                        message: string;
+                        /** @description Detailed error information or null when no details are available. */
+                        data: {
+                            issues?: Record<string, never>[];
+                            /** @enum {string} */
+                            reason?: "category_not_found" | "merchant_rule_not_found" | "merchant_rule_taken" | "merchant_rule_income";
+                        } | null;
+                    };
+                };
+            };
+            /** @description Unexpected error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        code: number;
+                        message: string;
+                        data: {
+                            /**
+                             * Format: uuid
+                             * @description Correlation ID for detailed server logs.
+                             */
+                            requestId: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    updateMerchantRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                ruleId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    merchant?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Merchant rule updated. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        code: number;
+                        message: string;
+                        data: {
+                            merchantRule: {
+                                /** Format: uuid */
+                                id: string;
+                                /** Format: uuid */
+                                categoryId: string;
+                                merchant: string;
+                                /** Format: date-time */
+                                createdAt: string;
+                                /** Format: date-time */
+                                updatedAt: string;
+                            };
+                        };
+                    };
+                };
+            };
+            /** @description Invalid category ID, rule ID, or merchant input. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        code: number;
+                        message: string;
+                        /** @description Detailed error information or null when no details are available. */
+                        data: {
+                            issues?: Record<string, never>[];
+                            /** @enum {string} */
+                            reason?: "category_not_found" | "merchant_rule_not_found" | "merchant_rule_taken" | "merchant_rule_income";
+                        } | null;
+                    };
+                };
+            };
+            /** @description Missing, invalid, or expired session. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        code: number;
+                        message: string;
+                        /** @description Detailed error information or null when no details are available. */
+                        data: {
+                            issues?: Record<string, never>[];
+                            /** @enum {string} */
+                            reason?: "category_not_found" | "merchant_rule_not_found" | "merchant_rule_taken" | "merchant_rule_income";
+                        } | null;
+                    };
+                };
+            };
+            /** @description Category or merchant rule not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        code: number;
+                        message: string;
+                        /** @description Detailed error information or null when no details are available. */
+                        data: {
+                            issues?: Record<string, never>[];
+                            /** @enum {string} */
+                            reason?: "category_not_found" | "merchant_rule_not_found" | "merchant_rule_taken" | "merchant_rule_income";
+                        } | null;
+                    };
+                };
+            };
+            /** @description Duplicate merchant or income category. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        code: number;
+                        message: string;
+                        /** @description Detailed error information or null when no details are available. */
+                        data: {
+                            issues?: Record<string, never>[];
+                            /** @enum {string} */
+                            reason?: "category_not_found" | "merchant_rule_not_found" | "merchant_rule_taken" | "merchant_rule_income";
                         } | null;
                     };
                 };

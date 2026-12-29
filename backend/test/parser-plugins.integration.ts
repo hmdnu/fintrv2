@@ -400,6 +400,7 @@ const ALL_MIGRATIONS = [
   "database/migrations/0016_mute_celestials.sql",
   "database/migrations/0017_old_sentinels.sql",
   "database/migrations/0018_furry_guardian.sql",
+  "database/migrations/0019_dear_marvel_zombies.sql",
 ] as const;
 
 function migrationStatements(path: string): string[] {
@@ -795,6 +796,54 @@ function walletNotification(options: {
     "Synthetic wallet notification",
   ].join("\r\n");
 }
+
+function merchantNotification(options: {
+  reference: string;
+  kind: "income" | "expense" | "transfer";
+  merchant: string | null;
+}): string {
+  const payload = JSON.stringify({
+    kind: options.kind,
+    merchant: options.merchant,
+    reference: options.reference,
+  });
+  return [
+    "From: Merchant <no-reply@merchant.example>",
+    "To: synthetic@example.com",
+    "Subject: Merchant notification",
+    "Date: Fri, 6 Feb 2026 03:00:30 +0000",
+    `Merchant-Payload: ${payload}`,
+    "",
+    "Synthetic merchant notification",
+  ].join("\r\n");
+}
+
+const syntheticMerchantPlugin: EmailParserPlugin = {
+  id: "merchant-synthetic",
+  version: "merchant-v1",
+  senderDomains: ["merchant.example"],
+  parse(rawEmail: string): ParsedEmailBatch {
+    const payload = /^Merchant-Payload:\s*(\{.*\})\s*$/m.exec(rawEmail)?.[1];
+    if (payload === undefined) {
+      throw new Error("Synthetic merchant payload missing");
+    }
+    const parsed = JSON.parse(payload) as {
+      kind: "income" | "expense" | "transfer";
+      merchant: string | null;
+      reference: string;
+    };
+    return batch(
+      transaction({
+        kind: parsed.kind,
+        amount: 42000,
+        merchant: parsed.merchant,
+        externalRef: parsed.reference,
+        postedAt: "2026-02-06T03:00:00.000Z",
+        receivedAt: "2026-02-06T03:00:30.000Z",
+      }),
+    );
+  },
+};
 
 type WalletState = {
   version: string;
@@ -1904,6 +1953,372 @@ async function runSyntheticPluginIntegration(): Promise<void> {
   }
 }
 
+async function runMerchantCategorizationIntegration(): Promise<void> {
+  const proxy = await getPlatformProxy<AppEnv["Bindings"]>({
+    configPath: "test/wrangler.jsonc",
+    persist: false,
+    remoteBindings: false,
+    envFiles: ["empty.env"],
+  });
+  const env = proxy.env;
+
+  try {
+    Object.assign(env, { GMAIL_TOKEN_ENCRYPTION_KEY });
+    for (const path of ALL_MIGRATIONS) {
+      await applyMigrationFile(env.DB, path);
+    }
+
+    const now = nowIso();
+    const userId = crypto.randomUUID();
+    const otherUserId = crypto.randomUUID();
+    await d1Run(
+      env.DB,
+      "INSERT INTO users (id, google_sub, email, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+      userId,
+      "merchant-categorization-google-sub",
+      "merchant-categorization@example.test",
+      now,
+      now,
+    );
+    await d1Run(
+      env.DB,
+      "INSERT INTO users (id, google_sub, email, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+      otherUserId,
+      "merchant-categorization-other-google-sub",
+      "merchant-categorization-other@example.test",
+      now,
+      now,
+    );
+
+    const seedCategory = async (
+      ownerId: string,
+      name: string,
+      kind: "income" | "expense",
+    ): Promise<string> => {
+      const id = crypto.randomUUID();
+      await d1Run(
+        env.DB,
+        "INSERT INTO categories (id, user_id, name, kind, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+        id,
+        ownerId,
+        name,
+        kind,
+        now,
+        now,
+      );
+      return id;
+    };
+    const seedRule = async (
+      ownerId: string,
+      categoryId: string,
+      merchant: string,
+      normalizedMerchant: string,
+    ): Promise<string> => {
+      const id = crypto.randomUUID();
+      await d1Run(
+        env.DB,
+        "INSERT INTO merchant_rules (id, user_id, category_id, merchant, normalized_merchant, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        id,
+        ownerId,
+        categoryId,
+        merchant,
+        normalizedMerchant,
+        now,
+        now,
+      );
+      return id;
+    };
+
+    const foodCategoryId = await seedCategory(userId, "Food", "expense");
+    const shoppingCategoryId = await seedCategory(
+      userId,
+      "Shopping",
+      "expense",
+    );
+    const otherUserCategoryId = await seedCategory(
+      otherUserId,
+      "Other Food",
+      "expense",
+    );
+    const naspadRuleId = await seedRule(
+      userId,
+      foodCategoryId,
+      "Naspad Suhat",
+      "naspad suhat",
+    );
+    await seedRule(userId, foodCategoryId, "Warung A", "warung a");
+    await seedRule(
+      otherUserId,
+      otherUserCategoryId,
+      "Other User Shop",
+      "other user shop",
+    );
+
+    const imap = new QueueImapClient();
+    const plugins = [syntheticMerchantPlugin] as const;
+    const service = createGmailService({
+      imapClient: imap,
+      parserPlugins: plugins,
+    });
+    const account = await service.connect(env, userId, {
+      email: "merchant@example.test",
+      appPassword: "synthetic-merchant-password",
+    });
+    expectCondition(account.id.length > 0, "merchant account id");
+
+    const messages: {
+      uid: number;
+      reference: string;
+      kind: "income" | "expense" | "transfer";
+      merchant: string | null;
+    }[] = [
+      {
+        uid: 1,
+        reference: "NASPAD-SUHAT-SPACED",
+        kind: "expense",
+        merchant: "  NASPAD   SUHAT ",
+      },
+      {
+        uid: 2,
+        reference: "WARUNG-A",
+        kind: "expense",
+        merchant: "Warung A",
+      },
+      {
+        uid: 3,
+        reference: "NASPAD-SUHAT-EXTRA",
+        kind: "expense",
+        merchant: "Naspad Suhat Extra",
+      },
+      {
+        uid: 4,
+        reference: "INCOME-NASPAD",
+        kind: "income",
+        merchant: "Naspad Suhat",
+      },
+      {
+        uid: 5,
+        reference: "TRANSFER-NASPAD",
+        kind: "transfer",
+        merchant: "Naspad Suhat",
+      },
+      {
+        uid: 6,
+        reference: "OTHER-USER-SHOP",
+        kind: "expense",
+        merchant: "Other User Shop",
+      },
+      {
+        uid: 7,
+        reference: "REPLAY-MERCHANT",
+        kind: "expense",
+        merchant: "Replay Merchant",
+      },
+      {
+        uid: 8,
+        reference: "NASPAD-SUHAT-PLAIN",
+        kind: "expense",
+        merchant: "Naspad Suhat",
+      },
+    ];
+    imap.queue(
+      imapBatch(
+        10,
+        messages.length + 1,
+        messages.length,
+        messages.map((message) => ({
+          uid: message.uid,
+          rawEmail: merchantNotification(message),
+        })),
+      ),
+    );
+
+    const initialSummary = await service.fetchAll(env);
+    expectEqual(initialSummary.accounts, 1, "merchant fetch account count");
+    expectEqual(
+      initialSummary.messages,
+      messages.length,
+      "merchant fetch message count",
+    );
+    expectEqual(initialSummary.failed, 0, "merchant fetch failed count");
+
+    const readCategoryByRef = async (): Promise<
+      Map<string, string | null>
+    > => {
+      const rows = await d1All<{
+        external_ref: string;
+        category_id: string | null;
+      }>(
+        env.DB,
+        "SELECT external_ref, category_id FROM transactions WHERE user_id = ?",
+        userId,
+      );
+      return new Map(
+        rows.map((row) => [row.external_ref, row.category_id]),
+      );
+    };
+
+    const initialCategories = await readCategoryByRef();
+    expectEqual(
+      initialCategories.size,
+      messages.length,
+      "merchant fetch transaction count",
+    );
+    expectEqual(
+      initialCategories.get("NASPAD-SUHAT-SPACED"),
+      foodCategoryId,
+      "normalized merchant match categorizes transaction",
+    );
+    expectEqual(
+      initialCategories.get("WARUNG-A"),
+      foodCategoryId,
+      "second rule on same category categorizes transaction",
+    );
+    expectEqual(
+      initialCategories.get("NASPAD-SUHAT-EXTRA"),
+      null,
+      "merchant matching is exact only",
+    );
+    expectEqual(
+      initialCategories.get("INCOME-NASPAD"),
+      null,
+      "income transaction ignores expense rule",
+    );
+    expectEqual(
+      initialCategories.get("TRANSFER-NASPAD"),
+      null,
+      "transfer transaction ignores expense rule",
+    );
+    expectEqual(
+      initialCategories.get("OTHER-USER-SHOP"),
+      null,
+      "another user's rule does not match",
+    );
+    expectEqual(
+      initialCategories.get("REPLAY-MERCHANT"),
+      null,
+      "unmatched merchant stays uncategorized",
+    );
+    expectEqual(
+      initialCategories.get("NASPAD-SUHAT-PLAIN"),
+      foodCategoryId,
+      "plain merchant match categorizes transaction",
+    );
+
+    const otherUserTransactions = await d1One<{ count: number }>(
+      env.DB,
+      "SELECT COUNT(*) AS count FROM transactions WHERE user_id = ?",
+      otherUserId,
+    );
+    expectEqual(otherUserTransactions?.count, 0, "other user has no rows");
+
+    await seedRule(
+      userId,
+      foodCategoryId,
+      "Replay Merchant",
+      "replay merchant",
+    );
+    await d1Run(
+      env.DB,
+      "UPDATE merchant_rules SET category_id = ?, updated_at = ? WHERE id = ?",
+      shoppingCategoryId,
+      now,
+      naspadRuleId,
+    );
+    const movedRule = await d1One<{ category_id: string }>(
+      env.DB,
+      "SELECT category_id FROM merchant_rules WHERE id = ?",
+      naspadRuleId,
+    );
+    expectEqual(
+      movedRule?.category_id,
+      shoppingCategoryId,
+      "rule moved to another category",
+    );
+
+    for (const externalId of ["10:1", "10:7", "10:8"]) {
+      await d1Run(
+        env.DB,
+        "UPDATE raw_events SET parser_version = ? WHERE user_id = ? AND external_id = ?",
+        "merchant-v0",
+        userId,
+        externalId,
+      );
+    }
+    imap.queue(emptyImapBatch(10, messages.length + 1, messages.length));
+    const replaySummary = await service.fetchAll(env);
+    expectEqual(replaySummary.accounts, 1, "replay account count");
+    expectEqual(replaySummary.messages, 0, "replay has no new messages");
+    expectEqual(replaySummary.failed, 0, "replay failed count");
+
+    const replayedCategories = await readCategoryByRef();
+    expectEqual(
+      replayedCategories.get("REPLAY-MERCHANT"),
+      foodCategoryId,
+      "replay fills null category from new rule",
+    );
+    expectEqual(
+      replayedCategories.get("NASPAD-SUHAT-SPACED"),
+      foodCategoryId,
+      "replay keeps already categorized row",
+    );
+    expectEqual(
+      replayedCategories.get("NASPAD-SUHAT-PLAIN"),
+      foodCategoryId,
+      "replay never replaces non-null category",
+    );
+    expectEqual(
+      replayedCategories.get("NASPAD-SUHAT-EXTRA"),
+      null,
+      "replay leaves unmatched row uncategorized",
+    );
+    expectEqual(
+      replayedCategories.get("INCOME-NASPAD"),
+      null,
+      "replay keeps income row uncategorized",
+    );
+    expectEqual(
+      replayedCategories.get("TRANSFER-NASPAD"),
+      null,
+      "replay keeps transfer row uncategorized",
+    );
+    expectEqual(
+      replayedCategories.get("OTHER-USER-SHOP"),
+      null,
+      "replay ignores another user's rule",
+    );
+
+    const replayedRawEvents = await d1All<{
+      external_id: string;
+      status: string;
+      parser_version: string;
+    }>(
+      env.DB,
+      "SELECT external_id, status, parser_version FROM raw_events WHERE user_id = ? ORDER BY external_id",
+      userId,
+    );
+    expectEqual(
+      replayedRawEvents.length,
+      messages.length,
+      "one raw event per message",
+    );
+    for (const rawEvent of replayedRawEvents) {
+      expectEqual(
+        rawEvent.status,
+        "parsed",
+        `raw event ${rawEvent.external_id} parsed`,
+      );
+      expectEqual(
+        rawEvent.parser_version,
+        "merchant-v1",
+        `raw event ${rawEvent.external_id} replay version`,
+      );
+    }
+  } finally {
+    await proxy.dispose();
+  }
+}
+
 async function runDefaultFactorySmokeTest(): Promise<void> {
   const proxy = await getPlatformProxy<AppEnv["Bindings"]>({
     configPath: "test/wrangler.jsonc",
@@ -1972,5 +2387,7 @@ await runIsolatedMigrationTest();
 console.log("parser plugin migration integration passed");
 await runSyntheticPluginIntegration();
 console.log("parser plugin synthetic integration passed");
+await runMerchantCategorizationIntegration();
+console.log("merchant categorization integration passed");
 await runDefaultFactorySmokeTest();
 console.log("parser plugin default factory smoke passed");

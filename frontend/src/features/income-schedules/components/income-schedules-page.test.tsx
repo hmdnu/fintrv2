@@ -183,12 +183,18 @@ describe("IncomeSchedulesPage", () => {
     expect(
       screen.getByText((content) => content === "+Rp 1.500.000"),
     ).toBeVisible();
-    expect(
-      screen.getByRole("button", { name: "Edit Monthly salary" }),
-    ).toBeVisible();
-    expect(
-      screen.getByRole("button", { name: "Delete Monthly salary" }),
-    ).toBeVisible();
+    const editButton = screen.getByRole("button", {
+      name: "Edit Monthly salary",
+    });
+    const deleteButton = screen.getByRole("button", {
+      name: "Delete Monthly salary",
+    });
+    expect(editButton).toBeVisible();
+    expect(editButton).toHaveAttribute("title", "Edit Monthly salary");
+    expect(editButton.querySelector("svg")).not.toBeNull();
+    expect(deleteButton).toBeVisible();
+    expect(deleteButton).toHaveAttribute("title", "Delete Monthly salary");
+    expect(deleteButton.querySelector("svg")).not.toBeNull();
   });
 
   it("falls back to Uncategorized without blanking the list when categories fail", async () => {

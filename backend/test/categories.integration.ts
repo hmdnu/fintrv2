@@ -4,6 +4,7 @@ import { Hono } from "hono";
 import { getPlatformProxy } from "wrangler";
 import { createDatabase } from "../database/client";
 import { incomeSchedules } from "../database/schema/income-schedules.schema";
+import { merchantRules } from "../database/schema/merchant-rules.schema";
 import { rawEvents } from "../database/schema/raw-events.schema";
 import { sessions } from "../database/schema/sessions.schema";
 import { transactions } from "../database/schema/transactions.schema";
@@ -46,6 +47,28 @@ type CategoryRow = {
   user_id: string;
   name: string;
   kind: string;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+};
+
+type MerchantRuleJson = {
+  id: string;
+  categoryId: string;
+  merchant: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+type MerchantRuleData = { merchantRule: MerchantRuleJson };
+type MerchantRuleListData = { merchantRules: MerchantRuleJson[] };
+
+type MerchantRuleRow = {
+  id: string;
+  user_id: string;
+  category_id: string;
+  merchant: string;
+  normalized_merchant: string;
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
@@ -178,6 +201,48 @@ function expectCategorySchema(
   );
 }
 
+function expectMerchantRuleSchema(
+  schema: Schema | undefined,
+  label: string,
+): void {
+  assert(schema, `${label} missing merchant rule schema`);
+  for (const key of [
+    "id",
+    "categoryId",
+    "merchant",
+    "createdAt",
+    "updatedAt",
+  ]) {
+    assert(schema.required?.includes(key), `${label} missing ${key}`);
+  }
+  expectEqual(schema.properties?.id?.format, "uuid", `${label} ID format`);
+  expectEqual(
+    schema.properties?.categoryId?.format,
+    "uuid",
+    `${label} category ID format`,
+  );
+  expectEqual(
+    schema.properties?.merchant?.minLength,
+    1,
+    `${label} merchant minLength`,
+  );
+  expectEqual(
+    schema.properties?.merchant?.maxLength,
+    500,
+    `${label} merchant maxLength`,
+  );
+  expectEqual(
+    schema.properties?.createdAt?.format,
+    "date-time",
+    `${label} createdAt format`,
+  );
+  expectEqual(
+    schema.properties?.updatedAt?.format,
+    "date-time",
+    `${label} updatedAt format`,
+  );
+}
+
 let stage = "setup";
 
 async function applyMigration(db: D1Database, path: string): Promise<void> {
@@ -266,6 +331,10 @@ async function main(): Promise<void> {
     await applyMigration(
       env.DB,
       "database/migrations/0018_furry_guardian.sql",
+    );
+    await applyMigration(
+      env.DB,
+      "database/migrations/0019_dear_marvel_zombies.sql",
     );
 
     stage = "fixtures";
@@ -366,6 +435,45 @@ async function main(): Promise<void> {
       expectEqual(body.message, "Category created", `${stage} message mismatch`);
       assert(body.data?.category, `${stage} missing category`);
       return body.data.category;
+    };
+
+    const merchantRuleRow = async (id: string): Promise<MerchantRuleRow> => {
+      const row = await env.DB.prepare(
+        "SELECT id, user_id, category_id, merchant, normalized_merchant, created_at, updated_at, deleted_at FROM merchant_rules WHERE id = ?",
+      )
+        .bind(id)
+        .first<MerchantRuleRow>();
+      assert(row, `Missing persisted merchant rule ${id}`);
+      return row;
+    };
+
+    const merchantRuleCount = async (): Promise<number> => {
+      const row = await env.DB.prepare(
+        "SELECT COUNT(*) AS count FROM merchant_rules",
+      ).first<{ count: number }>();
+      assert(row, "Missing merchant rule count");
+      return row.count;
+    };
+
+    const createMerchantRule = async (
+      token: string,
+      categoryId: string,
+      merchant: string,
+    ): Promise<MerchantRuleJson> => {
+      const { response, body } = await request<MerchantRuleData>(
+        "POST",
+        `/categories/${categoryId}/merchant-rules`,
+        token,
+        { merchant },
+      );
+      expectEqual(response.status, 201, `${stage} status mismatch`);
+      expectEqual(
+        body.message,
+        "Merchant rule created",
+        `${stage} message mismatch`,
+      );
+      assert(body.data?.merchantRule, `${stage} missing merchant rule`);
+      return body.data.merchantRule;
     };
 
     const expectCategoryError = async (
@@ -1046,6 +1154,739 @@ async function main(): Promise<void> {
       );
     }
 
+    stage = "merchant rule unauthorized";
+    const unauthorizedMerchantRuleRoutes: {
+      method: string;
+      path: string;
+      body?: unknown;
+    }[] = [
+      { method: "GET", path: `/categories/${foodA.id}/merchant-rules` },
+      {
+        method: "POST",
+        path: `/categories/${foodA.id}/merchant-rules`,
+        body: { merchant: "Unauthorized" },
+      },
+      {
+        method: "PATCH",
+        path: `/categories/${foodA.id}/merchant-rules/${crypto.randomUUID()}`,
+        body: { merchant: "Unauthorized" },
+      },
+      {
+        method: "DELETE",
+        path: `/categories/${foodA.id}/merchant-rules/${crypto.randomUUID()}`,
+      },
+    ];
+    for (const route of unauthorizedMerchantRuleRoutes) {
+      for (const token of [undefined, "invalid-session"]) {
+        const { response, body } = await request<null>(
+          route.method,
+          route.path,
+          token,
+          route.body,
+        );
+        expectEqual(response.status, 401, `${stage} status mismatch`);
+        expectEqual(body.message, "Unauthorized", `${stage} message mismatch`);
+        expectEqual(body.data, null, `${stage} data mismatch`);
+      }
+    }
+    expectEqual(
+      await merchantRuleCount(),
+      0,
+      "Unauthorized merchant rule requests wrote rows",
+    );
+
+    stage = "merchant rule category scope";
+    const ruleCategory = await createCategory(tokenA, "Rule Food", "expense");
+    const secondRuleCategory = await createCategory(
+      tokenA,
+      "Rule Food Two",
+      "expense",
+    );
+    const ruleCategoryB = await createCategory(
+      tokenB,
+      "B Rule Food",
+      "expense",
+    );
+    const missingRuleCategoryId = crypto.randomUUID();
+    await expectCategoryError(
+      "GET",
+      `/categories/${missingRuleCategoryId}/merchant-rules`,
+      tokenA,
+      undefined,
+      404,
+      "Category not found",
+      "category_not_found",
+    );
+    await expectCategoryError(
+      "POST",
+      `/categories/${missingRuleCategoryId}/merchant-rules`,
+      tokenA,
+      { merchant: "Ghost Shop" },
+      404,
+      "Category not found",
+      "category_not_found",
+    );
+    await expectCategoryError(
+      "GET",
+      `/categories/${ruleCategory.id}/merchant-rules`,
+      tokenB,
+      undefined,
+      404,
+      "Category not found",
+      "category_not_found",
+    );
+    await expectCategoryError(
+      "POST",
+      `/categories/${ruleCategory.id}/merchant-rules`,
+      tokenB,
+      { merchant: "Stolen Shop" },
+      404,
+      "Category not found",
+      "category_not_found",
+    );
+    expectEqual(
+      await merchantRuleCount(),
+      0,
+      "Scoped merchant rule failures wrote rows",
+    );
+
+    stage = "merchant rule invalid params";
+    const merchantValidationApp = new Hono<AppEnv>();
+    const merchantValidationController = new CategoriesController(
+      new CategoriesService(createDatabase),
+    );
+    merchantValidationApp.get("/invalid-rules", (c) =>
+      merchantValidationController.listMerchantRules(c),
+    );
+    merchantValidationApp.post("/invalid-rules", (c) =>
+      merchantValidationController.createMerchantRule(c),
+    );
+    merchantValidationApp.patch("/invalid-rules", (c) =>
+      merchantValidationController.updateMerchantRule(c),
+    );
+    merchantValidationApp.delete("/invalid-rules", (c) =>
+      merchantValidationController.deleteMerchantRule(c),
+    );
+    for (const method of ["GET", "POST", "PATCH", "DELETE"]) {
+      stage = `invalid merchant rule params ${method}`;
+      const response = await merchantValidationApp.fetch(
+        new Request("http://localhost/invalid-rules", { method }),
+        env,
+        proxy.ctx,
+      );
+      const body = await parseApiEnvelope<{ issues: unknown[] }>(
+        response,
+        stage,
+      );
+      expectEqual(response.status, 400, `${stage} status mismatch`);
+      expectEqual(body.message, "Invalid request", `${stage} message mismatch`);
+      assert(body.data.issues.length > 0, `${stage} missing issues`);
+    }
+
+    stage = "merchant rule validation";
+    const ruleValidationCategory = await createCategory(
+      tokenA,
+      "Rule Validation",
+      "expense",
+    );
+    await expectValidation(
+      "POST",
+      `/categories/${ruleValidationCategory.id}/merchant-rules`,
+      { merchant: "   " },
+    );
+    await expectValidation(
+      "POST",
+      `/categories/${ruleValidationCategory.id}/merchant-rules`,
+      { merchant: "x".repeat(501) },
+    );
+    await expectValidation(
+      "POST",
+      `/categories/${ruleValidationCategory.id}/merchant-rules`,
+      {},
+    );
+    await expectValidation(
+      "POST",
+      `/categories/${ruleValidationCategory.id}/merchant-rules`,
+      "{",
+    );
+    const validationRule = await createMerchantRule(
+      tokenA,
+      ruleValidationCategory.id,
+      "Validation Shop",
+    );
+    await expectValidation(
+      "PATCH",
+      `/categories/${ruleValidationCategory.id}/merchant-rules/${validationRule.id}`,
+      {},
+    );
+    await expectValidation(
+      "PATCH",
+      `/categories/${ruleValidationCategory.id}/merchant-rules/${validationRule.id}`,
+      { merchant: "   " },
+    );
+    await expectValidation(
+      "PATCH",
+      `/categories/${ruleValidationCategory.id}/merchant-rules/${validationRule.id}`,
+      { merchant: "x".repeat(501) },
+    );
+    expectEqual(
+      await merchantRuleCount(),
+      1,
+      "Merchant rule validation wrote rows",
+    );
+
+    stage = "merchant rule create and list";
+    const ruleTimestampBefore = nowIso();
+    const warungRule = await createMerchantRule(
+      tokenA,
+      ruleCategory.id,
+      "  Warung A  ",
+    );
+    expectEqual(
+      warungRule.merchant,
+      "Warung A",
+      "Create did not trim merchant",
+    );
+    expectEqual(
+      warungRule.categoryId,
+      ruleCategory.id,
+      "Merchant rule category mismatch",
+    );
+    assert(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        warungRule.id,
+      ),
+      "Merchant rule ID is not a UUID",
+    );
+    expectEqual(
+      new Date(warungRule.createdAt).toISOString(),
+      warungRule.createdAt,
+      "Merchant rule createdAt is not ISO 8601",
+    );
+    expectEqual(
+      new Date(warungRule.updatedAt).toISOString(),
+      warungRule.updatedAt,
+      "Merchant rule updatedAt is not ISO 8601",
+    );
+    expectEqual(
+      warungRule.createdAt,
+      warungRule.updatedAt,
+      "Merchant rule create timestamps differ",
+    );
+    const persistedWarung = await merchantRuleRow(warungRule.id);
+    expectEqual(persistedWarung.user_id, userA.id, "Rule user_id mismatch");
+    expectEqual(
+      persistedWarung.category_id,
+      ruleCategory.id,
+      "Rule category_id mismatch",
+    );
+    expectEqual(
+      persistedWarung.merchant,
+      "Warung A",
+      "Persisted rule merchant mismatch",
+    );
+    expectEqual(
+      persistedWarung.normalized_merchant,
+      "warung a",
+      "Persisted normalized merchant mismatch",
+    );
+    expectEqual(
+      persistedWarung.deleted_at,
+      null,
+      "New merchant rule is deleted",
+    );
+    assert(
+      persistedWarung.created_at >= ruleTimestampBefore &&
+        persistedWarung.created_at <= nowIso(),
+      "Merchant rule created_at is outside the request interval",
+    );
+
+    const naspadRule = await createMerchantRule(
+      tokenA,
+      ruleCategory.id,
+      "Naspad Suhat",
+    );
+
+    const ruleList = await request<MerchantRuleListData>(
+      "GET",
+      `/categories/${ruleCategory.id}/merchant-rules`,
+      tokenA,
+    );
+    expectEqual(
+      ruleList.response.status,
+      200,
+      "Merchant rule list status mismatch",
+    );
+    expectEqual(
+      ruleList.body.message,
+      "Merchant rules",
+      "Merchant rule list message mismatch",
+    );
+    expectJsonEqual(
+      Object.keys(ruleList.body.data).sort(),
+      ["merchantRules"],
+      "Merchant rule list data keys mismatch",
+    );
+    expectJsonEqual(
+      ruleList.body.data.merchantRules.map((rule) => rule.merchant),
+      ["Naspad Suhat", "Warung A"],
+      "Merchant rule ordering by merchant mismatch",
+    );
+    expectJsonEqual(
+      ruleList.body.data.merchantRules.map((rule) => rule.id),
+      [naspadRule.id, warungRule.id],
+      "Merchant rule list order mismatch",
+    );
+    for (const rule of ruleList.body.data.merchantRules) {
+      expectJsonEqual(
+        Object.keys(rule).sort(),
+        ["categoryId", "createdAt", "id", "merchant", "updatedAt"],
+        "Merchant rule wire fields mismatch",
+      );
+      expectEqual(
+        rule.categoryId,
+        ruleCategory.id,
+        "Merchant rule wire category mismatch",
+      );
+    }
+
+    stage = "merchant rule duplicates";
+    const duplicateMerchantVariants = [
+      "  naspad   suhat ",
+      "\uFF2E\uFF41\uFF53\uFF50\uFF41\uFF44\u3000\uFF33\uFF55\uFF48\uFF41\uFF54",
+    ];
+    for (const merchant of duplicateMerchantVariants) {
+      await expectCategoryError(
+        "POST",
+        `/categories/${secondRuleCategory.id}/merchant-rules`,
+        tokenA,
+        { merchant },
+        409,
+        "Merchant rule already exists",
+        "merchant_rule_taken",
+      );
+    }
+    const crossTenantRule = await createMerchantRule(
+      tokenB,
+      ruleCategoryB.id,
+      "naspad suhat",
+    );
+    assert(
+      crossTenantRule.id !== naspadRule.id,
+      "Another user received the same merchant rule ID",
+    );
+    const chickenRule = await createMerchantRule(
+      tokenA,
+      secondRuleCategory.id,
+      "Chicken Corner",
+    );
+    const chickenBeforeDuplicateUpdate = await merchantRuleRow(chickenRule.id);
+    await expectCategoryError(
+      "PATCH",
+      `/categories/${secondRuleCategory.id}/merchant-rules/${chickenRule.id}`,
+      tokenA,
+      { merchant: " WARUNG a  " },
+      409,
+      "Merchant rule already exists",
+      "merchant_rule_taken",
+    );
+    expectJsonEqual(
+      await merchantRuleRow(chickenRule.id),
+      chickenBeforeDuplicateUpdate,
+      "Duplicate merchant rule update changed a row",
+    );
+
+    stage = "merchant rule cross-tenant isolation";
+    const naspadBeforeCrossTenant = await merchantRuleRow(naspadRule.id);
+    await expectCategoryError(
+      "GET",
+      `/categories/${ruleCategoryB.id}/merchant-rules`,
+      tokenA,
+      undefined,
+      404,
+      "Category not found",
+      "category_not_found",
+    );
+    await expectCategoryError(
+      "PATCH",
+      `/categories/${ruleCategory.id}/merchant-rules/${naspadRule.id}`,
+      tokenB,
+      { merchant: "Stolen" },
+      404,
+      "Category not found",
+      "category_not_found",
+    );
+    await expectCategoryError(
+      "DELETE",
+      `/categories/${ruleCategory.id}/merchant-rules/${naspadRule.id}`,
+      tokenB,
+      undefined,
+      404,
+      "Category not found",
+      "category_not_found",
+    );
+    expectJsonEqual(
+      await merchantRuleRow(naspadRule.id),
+      naspadBeforeCrossTenant,
+      "Cross-tenant merchant rule requests changed User A rule",
+    );
+    await expectCategoryError(
+      "PATCH",
+      `/categories/${secondRuleCategory.id}/merchant-rules/${naspadRule.id}`,
+      tokenA,
+      { merchant: "Moved" },
+      404,
+      "Merchant rule not found",
+      "merchant_rule_not_found",
+    );
+    await expectCategoryError(
+      "DELETE",
+      `/categories/${secondRuleCategory.id}/merchant-rules/${naspadRule.id}`,
+      tokenA,
+      undefined,
+      404,
+      "Merchant rule not found",
+      "merchant_rule_not_found",
+    );
+    await expectCategoryError(
+      "PATCH",
+      `/categories/${ruleCategory.id}/merchant-rules/${crypto.randomUUID()}`,
+      tokenA,
+      { merchant: "Missing" },
+      404,
+      "Merchant rule not found",
+      "merchant_rule_not_found",
+    );
+    await expectCategoryError(
+      "DELETE",
+      `/categories/${ruleCategory.id}/merchant-rules/${crypto.randomUUID()}`,
+      tokenA,
+      undefined,
+      404,
+      "Merchant rule not found",
+      "merchant_rule_not_found",
+    );
+
+    stage = "merchant rule updates";
+    await Bun.sleep(5);
+    const naspadBeforeUpdate = await merchantRuleRow(naspadRule.id);
+    const selfUpdate = await request<MerchantRuleData>(
+      "PATCH",
+      `/categories/${ruleCategory.id}/merchant-rules/${naspadRule.id}`,
+      tokenA,
+      { merchant: "  NASPAD   Suhat " },
+    );
+    expectEqual(
+      selfUpdate.response.status,
+      200,
+      "Merchant rule update status mismatch",
+    );
+    expectEqual(
+      selfUpdate.body.message,
+      "Merchant rule updated",
+      "Merchant rule update message mismatch",
+    );
+    expectEqual(
+      selfUpdate.body.data.merchantRule.merchant,
+      "NASPAD   Suhat",
+      "Merchant rule update did not trim merchant",
+    );
+    expectEqual(
+      selfUpdate.body.data.merchantRule.id,
+      naspadRule.id,
+      "Merchant rule update changed ID",
+    );
+    const naspadAfterUpdate = await merchantRuleRow(naspadRule.id);
+    expectEqual(
+      naspadAfterUpdate.merchant,
+      "NASPAD   Suhat",
+      "Persisted updated merchant mismatch",
+    );
+    expectEqual(
+      naspadAfterUpdate.normalized_merchant,
+      "naspad suhat",
+      "Persisted updated normalized merchant mismatch",
+    );
+    assert(
+      naspadAfterUpdate.updated_at > naspadBeforeUpdate.updated_at,
+      "Merchant rule update did not change updated_at",
+    );
+    expectEqual(
+      naspadAfterUpdate.created_at,
+      naspadBeforeUpdate.created_at,
+      "Merchant rule update changed created_at",
+    );
+    expectEqual(
+      selfUpdate.body.data.merchantRule.updatedAt,
+      naspadAfterUpdate.updated_at,
+      "Merchant rule updated timestamp JSON mismatch",
+    );
+
+    stage = "merchant rule soft delete";
+    const warungBeforeDelete = await merchantRuleRow(warungRule.id);
+    await Bun.sleep(5);
+    const ruleDeleteResult = await request<null>(
+      "DELETE",
+      `/categories/${ruleCategory.id}/merchant-rules/${warungRule.id}`,
+      tokenA,
+    );
+    expectEqual(
+      ruleDeleteResult.response.status,
+      200,
+      "Merchant rule delete status mismatch",
+    );
+    expectEqual(
+      ruleDeleteResult.body.message,
+      "Merchant rule deleted",
+      "Merchant rule delete message mismatch",
+    );
+    expectEqual(
+      ruleDeleteResult.body.data,
+      null,
+      "Merchant rule delete data mismatch",
+    );
+    const warungDeletedRow = await merchantRuleRow(warungRule.id);
+    assert(
+      warungDeletedRow.deleted_at !== null,
+      "Merchant rule delete was not soft",
+    );
+    expectEqual(
+      new Date(warungDeletedRow.deleted_at).toISOString(),
+      warungDeletedRow.deleted_at,
+      "Merchant rule deleted_at is not ISO 8601",
+    );
+    assert(
+      warungDeletedRow.updated_at > warungBeforeDelete.updated_at,
+      "Merchant rule delete did not change updated_at",
+    );
+    expectEqual(
+      warungDeletedRow.deleted_at,
+      warungDeletedRow.updated_at,
+      "Merchant rule delete timestamps differ",
+    );
+    const listAfterRuleDelete = await request<MerchantRuleListData>(
+      "GET",
+      `/categories/${ruleCategory.id}/merchant-rules`,
+      tokenA,
+    );
+    expectJsonEqual(
+      listAfterRuleDelete.body.data.merchantRules.map((rule) => rule.id),
+      [naspadRule.id],
+      "Deleted merchant rule remains in list",
+    );
+    await expectCategoryError(
+      "DELETE",
+      `/categories/${ruleCategory.id}/merchant-rules/${warungRule.id}`,
+      tokenA,
+      undefined,
+      404,
+      "Merchant rule not found",
+      "merchant_rule_not_found",
+    );
+    const reusedWarungRule = await createMerchantRule(
+      tokenA,
+      secondRuleCategory.id,
+      "warung a",
+    );
+    assert(
+      reusedWarungRule.id !== warungRule.id,
+      "Normalized merchant reuse replaced the deleted rule",
+    );
+    expectEqual(
+      (await merchantRuleRow(reusedWarungRule.id)).normalized_merchant,
+      "warung a",
+      "Reused normalized merchant mismatch",
+    );
+
+    stage = "merchant rule kind guard";
+    const ruleCategoryBeforeKind = await categoryRow(ruleCategory.id);
+    await expectCategoryError(
+      "PATCH",
+      `/categories/${ruleCategory.id}`,
+      tokenA,
+      { kind: "income" },
+      409,
+      "Category is in use",
+      "category_in_use",
+    );
+    expectJsonEqual(
+      await categoryRow(ruleCategory.id),
+      ruleCategoryBeforeKind,
+      "Merchant rule kind guard changed category",
+    );
+    const naspadDelete = await request<null>(
+      "DELETE",
+      `/categories/${ruleCategory.id}/merchant-rules/${naspadRule.id}`,
+      tokenA,
+    );
+    expectEqual(
+      naspadDelete.response.status,
+      200,
+      "Merchant rule cleanup delete status mismatch",
+    );
+    await Bun.sleep(5);
+    const kindUpdate = await request<CategoryData>(
+      "PATCH",
+      `/categories/${ruleCategory.id}`,
+      tokenA,
+      { kind: "income" },
+    );
+    expectEqual(
+      kindUpdate.response.status,
+      200,
+      "Kind change after rule deletion status mismatch",
+    );
+    expectEqual(
+      kindUpdate.body.message,
+      "Category updated",
+      "Kind change after rule deletion message mismatch",
+    );
+    expectEqual(
+      kindUpdate.body.data.category.kind,
+      "income",
+      "Kind change after rule deletion mismatch",
+    );
+
+    stage = "merchant rule income guard";
+    const ruleCountBeforeIncome = await merchantRuleCount();
+    await expectCategoryError(
+      "POST",
+      `/categories/${ruleCategory.id}/merchant-rules`,
+      tokenA,
+      { merchant: "Income Shop" },
+      409,
+      "Merchant rules are only available for expense categories",
+      "merchant_rule_income",
+    );
+    expectEqual(
+      await merchantRuleCount(),
+      ruleCountBeforeIncome,
+      "Income merchant rule create wrote a row",
+    );
+    const incomeRuleId = crypto.randomUUID();
+    const incomeRuleTimestamp = nowIso();
+    await db.insert(merchantRules).values({
+      id: incomeRuleId,
+      userId: userA.id,
+      categoryId: ruleCategory.id,
+      merchant: "Legacy Income Shop",
+      normalizedMerchant: "legacy income shop",
+      createdAt: incomeRuleTimestamp,
+      updatedAt: incomeRuleTimestamp,
+    });
+    await expectCategoryError(
+      "PATCH",
+      `/categories/${ruleCategory.id}/merchant-rules/${incomeRuleId}`,
+      tokenA,
+      { merchant: "Updated Income Shop" },
+      409,
+      "Merchant rules are only available for expense categories",
+      "merchant_rule_income",
+    );
+    expectEqual(
+      (await merchantRuleRow(incomeRuleId)).merchant,
+      "Legacy Income Shop",
+      "Income merchant rule update changed the row",
+    );
+
+    stage = "merchant rule category deletion";
+    const doomedCategory = await createCategory(
+      tokenA,
+      "Doomed Rules",
+      "expense",
+    );
+    const doomedRule = await createMerchantRule(
+      tokenA,
+      doomedCategory.id,
+      "Doomed Shop",
+    );
+    const doomedRuleBeforeDelete = await merchantRuleRow(doomedRule.id);
+    await Bun.sleep(5);
+    const doomedCategoryDelete = await request<null>(
+      "DELETE",
+      `/categories/${doomedCategory.id}`,
+      tokenA,
+    );
+    expectEqual(
+      doomedCategoryDelete.response.status,
+      200,
+      "Doomed category delete status mismatch",
+    );
+    expectEqual(
+      doomedCategoryDelete.body.message,
+      "Category deleted",
+      "Doomed category delete message mismatch",
+    );
+    const deletedDoomedCategory = await categoryRow(doomedCategory.id);
+    const deletedDoomedRule = await merchantRuleRow(doomedRule.id);
+    assert(
+      deletedDoomedCategory.deleted_at !== null,
+      "Doomed category was not soft deleted",
+    );
+    assert(
+      deletedDoomedRule.deleted_at !== null,
+      "Category deletion did not soft-delete its rules",
+    );
+    expectEqual(
+      deletedDoomedRule.deleted_at,
+      deletedDoomedCategory.deleted_at,
+      "Category deletion did not batch rule soft deletion",
+    );
+    expectEqual(
+      deletedDoomedRule.updated_at,
+      deletedDoomedCategory.updated_at,
+      "Category deletion batch timestamps differ",
+    );
+    assert(
+      deletedDoomedRule.updated_at > doomedRuleBeforeDelete.updated_at,
+      "Category deletion did not change rule updated_at",
+    );
+    await expectCategoryError(
+      "GET",
+      `/categories/${doomedCategory.id}/merchant-rules`,
+      tokenA,
+      undefined,
+      404,
+      "Category not found",
+      "category_not_found",
+    );
+    await expectCategoryError(
+      "POST",
+      `/categories/${doomedCategory.id}/merchant-rules`,
+      tokenA,
+      { merchant: "Doomed Shop" },
+      404,
+      "Category not found",
+      "category_not_found",
+    );
+    await expectCategoryError(
+      "PATCH",
+      `/categories/${doomedCategory.id}/merchant-rules/${doomedRule.id}`,
+      tokenA,
+      { merchant: "Doomed Shop Renamed" },
+      404,
+      "Category not found",
+      "category_not_found",
+    );
+    await expectCategoryError(
+      "DELETE",
+      `/categories/${doomedCategory.id}/merchant-rules/${doomedRule.id}`,
+      tokenA,
+      undefined,
+      404,
+      "Category not found",
+      "category_not_found",
+    );
+    const reusedDoomedRule = await createMerchantRule(
+      tokenA,
+      secondRuleCategory.id,
+      "Doomed Shop",
+    );
+    assert(
+      reusedDoomedRule.id !== doomedRule.id,
+      "Deleted category rule blocked normalized merchant reuse",
+    );
+
     stage = "docs";
     const docsResponse = await app.fetch(
       new Request("http://localhost/docs/openapi.json"),
@@ -1089,6 +1930,34 @@ async function main(): Promise<void> {
         method: "delete",
         success: "200",
         statuses: ["200", "400", "401", "404", "409", "500"],
+      },
+      {
+        id: "listMerchantRules",
+        path: "/categories/{id}/merchant-rules",
+        method: "get",
+        success: "200",
+        statuses: ["200", "400", "401", "404", "500"],
+      },
+      {
+        id: "createMerchantRule",
+        path: "/categories/{id}/merchant-rules",
+        method: "post",
+        success: "201",
+        statuses: ["201", "400", "401", "404", "409", "500"],
+      },
+      {
+        id: "updateMerchantRule",
+        path: "/categories/{id}/merchant-rules/{ruleId}",
+        method: "patch",
+        success: "200",
+        statuses: ["200", "400", "401", "404", "409", "500"],
+      },
+      {
+        id: "deleteMerchantRule",
+        path: "/categories/{id}/merchant-rules/{ruleId}",
+        method: "delete",
+        success: "200",
+        statuses: ["200", "400", "401", "404", "500"],
       },
     ] as const;
 
@@ -1165,6 +2034,32 @@ async function main(): Promise<void> {
           successData?.properties?.categories?.items,
           "List docs",
         );
+      } else if (item.id === "listMerchantRules") {
+        assert(
+          successData?.required?.includes("merchantRules"),
+          "Merchant rule list docs missing data",
+        );
+        expectMerchantRuleSchema(
+          successData?.properties?.merchantRules?.items,
+          "Merchant rule list docs",
+        );
+      } else if (item.id === "deleteMerchantRule") {
+        assert(
+          schemaIncludesType(successData, "null"),
+          "Delete merchant rule docs data is not nullable",
+        );
+      } else if (
+        item.id === "createMerchantRule" ||
+        item.id === "updateMerchantRule"
+      ) {
+        assert(
+          successData?.required?.includes("merchantRule"),
+          `${item.id} docs missing merchant rule data`,
+        );
+        expectMerchantRuleSchema(
+          successData?.properties?.merchantRule,
+          item.id,
+        );
       } else if (item.id === "deleteCategory") {
         assert(
           schemaIncludesType(successData, "null"),
@@ -1178,6 +2073,89 @@ async function main(): Promise<void> {
         expectCategorySchema(successData?.properties?.category, item.id);
       }
     }
+
+    const merchantRuleReasonEnum = (
+      path: string,
+      method: string,
+      status: string,
+    ): string[] => {
+      const reasons =
+        document.paths?.[path]?.[method]?.responses?.[status]?.content?.[
+          "application/json"
+        ]?.schema?.properties?.data?.properties?.reason?.enum;
+      assert(
+        Array.isArray(reasons),
+        `${path} ${method} ${status} missing reason enum`,
+      );
+      return reasons;
+    };
+    const merchantRuleReasonExpectations = [
+      {
+        path: "/categories/{id}/merchant-rules",
+        method: "get",
+        status: "404",
+        reasons: ["category_not_found"],
+      },
+      {
+        path: "/categories/{id}/merchant-rules",
+        method: "post",
+        status: "404",
+        reasons: ["category_not_found"],
+      },
+      {
+        path: "/categories/{id}/merchant-rules",
+        method: "post",
+        status: "409",
+        reasons: ["merchant_rule_taken", "merchant_rule_income"],
+      },
+      {
+        path: "/categories/{id}/merchant-rules/{ruleId}",
+        method: "patch",
+        status: "404",
+        reasons: ["category_not_found", "merchant_rule_not_found"],
+      },
+      {
+        path: "/categories/{id}/merchant-rules/{ruleId}",
+        method: "patch",
+        status: "409",
+        reasons: ["merchant_rule_taken", "merchant_rule_income"],
+      },
+      {
+        path: "/categories/{id}/merchant-rules/{ruleId}",
+        method: "delete",
+        status: "404",
+        reasons: ["category_not_found", "merchant_rule_not_found"],
+      },
+    ] as const;
+    for (const expected of merchantRuleReasonExpectations) {
+      const reasons = merchantRuleReasonEnum(
+        expected.path,
+        expected.method,
+        expected.status,
+      );
+      for (const reason of expected.reasons) {
+        assert(
+          reasons.includes(reason),
+          `${expected.path} ${expected.method} ${expected.status} missing reason ${reason}`,
+        );
+      }
+    }
+
+    const createMerchantRuleRequestSchema =
+      document.paths?.["/categories/{id}/merchant-rules"]?.post?.requestBody
+        ?.content?.["application/json"]?.schema;
+    assert(
+      createMerchantRuleRequestSchema?.required?.includes("merchant"),
+      "Create merchant rule docs request schema mismatch",
+    );
+    const updateMerchantRuleRequestSchema =
+      document.paths?.["/categories/{id}/merchant-rules/{ruleId}"]?.patch
+        ?.requestBody?.content?.["application/json"]?.schema;
+    expectEqual(
+      updateMerchantRuleRequestSchema?.minProperties,
+      1,
+      "Update merchant rule docs must require one field",
+    );
 
     const createRequestSchema =
       document.paths?.["/categories"]?.post?.requestBody?.content?.[

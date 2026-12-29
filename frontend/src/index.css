@@ -71,7 +71,7 @@
     --primary-text: oklch(0.490666 0.241232 292.580939);
     --primary-subtle: oklch(0.969143 0.016059 293.755758);
     --primary-subtle-border: oklch(0.894268 0.054882 293.282870);
-    --primary-foreground: oklch(0 0 0);
+    --primary-foreground: oklch(1 0 0);
     --secondary: oklch(0.97 0 0);
     --secondary-foreground: oklch(0.205 0 0);
     --muted: oklch(0.97 0 0);

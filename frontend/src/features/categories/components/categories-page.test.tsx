@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { AppToaster } from "@/components/shared/app-toaster";
 import { ThemeProvider } from "@/components/shared/theme-provider";
+import type { MerchantRule } from "../api";
 import CategoriesPage from "./categories-page";
 
 const { toastSuccess } = vi.hoisted(() => ({ toastSuccess: vi.fn() }));
@@ -49,24 +50,47 @@ function categoriesResponse(): Response {
   });
 }
 
+function merchantRule(id: string, merchant: string): MerchantRule {
+  return {
+    id,
+    categoryId: "cat-food",
+    merchant,
+    createdAt: "2026-12-01T00:00:00Z",
+    updatedAt: "2026-12-01T00:00:00Z",
+  };
+}
+
 type FetchHandler = (
   url: string,
   init: RequestInit,
 ) => Response | Promise<Response>;
 
-function stubFetch(handler: FetchHandler): Mock {
+ function stubFetch(
+  handler: FetchHandler,
+  rulesByCategory: Record<string, MerchantRule[]> = {},
+): Mock {
   const fetchMock = vi.fn(
-    (input: RequestInfo | URL, init?: RequestInit): Promise<Response> =>
-      Promise.resolve(
-        handler(
-          typeof input === "string"
-            ? input
-            : input instanceof URL
-              ? input.toString()
-              : input.url,
-          init ?? {},
-        ),
-      ),
+    (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      const requestInit = init ?? {};
+      const match = /^\/categories\/([^/]+)\/merchant-rules$/.exec(url);
+      const categoryId = match?.[1];
+      if (categoryId && (requestInit.method ?? "GET") === "GET") {
+        return Promise.resolve(
+          jsonResponse({
+            code: 200,
+            message: "Merchant rules",
+            data: { merchantRules: rulesByCategory[categoryId] ?? [] },
+          }),
+        );
+      }
+      return Promise.resolve(handler(url, requestInit));
+    },
   );
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
@@ -87,40 +111,72 @@ function renderPage() {
   return queryClient;
 }
 
-function sectionCard(title: string): HTMLElement {
-  const heading = screen.getByRole("heading", { name: title, level: 2 });
-  const card = heading.closest<HTMLElement>('[data-slot="card"]');
-  expect(card).not.toBeNull();
-  return card as HTMLElement;
+function categoryRow(name: string): HTMLElement {
+  const row = screen.getByRole("cell", { name }).closest("tr");
+  expect(row).not.toBeNull();
+  return row as HTMLElement;
 }
 
 describe("CategoriesPage", () => {
-  it("groups categories into separate income and expense sections", async () => {
-    stubFetch(() => categoriesResponse());
+  it("renders rule pills and keeps Add rules in Actions", async () => {
+    stubFetch(() => categoriesResponse(), {
+      "cat-food": [
+        merchantRule("rule-naspad", "Naspad Suhat"),
+        merchantRule("rule-warung", "Warung A"),
+      ],
+    });
     renderPage();
 
+    const table = await screen.findByRole("table", { name: "Categories" });
     expect(
-      await screen.findByRole("heading", { name: "Income", level: 2 }),
-    ).toBeVisible();
+      within(table)
+        .getAllByRole("columnheader")
+        .map((cell) => cell.textContent),
+    ).toEqual(["Category", "Kind", "Rules", "Actions"]);
+    expect(screen.getAllByRole("table")).toHaveLength(1);
     expect(
-      screen.getByRole("heading", { name: "Expense", level: 2 }),
-    ).toBeVisible();
+      screen.queryByRole("heading", { name: "Income", level: 2 }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("heading", { name: "Expense", level: 2 }),
+    ).toBeNull();
 
-    const income = within(sectionCard("Income"));
-    const expense = within(sectionCard("Expense"));
-    expect(await income.findByText("Salary")).toBeVisible();
-    expect(income.queryByText("Food")).toBeNull();
-    expect(expense.getByText("Food")).toBeVisible();
-    expect(expense.queryByText("Salary")).toBeNull();
+    const food = within(categoryRow("Food"));
+    const salary = within(categoryRow("Salary"));
+    const foodCells = food.getAllByRole("cell");
+    const salaryCells = salary.getAllByRole("cell");
+    expect(food.getByText("Expense")).toBeVisible();
+    expect(salary.getByText("Income")).toBeVisible();
     expect(
-      expense.getByRole("button", { name: "Edit Food" }),
+      await within(foodCells[2]).findByText("Naspad Suhat"),
     ).toBeVisible();
+    expect(within(foodCells[2]).getByText("Warung A")).toBeVisible();
+    expect(within(foodCells[2]).queryByRole("button")).toBeNull();
     expect(
-      expense.getByRole("button", { name: "Delete Food" }),
+      within(foodCells[3]).getByRole("button", {
+        name: "Add rules for Food",
+      }),
     ).toBeVisible();
+    expect(within(salaryCells[2]).getByText("N/A")).toBeVisible();
+    expect(
+      salary.queryByRole("button", { name: "Add rules for Salary" }),
+    ).toBeNull();
+
+    const editButton = within(foodCells[3]).getByRole("button", {
+      name: "Edit Food",
+    });
+    const deleteButton = within(foodCells[3]).getByRole("button", {
+      name: "Delete Food",
+    });
+    expect(editButton).toBeVisible();
+    expect(editButton).toHaveAttribute("title", "Edit Food");
+    expect(editButton.querySelector("svg")).not.toBeNull();
+    expect(deleteButton).toBeVisible();
+    expect(deleteButton).toHaveAttribute("title", "Delete Food");
+    expect(deleteButton.querySelector("svg")).not.toBeNull();
   });
 
-  it("offers a section-specific empty action and retries a failed list", async () => {
+  it("retries a failed list", async () => {
     let failing = true;
     stubFetch(() => {
       if (failing) {
@@ -137,33 +193,48 @@ describe("CategoriesPage", () => {
     await user.click(screen.getByRole("button", { name: "Retry" }));
 
     expect(
-      await screen.findByRole("heading", { name: "Income", level: 2 }),
+      await screen.findByRole("table", { name: "Categories" }),
     ).toBeVisible();
+    expect(screen.getByRole("cell", { name: "Food" })).toBeVisible();
   });
 
-  it("opens the create form with the empty section kind", async () => {
+  it("opens the create form from the single empty state", async () => {
     stubFetch(() =>
       jsonResponse({
         code: 200,
         message: "OK",
-        data: {
-          categories: [CATEGORIES[0]],
-        },
+        data: { categories: [] },
       }),
     );
     const user = userEvent.setup();
     renderPage();
 
-    const income = within(sectionCard("Income"));
-    expect(
-      await income.findByText("No income categories yet"),
-    ).toBeVisible();
-    await user.click(income.getByRole("button", { name: "Add category" }));
+    expect(await screen.findByText("No categories yet")).toBeVisible();
+    await user.click(
+      screen.getByRole("button", { name: "Add first category" }),
+    );
 
     expect(
       await screen.findByRole("dialog", { name: "Add category" }),
     ).toBeVisible();
-    expect(screen.getByRole("radio", { name: "Income" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "Expense" })).toBeChecked();
+    expect(screen.getByLabelText("Merchant rules")).toBeVisible();
+  });
+
+  it("opens merchant rules from Add rules in Actions", async () => {
+    stubFetch(() => categoriesResponse());
+    const user = userEvent.setup();
+    renderPage();
+
+    expect(await screen.findByText("No rules")).toBeVisible();
+    await user.click(
+      screen.getByRole("button", { name: "Add rules for Food" }),
+    );
+
+    expect(
+      await screen.findByRole("dialog", { name: "Merchant rules" }),
+    ).toBeVisible();
+    expect(await screen.findByText("No merchant rules yet")).toBeVisible();
   });
 
   it("deletes after confirmation and invalidates dependents", async () => {

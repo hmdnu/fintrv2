@@ -86,6 +86,7 @@ const MIGRATIONS = [
   "database/migrations/0016_mute_celestials.sql",
   "database/migrations/0017_old_sentinels.sql",
   "database/migrations/0018_furry_guardian.sql",
+  "database/migrations/0019_dear_marvel_zombies.sql",
 ] as const;
 
 const TZ = "Asia/Jakarta";

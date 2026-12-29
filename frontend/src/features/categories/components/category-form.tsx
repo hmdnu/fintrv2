@@ -1,7 +1,7 @@
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { Controller, useForm } from "react-hook-form";
+import { Controller, useForm, useWatch } from "react-hook-form";
 import { toast } from "sonner";
 import { ApiError } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
@@ -23,21 +23,30 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
+import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
   createCategory,
+  createMerchantRule,
+  deleteMerchantRule,
+  merchantRulesKeys,
+  merchantRulesQueryOptions,
   updateCategory,
+  updateMerchantRule,
   type Category,
   type CreateCategoryInput,
+  type MerchantRule,
 } from "../api";
 import {
   categoryFormSchema,
   getCategoryFormDefaults,
+  normalizeMerchant,
+  parseMerchantRules,
   toCategoryInput,
   type CategoryFormValues,
 } from "../schemas";
 
-const CATEGORY_FIELDS = ["name", "kind"] as const;
+const CATEGORY_FIELDS = ["name", "kind", "merchantRules"] as const;
 
 type CategoryField = (typeof CATEGORY_FIELDS)[number];
 
@@ -55,9 +64,51 @@ const INVALIDATION_KEYS: readonly (readonly string[])[] = [
   ["income-schedules"],
 ];
 
+async function syncMerchantRules(
+  categoryId: string,
+  existingRules: readonly MerchantRule[],
+  merchants: readonly string[],
+): Promise<{ changed: boolean; saved: boolean }> {
+  const existingByMerchant = new Map(
+    existingRules.map((rule) => [normalizeMerchant(rule.merchant), rule]),
+  );
+  const desiredByMerchant = new Map(
+    merchants.map((merchant) => [normalizeMerchant(merchant), merchant]),
+  );
+  const operations: Promise<unknown>[] = [];
+
+  for (const [normalized, rule] of existingByMerchant) {
+    const merchant = desiredByMerchant.get(normalized);
+    if (merchant === undefined) {
+      operations.push(deleteMerchantRule(categoryId, rule.id));
+    } else if (rule.merchant !== merchant) {
+      operations.push(
+        updateMerchantRule(categoryId, rule.id, { merchant }),
+      );
+    }
+  }
+
+  for (const [normalized, merchant] of desiredByMerchant) {
+    if (!existingByMerchant.has(normalized)) {
+      operations.push(createMerchantRule(categoryId, { merchant }));
+    }
+  }
+
+  if (operations.length === 0) {
+    return { changed: false, saved: true };
+  }
+
+  const results = await Promise.allSettled(operations);
+  return {
+    changed: true,
+    saved: results.every((result) => result.status === "fulfilled"),
+  };
+}
+
 type CategoryFormProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onManageRules: (category: Category) => void;
   category?: Category | null;
   defaultKind?: CategoryFormValues["kind"];
 };
@@ -65,11 +116,18 @@ type CategoryFormProps = {
 export function CategoryForm({
   open,
   onOpenChange,
+  onManageRules,
   category = null,
   defaultKind = "expense",
 }: CategoryFormProps) {
   const isDesktop = useMediaQuery("(min-width: 768px)");
   const queryClient = useQueryClient();
+  const isEditing = category !== null;
+  const merchantRulesQuery = useQuery({
+    ...merchantRulesQueryOptions(category?.id ?? "", open && isEditing),
+    refetchOnWindowFocus: false,
+  });
+  const loadedMerchantRules = merchantRulesQuery.data;
   const [generalError, setGeneralError] = useState<string | null>(null);
   const wasOpen = useRef(false);
   const previouslyFocused = useRef<HTMLElement | null>(null);
@@ -79,6 +137,7 @@ export function CategoryForm({
     control,
     handleSubmit,
     reset,
+    setValue,
     setError,
     clearErrors,
     formState: { errors, isSubmitting },
@@ -86,15 +145,22 @@ export function CategoryForm({
     resolver: zodResolver(categoryFormSchema),
     defaultValues: category
       ? getCategoryFormDefaults(category)
-      : { name: "", kind: defaultKind },
+      : { name: "", kind: defaultKind, merchantRules: "" },
   });
+  const selectedKind = useWatch({ control, name: "kind" });
+  const rulesReady =
+    !isEditing ||
+    selectedKind === "income" ||
+    (loadedMerchantRules !== undefined &&
+      !merchantRulesQuery.isFetching &&
+      !merchantRulesQuery.isError);
 
   useEffect(() => {
     if (open && !wasOpen.current) {
       reset(
         category
           ? getCategoryFormDefaults(category)
-          : { name: "", kind: defaultKind },
+          : { name: "", kind: defaultKind, merchantRules: "" },
       );
       setGeneralError(null);
       clearErrors();
@@ -102,16 +168,32 @@ export function CategoryForm({
     wasOpen.current = open;
   }, [open, reset, clearErrors, category, defaultKind]);
 
-  const isEditing = category !== null;
+  useEffect(() => {
+    if (!open || !isEditing || !loadedMerchantRules) return;
+    setValue(
+      "merchantRules",
+      loadedMerchantRules.map((rule) => rule.merchant).join("\n"),
+    );
+  }, [open, isEditing, loadedMerchantRules, setValue]);
+
   const modalTitle = isEditing ? "Edit category" : "Add category";
   const modalDescription = isEditing
-    ? "Update this category's name or kind."
-    : "Create a category to group your transactions.";
+    ? selectedKind === "expense"
+      ? "Update this category and its merchant rules."
+      : "Update this category's name or kind."
+    : selectedKind === "expense"
+      ? "Create a category and optional merchant rules."
+      : "Create a category to group your transactions.";
   const submitLabel = isEditing ? "Save" : "Save category";
 
   const onSubmit = handleSubmit(async (values) => {
     setGeneralError(null);
     clearErrors();
+
+    if (isEditing && !rulesReady) {
+      setGeneralError("Wait for merchant rules to load, then try again.");
+      return;
+    }
 
     let input: CreateCategoryInput;
     try {
@@ -121,21 +203,57 @@ export function CategoryForm({
       return;
     }
 
-    try {
-      if (category) {
-        await updateCategory(category.id, input);
-      } else {
-        await createCategory(input);
+    let merchantRules: string[] = [];
+    if (input.kind === "expense") {
+      try {
+        merchantRules = parseMerchantRules(values.merchantRules);
+      } catch (error) {
+        setError("merchantRules", {
+          type: "validation",
+          message:
+            error instanceof Error
+              ? error.message
+              : "Enter valid merchant rules",
+        });
+        return;
       }
+    }
+
+    try {
+      const savedCategory = category
+        ? await updateCategory(category.id, input)
+        : await createCategory(input);
       await Promise.all(
         INVALIDATION_KEYS.map((queryKey) =>
           queryClient.invalidateQueries({ queryKey }),
         ),
       );
+      const ruleSync =
+        input.kind === "income"
+          ? { changed: false, saved: true }
+          : await syncMerchantRules(
+              savedCategory.id,
+              category ? (loadedMerchantRules ?? []) : [],
+              merchantRules,
+            );
+      if (ruleSync.changed) {
+        await queryClient.invalidateQueries({
+          queryKey: merchantRulesKeys.list(savedCategory.id),
+        });
+      }
+      if (!ruleSync.saved) {
+        toast.error(
+          category
+            ? "Category updated. Review merchant rules to finish setup."
+            : "Category created. Review merchant rules to finish setup.",
+        );
+        onManageRules(savedCategory);
+        return;
+      }
       reset(
         category
           ? getCategoryFormDefaults(category)
-          : { name: "", kind: defaultKind },
+          : { name: "", kind: defaultKind, merchantRules: "" },
       );
       onOpenChange(false);
       toast.success(category ? "Category updated" : "Category created");
@@ -179,7 +297,7 @@ export function CategoryForm({
     reset(
       category
         ? getCategoryFormDefaults(category)
-        : { name: "", kind: defaultKind },
+        : { name: "", kind: defaultKind, merchantRules: "" },
     );
     setGeneralError(null);
     onOpenChange(false);
@@ -258,6 +376,66 @@ export function CategoryForm({
             ) : null}
           </div>
 
+          {selectedKind === "expense" ? (
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="category-merchant-rules">Merchant rules</Label>
+              <Textarea
+                id="category-merchant-rules"
+                className="min-h-24 resize-y"
+                rows={4}
+                placeholder={"Naspad Suhat\nWarung A"}
+                disabled={isEditing && !rulesReady}
+                aria-busy={isEditing && merchantRulesQuery.isFetching}
+                aria-invalid={Boolean(errors.merchantRules)}
+                aria-describedby={
+                  errors.merchantRules
+                    ? "category-merchant-rules-error"
+                    : "category-merchant-rules-help"
+                }
+                {...register("merchantRules")}
+              />
+              <p
+                id="category-merchant-rules-help"
+                className="text-sm text-muted-foreground"
+              >
+                {isEditing
+                  ? "One merchant per line. Save applies additions, renames, and removals."
+                  : "Optional. One merchant per line. Duplicates are ignored."}
+              </p>
+              {isEditing && !rulesReady && !merchantRulesQuery.isError ? (
+                <p className="text-sm text-muted-foreground">
+                  Loading merchant rules...
+                </p>
+              ) : null}
+              {isEditing && merchantRulesQuery.isError ? (
+                <div className="flex items-center gap-2">
+                  <p className="text-sm text-destructive" role="alert">
+                    Unable to load merchant rules.
+                  </p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={merchantRulesQuery.isFetching}
+                    onClick={() => {
+                      void merchantRulesQuery.refetch();
+                    }}
+                  >
+                    Retry
+                  </Button>
+                </div>
+              ) : null}
+              {errors.merchantRules?.message ? (
+                <p
+                  id="category-merchant-rules-error"
+                  className="text-sm text-destructive"
+                >
+                  {errors.merchantRules.message}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
           {generalError ? (
             <p className="text-sm text-destructive" role="alert">
               {generalError}
@@ -278,7 +456,7 @@ export function CategoryForm({
           <Button
             type="submit"
             className="min-h-11 flex-1"
-            disabled={isSubmitting}
+            disabled={isSubmitting || (isEditing && !rulesReady)}
             aria-busy={isSubmitting}
           >
             {submitLabel}
