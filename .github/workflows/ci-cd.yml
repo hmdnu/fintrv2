@@ -71,7 +71,7 @@ jobs:
 
   deploy:
     name: Deploy production
-    if: ${{ github.event_name == 'workflow_dispatch' }}
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     needs: ci
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -99,7 +99,7 @@ jobs:
         working-directory: frontend
         run: bun run build
 
-      # Production releases require manual Actions dispatch and environment approval.
+      # Required reviewers on the production environment approve main-branch releases.
       # Review and run D1 migrations separately with bun run db:migrate:remote.
       - name: Deploy Worker
         working-directory: backend
