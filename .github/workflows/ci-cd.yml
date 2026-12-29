@@ -1,0 +1,109 @@
+name: CI/CD
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    name: Verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: bun install --frozen-lockfile
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: bun install --frozen-lockfile
+
+      - name: Frontend typecheck
+        working-directory: frontend
+        run: bun run typecheck
+
+      - name: Frontend lint
+        working-directory: frontend
+        run: bun run lint
+
+      - name: Frontend tests
+        working-directory: frontend
+        run: bun run test
+
+      - name: Backend typecheck
+        working-directory: backend
+        run: bun run typecheck
+
+      - name: Backend integration scripts
+        working-directory: backend
+        run: |
+          for test_file in test/*.integration.ts; do
+            bun "$test_file"
+          done
+
+      - name: Build frontend
+        working-directory: frontend
+        run: bun run build
+
+      - name: Validate Worker bundle
+        working-directory: backend
+        run: bunx wrangler deploy --dry-run
+
+  deploy:
+    name: Deploy production
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: production
+      url: https://fintr.hmdnu.my.id
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: bun install --frozen-lockfile
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: bun install --frozen-lockfile
+
+      - name: Build frontend
+        working-directory: frontend
+        run: bun run build
+
+      # Production releases require manual Actions dispatch and environment approval.
+      # Review and run D1 migrations separately with bun run db:migrate:remote.
+      - name: Deploy Worker
+        working-directory: backend
+        run: bun run deploy
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
