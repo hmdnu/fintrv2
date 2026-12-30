@@ -443,7 +443,7 @@ export interface operations {
                             name: string;
                             /** @example ok */
                             status: string;
-                            /** @example 0.1.0 */
+                            /** @example 1.0.0 */
                             version: string;
                         };
                     };
