@@ -214,7 +214,6 @@ describe("TransactionsPage filters", () => {
             call.url.startsWith("/transactions") && call.method === "GET",
         );
 
-      expect(screen.getByLabelText("Month")).toHaveValue("");
       expect(screen.getByLabelText("Date")).toHaveValue("2026-12-01");
       expect(listCalls()[0]?.url).toBe(
         "/transactions?limit=20&offset=0&date=2026-12-01",
@@ -229,7 +228,6 @@ describe("TransactionsPage filters", () => {
           "/transactions?limit=20&offset=0",
         );
       });
-      expect(screen.getByLabelText("Month")).toHaveValue("");
       expect(screen.getByLabelText("Date")).toHaveValue("");
       expect(
         screen.getByRole("button", { name: "Back to today" }),
@@ -242,7 +240,6 @@ describe("TransactionsPage filters", () => {
           "/transactions?limit=20&offset=0&date=2026-12-01",
         );
       });
-      expect(screen.getByLabelText("Month")).toHaveValue("");
       expect(screen.getByLabelText("Date")).toHaveValue("2026-12-01");
       expect(
         screen.getByRole("button", { name: "View all transactions" }),
@@ -252,7 +249,7 @@ describe("TransactionsPage filters", () => {
     }
   });
 
-  it("clears the other filter when either filter changes", async () => {
+  it("filters transactions by date", async () => {
     const now = vi
       .spyOn(Date, "now")
       .mockReturnValue(Date.parse("2026-11-30T17:30:00Z"));
@@ -269,18 +266,6 @@ describe("TransactionsPage filters", () => {
             call.url.startsWith("/transactions") && call.method === "GET",
         );
 
-      fireEvent.change(screen.getByLabelText("Month"), {
-        target: { value: "2026-11" },
-      });
-
-      await waitFor(() => {
-        expect(listCalls().at(-1)?.url).toBe(
-          "/transactions?limit=20&offset=0&month=2026-11",
-        );
-      });
-      expect(screen.getByLabelText("Month")).toHaveValue("2026-11");
-      expect(screen.getByLabelText("Date")).toHaveValue("");
-
       fireEvent.change(screen.getByLabelText("Date"), {
         target: { value: "2026-11-15" },
       });
@@ -290,11 +275,321 @@ describe("TransactionsPage filters", () => {
           "/transactions?limit=20&offset=0&date=2026-11-15",
         );
       });
-      expect(screen.getByLabelText("Month")).toHaveValue("");
       expect(screen.getByLabelText("Date")).toHaveValue("2026-11-15");
+      expect(
+        screen.getByRole("button", { name: "View all transactions" }),
+      ).toBeEnabled();
     } finally {
       now.mockRestore();
     }
+  });
+});
+
+describe("TransactionsPage search", () => {
+  beforeEach(() => {
+    vi.spyOn(Date, "now").mockReturnValue(
+      Date.parse("2026-11-30T17:30:00Z"),
+    );
+  });
+
+  function listRequests(
+    calls: readonly { url: string; method: string }[],
+  ) {
+    return calls.filter(
+      (call) =>
+        call.url.startsWith("/transactions") && call.method === "GET",
+    );
+  }
+
+  it("debounces 300ms, appends the trimmed search, and hides stale rows", async () => {
+    const { calls } = installFetch({
+      listPage: (offset, params) =>
+        listResponse(
+          offset,
+          params.get("search") ? [] : [transaction("tx-1")],
+        ),
+    });
+    renderPage();
+
+    await screen.findAllByText("Merchant tx-1");
+    expect(listRequests(calls)).toHaveLength(1);
+
+    fireEvent.change(screen.getByLabelText("Search transactions"), {
+      target: { value: "  Coffee  " },
+    });
+
+    expect(screen.queryByText("Merchant tx-1")).toBeNull();
+    expect(listRequests(calls)).toHaveLength(1);
+
+    await waitFor(
+      () => {
+        expect(listRequests(calls).at(-1)?.url).toBe(
+          "/transactions?limit=20&offset=0&date=2026-12-01&search=Coffee",
+        );
+      },
+      { timeout: 2000 },
+    );
+    expect(screen.queryByText("Merchant tx-1")).toBeNull();
+  });
+
+  it("omits search from the request when the input is blank", async () => {
+    const { calls } = installFetch({ transactions: [transaction("tx-1")] });
+    renderPage();
+    await screen.findAllByText("Merchant tx-1");
+
+    const input = screen.getByLabelText("Search transactions");
+    fireEvent.change(input, { target: { value: "Coffee" } });
+    await waitFor(
+      () => {
+        expect(listRequests(calls).at(-1)?.url).toBe(
+          "/transactions?limit=20&offset=0&date=2026-12-01&search=Coffee",
+        );
+      },
+      { timeout: 2000 },
+    );
+
+    fireEvent.change(input, { target: { value: "   " } });
+    await waitFor(
+      () => {
+        expect(listRequests(calls).at(-1)?.url).toBe(
+          "/transactions?limit=20&offset=0&date=2026-12-01",
+        );
+      },
+      { timeout: 2000 },
+    );
+    expect(input).toHaveValue("   ");
+  });
+
+  it("combines Date and search with AND", async () => {
+    const { calls } = installFetch({
+      listPage: (offset, params) =>
+        listResponse(
+          offset,
+          params.get("date") === "2026-11-15" &&
+            params.get("search") === "Coffee"
+            ? [transaction("tx-2", { merchant: "Coffee Shop" })]
+            : [],
+        ),
+    });
+    renderPage();
+    await screen.findByText("No transactions yet");
+
+    fireEvent.change(screen.getByLabelText("Date"), {
+      target: { value: "2026-11-15" },
+    });
+    await waitFor(() => {
+      expect(listRequests(calls).at(-1)?.url).toBe(
+        "/transactions?limit=20&offset=0&date=2026-11-15",
+      );
+    });
+
+    fireEvent.change(screen.getByLabelText("Search transactions"), {
+      target: { value: "Coffee" },
+    });
+    await waitFor(
+      () => {
+        expect(listRequests(calls).at(-1)?.url).toBe(
+          "/transactions?limit=20&offset=0&date=2026-11-15&search=Coffee",
+        );
+      },
+      { timeout: 2000 },
+    );
+
+    expect(
+      await screen.findAllByText("Coffee Shop", undefined, { timeout: 2000 }),
+    ).not.toHaveLength(0);
+    expect(screen.getByLabelText("Date")).toHaveValue("2026-11-15");
+  });
+
+  it("clears Date and search immediately from View all transactions", async () => {
+    const { calls } = installFetch({ transactions: [transaction("tx-1")] });
+    renderPage();
+    await screen.findAllByText("Merchant tx-1");
+
+    fireEvent.change(screen.getByLabelText("Date"), {
+      target: { value: "2026-11-15" },
+    });
+    await waitFor(() => {
+      expect(listRequests(calls).at(-1)?.url).toBe(
+        "/transactions?limit=20&offset=0&date=2026-11-15",
+      );
+    });
+
+    fireEvent.change(screen.getByLabelText("Search transactions"), {
+      target: { value: "Coffee" },
+    });
+    await waitFor(
+      () => {
+        expect(listRequests(calls).at(-1)?.url).toBe(
+          "/transactions?limit=20&offset=0&date=2026-11-15&search=Coffee",
+        );
+      },
+      { timeout: 2000 },
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "View all transactions" }),
+    );
+
+    expect(screen.getByLabelText("Date")).toHaveValue("");
+    expect(screen.getByLabelText("Search transactions")).toHaveValue("");
+    expect(
+      screen.getByRole("button", { name: "Back to today" }),
+    ).toBeEnabled();
+
+    await waitFor(() => {
+      expect(listRequests(calls).at(-1)?.url).toBe(
+        "/transactions?limit=20&offset=0",
+      );
+    });
+  });
+
+  it("keeps search at offset 20 when loading more", async () => {
+    const firstPage = Array.from({ length: 20 }, (_, index) =>
+      transaction(`tx-${index}`),
+    );
+    const { calls } = installFetch({
+      listPage: (offset, params) => {
+        if (params.get("search") !== "Coffee") {
+          return listResponse(offset, []);
+        }
+        return listResponse(
+          offset,
+          offset === 0 ? firstPage : [transaction("tx-extra")],
+        );
+      },
+    });
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByText("No transactions yet");
+
+    fireEvent.change(screen.getByLabelText("Search transactions"), {
+      target: { value: "Coffee" },
+    });
+    await waitFor(
+      () => {
+        expect(listRequests(calls).at(-1)?.url).toBe(
+          "/transactions?limit=20&offset=0&date=2026-12-01&search=Coffee",
+        );
+      },
+      { timeout: 2000 },
+    );
+    await screen.findAllByText("Merchant tx-19", undefined, {
+      timeout: 2000,
+    });
+
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+
+    expect(await screen.findAllByText("Merchant tx-extra")).not.toHaveLength(0);
+    expect(
+      listRequests(calls)
+        .map((call) => call.url)
+        .filter(
+          (url) => parseUrl(url).searchParams.get("search") === "Coffee",
+        ),
+    ).toEqual([
+      "/transactions?limit=20&offset=0&date=2026-12-01&search=Coffee",
+      "/transactions?limit=20&offset=20&date=2026-12-01&search=Coffee",
+    ]);
+    expect(
+      screen.queryByRole("button", { name: "Load more" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps the category lookup unfiltered during an active search", async () => {
+    const { calls } = installFetch({
+      listPage: (offset, params) =>
+        listResponse(
+          offset,
+          params.get("search") ? [transaction("tx-1")] : [],
+        ),
+    });
+    renderPage();
+    await screen.findByText("No transactions yet");
+
+    fireEvent.change(screen.getByLabelText("Search transactions"), {
+      target: { value: "Merchant" },
+    });
+    await waitFor(
+      () => {
+        expect(listRequests(calls).at(-1)?.url).toBe(
+          "/transactions?limit=20&offset=0&date=2026-12-01&search=Merchant",
+        );
+      },
+      { timeout: 2000 },
+    );
+
+    await screen.findAllByText("Merchant tx-1");
+    const row = rowsFor("Merchant tx-1")[0] as HTMLElement;
+    expect(within(row).getByText("Food")).toBeVisible();
+    expect(screen.queryByText("Uncategorized")).toBeNull();
+
+    const categoryCalls = calls.filter((call) =>
+      call.url.startsWith("/categories"),
+    );
+    expect(categoryCalls.length).toBeGreaterThan(0);
+    for (const call of categoryCalls) {
+      expect(call.url).toBe("/categories");
+    }
+  });
+
+  it("keeps the blank-search onboarding state on the default Date", async () => {
+    const { calls } = installFetch({ transactions: [] });
+    renderPage();
+
+    const message = await screen.findByText("No transactions yet");
+    expect(message).toBeVisible();
+    expect(
+      screen.getByText("Add your first transaction to see it here."),
+    ).toBeVisible();
+    const emptyState = message.closest("div") as HTMLElement;
+    expect(
+      within(emptyState).getByRole("button", { name: "Add transaction" }),
+    ).toBeVisible();
+    expect(screen.queryByText("No transactions match")).toBeNull();
+    expect(listRequests(calls).at(-1)?.url).toBe(
+      "/transactions?limit=20&offset=0&date=2026-12-01",
+    );
+  });
+
+  it("shows the no-match state and clears both filters", async () => {
+    const { calls } = installFetch({ transactions: [] });
+    renderPage();
+    await screen.findByText("No transactions yet");
+
+    fireEvent.change(screen.getByLabelText("Date"), {
+      target: { value: "2026-11-15" },
+    });
+    await waitFor(() => {
+      expect(listRequests(calls).at(-1)?.url).toBe(
+        "/transactions?limit=20&offset=0&date=2026-11-15",
+      );
+    });
+
+    fireEvent.change(screen.getByLabelText("Search transactions"), {
+      target: { value: "zzz" },
+    });
+    expect(
+      await screen.findByText("No transactions match", undefined, {
+        timeout: 2000,
+      }),
+    ).toBeVisible();
+    expect(screen.getByText("Try a different search or date.")).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+
+    expect(screen.getByLabelText("Date")).toHaveValue("");
+    expect(screen.getByLabelText("Search transactions")).toHaveValue("");
+    await waitFor(() => {
+      expect(listRequests(calls).at(-1)?.url).toBe(
+        "/transactions?limit=20&offset=0",
+      );
+    });
+    expect(
+      await screen.findByText("No transactions yet", undefined, {
+        timeout: 2000,
+      }),
+    ).toBeVisible();
   });
 });
 

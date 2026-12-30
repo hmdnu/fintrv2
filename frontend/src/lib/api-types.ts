@@ -439,10 +439,12 @@ export interface operations {
                         code: number;
                         message: string;
                         data: {
-                            /** @example fintrv2-backend */
+                            /** @example kasv2-backend */
                             name: string;
                             /** @example ok */
                             status: string;
+                            /** @example 0.1.0 */
+                            version: string;
                         };
                     };
                     "text/html": string;
@@ -452,7 +454,10 @@ export interface operations {
     };
     startGoogleOAuth: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Keep the session on this device with a sliding 30-day lifetime. Defaults to false. */
+                stayLoggedIn?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -472,6 +477,22 @@ export interface operations {
                             /** Format: uri */
                             authorizationUrl: string;
                         };
+                    };
+                };
+            };
+            /** @description Invalid stayLoggedIn query. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        code: number;
+                        message: string;
+                        /** @description Detailed error information or null when no details are available. */
+                        data: {
+                            issues?: Record<string, never>[];
+                        } | null;
                     };
                 };
             };
@@ -513,7 +534,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Success: session cookie set; Location: /auth/callback. Redirected 4xx/502 failure: authentication failed; Location: /auth/callback?error=auth_failed; no sensitive details are included. */
+            /** @description Success: session cookie set with Max-Age=3600 by default or Max-Age=2592000 when stayLoggedIn=true; Location: /auth/callback. Redirected 4xx/502 failure: authentication failed; Location: /auth/callback?error=auth_failed; no sensitive details are included. */
             303: {
                 headers: {
                     /** @description Callback redirect destination. */
@@ -560,7 +581,7 @@ export interface operations {
             /** @description Authenticated user. */
             200: {
                 headers: {
-                    /** @description Present when this authenticated request renews the session. The cookie keeps the same token and uses HttpOnly, SameSite=Lax, Path=/, Max-Age=3600, and Secure on HTTPS. */
+                    /** @description Present when this authenticated request renews the session. The cookie keeps the same token and uses HttpOnly, SameSite=Lax, Path=/, and Secure on HTTPS. Standard sessions use Max-Age=3600 and slide one hour during the final 15 minutes. Stay-logged-in sessions use Max-Age=2592000, expire after 30 days of inactivity, and renew after each day of activity. */
                     "Set-Cookie"?: string;
                     [name: string]: unknown;
                 };
@@ -634,7 +655,7 @@ export interface operations {
             /** @description Timezone updated. */
             200: {
                 headers: {
-                    /** @description Present when this authenticated request renews the session. The cookie keeps the same token and uses HttpOnly, SameSite=Lax, Path=/, Max-Age=3600, and Secure on HTTPS. */
+                    /** @description Present when this authenticated request renews the session. The cookie keeps the same token and uses HttpOnly, SameSite=Lax, Path=/, and Secure on HTTPS. Standard sessions use Max-Age=3600 and slide one hour during the final 15 minutes. Stay-logged-in sessions use Max-Age=2592000, expire after 30 days of inactivity, and renew after each day of activity. */
                     "Set-Cookie"?: string;
                     [name: string]: unknown;
                 };
@@ -2198,7 +2219,10 @@ export interface operations {
     };
     listCategories: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Case-insensitive literal substring matched against active category names and active merchant-rule text. */
+                search?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -2227,6 +2251,24 @@ export interface operations {
                                 updatedAt: string;
                             }[];
                         };
+                    };
+                };
+            };
+            /** @description Invalid query parameters. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        code: number;
+                        message: string;
+                        /** @description Detailed error information or null when no details are available. */
+                        data: {
+                            issues?: Record<string, never>[];
+                            /** @enum {string} */
+                            reason?: "category_not_found" | "category_name_taken" | "category_in_use";
+                        } | null;
                     };
                 };
             };
@@ -3242,6 +3284,8 @@ export interface operations {
                 month?: string;
                 /** @description Single calendar day in the authenticated user's IANA timezone, YYYY-MM-DD format. Combines with month when both are provided. */
                 date?: string;
+                /** @description Case-insensitive literal substring matched against visible transaction values: merchant, category, kind, origin, formatted amount, and timezone-formatted date/time. Combines with month and date using AND. */
+                search?: string;
             };
             header?: never;
             path?: never;

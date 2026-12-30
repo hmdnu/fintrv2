@@ -6,6 +6,21 @@ import type { AppEnv } from "../src/types/app-env.types";
 
 const DIST_DIR = resolve(import.meta.dir, "../../frontend/dist");
 const INDEX_HTML = readFileSync(join(DIST_DIR, "index.html"), "utf8");
+const PACKAGE_MANIFEST: unknown = JSON.parse(
+  readFileSync(resolve(import.meta.dir, "../package.json"), "utf8"),
+);
+if (
+  PACKAGE_MANIFEST === null ||
+  typeof PACKAGE_MANIFEST !== "object" ||
+  !("version" in PACKAGE_MANIFEST)
+) {
+  throw new Error("backend/package.json must contain a version");
+}
+const PACKAGE_VERSION: unknown = PACKAGE_MANIFEST.version;
+if (typeof PACKAGE_VERSION !== "string") {
+  throw new Error("backend/package.json version must be a string");
+}
+const EXPECTED_APP_VERSION = PACKAGE_VERSION;
 
 const CONTENT_TYPES: Record<string, string> = {
   ".css": "text/css; charset=utf-8",
@@ -36,6 +51,7 @@ type OpenApiOperation = {
 
 type OpenApiDocument = {
   openapi?: string;
+  info?: { version?: string };
   paths?: Record<string, Record<string, OpenApiOperation>>;
 };
 
@@ -208,13 +224,18 @@ async function main(): Promise<void> {
     );
     expectEqual(
       "name" in rootData ? rootData.name : undefined,
-      "fintrv2-backend",
+      "kasv2-backend",
       "JSON root service name",
     );
     expectEqual(
       "status" in rootData ? rootData.status : undefined,
       "ok",
       "JSON root service status",
+    );
+    expectEqual(
+      "version" in rootData ? rootData.version : undefined,
+      EXPECTED_APP_VERSION,
+      "JSON root app version",
     );
 
     stage = "root-html";
@@ -266,6 +287,16 @@ async function main(): Promise<void> {
     expectEqual(openApiResponse.status, 200, "OpenAPI status");
     const openApi = (await openApiResponse.json()) as OpenApiDocument;
     expectEqual(openApi.openapi, "3.1.0", "OpenAPI version");
+    expectEqual(
+      openApi.info?.version,
+      EXPECTED_APP_VERSION,
+      "OpenAPI app version",
+    );
+    expectEqual(
+      openApi.info?.version,
+      "version" in rootData ? rootData.version : undefined,
+      "Health and OpenAPI app version match",
+    );
     const rootOperation = openApi.paths?.["/"]?.get;
     assert(rootOperation !== undefined, "OpenAPI root GET missing");
     const rootContent = rootOperation.responses?.["200"]?.content ?? {};
@@ -274,6 +305,45 @@ async function main(): Promise<void> {
       "OpenAPI root missing application/json",
     );
     assert("text/html" in rootContent, "OpenAPI root missing text/html");
+    const rootJsonContent: unknown = rootContent["application/json"];
+    assert(
+      rootJsonContent !== null &&
+        typeof rootJsonContent === "object" &&
+        "schema" in rootJsonContent,
+      "OpenAPI root JSON schema missing",
+    );
+    const rootJsonSchema: unknown = rootJsonContent.schema;
+    assert(
+      rootJsonSchema !== null && typeof rootJsonSchema === "object",
+      "OpenAPI root JSON schema missing",
+    );
+    const envelopeProperties: unknown =
+      "properties" in rootJsonSchema ? rootJsonSchema.properties : undefined;
+    assert(
+      envelopeProperties !== null &&
+        typeof envelopeProperties === "object" &&
+        "data" in envelopeProperties,
+      "OpenAPI root data schema missing",
+    );
+    const rootDataSchema: unknown = envelopeProperties.data;
+    assert(
+      rootDataSchema !== null && typeof rootDataSchema === "object",
+      "OpenAPI root data schema missing",
+    );
+    const requiredFields: unknown =
+      "required" in rootDataSchema ? rootDataSchema.required : undefined;
+    assert(
+      Array.isArray(requiredFields) && requiredFields.includes("version"),
+      "OpenAPI root version required missing",
+    );
+    const dataProperties: unknown =
+      "properties" in rootDataSchema ? rootDataSchema.properties : undefined;
+    assert(
+      dataProperties !== null &&
+        typeof dataProperties === "object" &&
+        "version" in dataProperties,
+      "OpenAPI root version property missing",
+    );
 
     stage = "real-asset";
     const assetName = readdirSync(join(DIST_DIR, "assets")).find((name) =>

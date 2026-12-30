@@ -26,9 +26,9 @@ function UnauthorizedRedirectListener() {
       });
     };
 
-    window.addEventListener("fintr:unauthorized", handleUnauthorized);
+    window.addEventListener("kas:unauthorized", handleUnauthorized);
     return () =>
-      window.removeEventListener("fintr:unauthorized", handleUnauthorized);
+      window.removeEventListener("kas:unauthorized", handleUnauthorized);
   }, [client]);
 
   return null;

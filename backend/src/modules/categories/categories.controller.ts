@@ -7,6 +7,7 @@ import {
   categoryParamsSchema,
   createCategorySchema,
   createMerchantRuleSchema,
+  listCategoriesQuerySchema,
   merchantRuleParamsSchema,
   updateCategorySchema,
   updateMerchantRuleSchema,
@@ -84,8 +85,19 @@ export class CategoriesController {
   }
 
   async list(c: Context<AppEnv>): Promise<Response> {
+    const parsed = listCategoriesQuerySchema.safeParse(c.req.query());
+    if (!parsed.success) {
+      return apiResponse(c, StatusCodes.BAD_REQUEST, "Invalid request", {
+        issues: parsed.error.issues,
+      });
+    }
+
     try {
-      const categories = await this.service.list(c.env, c.get("user").id);
+      const categories = await this.service.list(
+        c.env,
+        c.get("user").id,
+        parsed.data,
+      );
       return apiResponse(c, StatusCodes.OK, "Categories", { categories });
     } catch (error) {
       return this.errorResponse(c, error);

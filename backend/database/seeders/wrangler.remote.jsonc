@@ -1,0 +1,13 @@
+{
+  "name": "kasv2-backend-seeder",
+  "account_id": "d290d6f579c38c047c8de2af3eb48638",
+  "compatibility_date": "2025-09-01",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "kasv2",
+      "database_id": "5cd73111-26ce-4a55-a9fe-2c192890d7d0",
+      "remote": true
+    }
+  ]
+}

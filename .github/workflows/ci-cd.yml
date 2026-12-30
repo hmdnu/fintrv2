@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - main
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
   pull_request:
     branches:
       - main
@@ -38,6 +40,11 @@ jobs:
         working-directory: backend
         run: bun install --frozen-lockfile
 
+      - name: Validate release tag
+        if: ${{ startsWith(github.ref, 'refs/tags/') }}
+        working-directory: backend
+        run: bun run verify:release
+
       - name: Frontend typecheck
         working-directory: frontend
         run: bun run typecheck
@@ -71,7 +78,7 @@ jobs:
 
   deploy:
     name: Deploy production
-    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
     needs: ci
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -95,15 +102,19 @@ jobs:
         working-directory: backend
         run: bun install --frozen-lockfile
 
+      - name: Validate release tag
+        working-directory: backend
+        run: bun run verify:release
+
       - name: Build frontend
         working-directory: frontend
         run: bun run build
 
-      # Production deploys after the Verify job passes.
+      # Only a validated semantic-version tag deploys production after Verify.
       # Review and run D1 migrations separately with bun run db:migrate:remote.
       - name: Deploy Worker
         working-directory: backend
-        run: bun run deploy
+        run: bun run deploy -- --tag "$GITHUB_REF_NAME"
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

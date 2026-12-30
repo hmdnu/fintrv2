@@ -10,7 +10,7 @@ import {
   gmailAccountParamsSchema,
   gmailCredentialsSchema,
 } from "./gmail.dto";
-import type { GmailService } from "./gmail.service";
+import type { GmailService } from "./engine/gmail.service";
 
 const ERROR_RESPONSES: Record<
   GmailErrorCode,

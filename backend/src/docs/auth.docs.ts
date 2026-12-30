@@ -11,6 +11,15 @@ import {
 } from "./response.docs";
 
 const messageSchema = responseEnvelopeSchema(errorDataSchema);
+const validationMessageSchema = responseEnvelopeSchema({
+  ...errorDataSchema,
+  properties: {
+    issues: {
+      type: "array",
+      items: { type: "object" },
+    },
+  },
+});
 
 const userSchema = {
   type: "object",
@@ -60,7 +69,7 @@ const json = (schema: SchemaObject) => ({
 
 const sessionRenewalHeader = {
   description:
-    "Present when this authenticated request renews the session. The cookie keeps the same token and uses HttpOnly, SameSite=Lax, Path=/, Max-Age=3600, and Secure on HTTPS.",
+    "Present when this authenticated request renews the session. The cookie keeps the same token and uses HttpOnly, SameSite=Lax, Path=/, and Secure on HTTPS. Standard sessions use Max-Age=3600 and slide one hour during the final 15 minutes. Stay-logged-in sessions use Max-Age=2592000, expire after 30 days of inactivity, and renew after each day of activity.",
   schema: { type: "string" },
 } satisfies HeaderObject;
 
@@ -75,10 +84,24 @@ export const authDocs = {
         tags: ["auth"],
         operationId: "startGoogleOAuth",
         summary: "Start Google OAuth",
+        parameters: [
+          {
+            in: "query",
+            name: "stayLoggedIn",
+            required: false,
+            description:
+              "Keep the session on this device with a sliding 30-day lifetime. Defaults to false.",
+            schema: { type: "boolean", default: false },
+          },
+        ],
         responses: {
           "200": {
             description: "Authorization URL created.",
             content: json(authorizationResponseSchema),
+          },
+          "400": {
+            description: "Invalid stayLoggedIn query.",
+            content: json(validationMessageSchema),
           },
           "500": {
             description: "OAuth is not configured or an unexpected error occurred.",
@@ -109,7 +132,7 @@ export const authDocs = {
         responses: {
           "303": {
             description:
-              "Success: session cookie set; Location: /auth/callback. Redirected 4xx/502 failure: authentication failed; Location: /auth/callback?error=auth_failed; no sensitive details are included.",
+              "Success: session cookie set with Max-Age=3600 by default or Max-Age=2592000 when stayLoggedIn=true; Location: /auth/callback. Redirected 4xx/502 failure: authentication failed; Location: /auth/callback?error=auth_failed; no sensitive details are included.",
             headers: {
               Location: {
                 description: "Callback redirect destination.",

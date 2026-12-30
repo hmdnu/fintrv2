@@ -1,4 +1,4 @@
-import type { ImapClient } from "../src/modules/gmail/services/imap-client.service";
+import type { ImapClient } from "../src/modules/gmail/engine/services/imap-client.service";
 
 export const unusedImapClient: ImapClient = {
   async verifyCredentials(): Promise<void> {

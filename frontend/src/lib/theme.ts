@@ -1,4 +1,4 @@
-export const THEME_STORAGE_KEY = "fintr.theme";
+export const THEME_STORAGE_KEY = "kas.theme";
 export const THEME_MEDIA_QUERY = "(prefers-color-scheme: dark)";
 
 export type ThemePreference = "light" | "dark" | "system";

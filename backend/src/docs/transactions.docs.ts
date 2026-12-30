@@ -225,6 +225,15 @@ const dateParameter = {
     "Single calendar day in the authenticated user's IANA timezone, YYYY-MM-DD format. Combines with month when both are provided.",
 } satisfies ParameterObject;
 
+const searchParameter = {
+  in: "query",
+  name: "search",
+  required: false,
+  schema: { type: "string", maxLength: 100, default: "" },
+  description:
+    "Case-insensitive literal substring matched against visible transaction values: merchant, category, kind, origin, formatted amount, and timezone-formatted date/time. Combines with month and date using AND.",
+} satisfies ParameterObject;
+
 export const transactionsDocs = {
   tag: {
     name: "transactions",
@@ -265,7 +274,13 @@ export const transactionsDocs = {
         operationId: "listTransactions",
         summary: "List transactions",
         security: [{ cookieAuth: [] }],
-        parameters: [limitParameter, offsetParameter, monthParameter, dateParameter],
+        parameters: [
+          limitParameter,
+          offsetParameter,
+          monthParameter,
+          dateParameter,
+          searchParameter,
+        ],
         responses: {
           "200": {
             description: "Paginated transactions.",

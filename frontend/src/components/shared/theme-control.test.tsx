@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { THEME_STORAGE_KEY } from "@/lib/theme";
 import { mockMatchMedia } from "@/test/match-media";
 import { ThemeControl } from "./theme-control";
@@ -15,48 +15,53 @@ function renderControl() {
 }
 
 describe("ThemeControl", () => {
-  it("labels the radiogroup and selects system by default", () => {
-    mockMatchMedia(false);
-    renderControl();
-
-    expect(
-      screen.getByRole("radiogroup", { name: "Theme" }),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("radio", { name: "Light" })).not.toBeChecked();
-    expect(screen.getByRole("radio", { name: "Dark" })).not.toBeChecked();
-    expect(screen.getByRole("radio", { name: "System" })).toBeChecked();
+  beforeEach(() => {
+    window.localStorage.clear();
   });
 
-  it("selects and persists light, dark, and system", async () => {
+  it("opens theme options from an icon trigger and selects system by default", async () => {
     mockMatchMedia(false);
     const user = userEvent.setup();
     renderControl();
 
-    await user.click(screen.getByRole("radio", { name: "Dark" }));
-    expect(screen.getByRole("radio", { name: "Dark" })).toBeChecked();
+    const trigger = screen.getByRole("button", { name: "Theme: System" });
+    expect(trigger).toHaveAttribute("aria-haspopup", "menu");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+
+    await user.click(trigger);
+
+    expect(await screen.findByRole("menu")).toBeInTheDocument();
+    expect(
+      screen.getByRole("menuitemradio", { name: "Light" }),
+    ).toHaveAttribute("aria-checked", "false");
+    expect(
+      screen.getByRole("menuitemradio", { name: "Dark" }),
+    ).toHaveAttribute("aria-checked", "false");
+    expect(
+      screen.getByRole("menuitemradio", { name: "System" }),
+    ).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("selects and persists light, dark, and system from the menu", async () => {
+    mockMatchMedia(false);
+    const user = userEvent.setup();
+    renderControl();
+
+    await user.click(screen.getByRole("button", { name: "Theme: System" }));
+    await user.click(await screen.findByRole("menuitemradio", { name: "Dark" }));
+    expect(screen.getByRole("button", { name: "Theme: Dark" })).toBeInTheDocument();
     expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("dark");
     expect(document.documentElement).toHaveClass("dark");
 
-    await user.click(screen.getByRole("radio", { name: "Light" }));
-    expect(screen.getByRole("radio", { name: "Light" })).toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Theme: Dark" }));
+    await user.click(await screen.findByRole("menuitemradio", { name: "Light" }));
+    expect(screen.getByRole("button", { name: "Theme: Light" })).toBeInTheDocument();
     expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("light");
     expect(document.documentElement).not.toHaveClass("dark");
 
-    await user.click(screen.getByRole("radio", { name: "System" }));
-    expect(screen.getByRole("radio", { name: "System" })).toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Theme: Light" }));
+    await user.click(await screen.findByRole("menuitemradio", { name: "System" }));
+    expect(screen.getByRole("button", { name: "Theme: System" })).toBeInTheDocument();
     expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("system");
-  });
-
-  it("keeps the current selection when Radix requests deselection", async () => {
-    mockMatchMedia(false);
-    const user = userEvent.setup();
-    renderControl();
-
-    const dark = screen.getByRole("radio", { name: "Dark" });
-    await user.click(dark);
-    await user.click(dark);
-
-    expect(dark).toBeChecked();
-    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("dark");
   });
 });

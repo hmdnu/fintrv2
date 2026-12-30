@@ -31,11 +31,11 @@ describe("normalizeReturnTo", () => {
 });
 
 describe("return path storage", () => {
-  it("writes only the normalized fintr.returnTo key and clears it", () => {
+  it("writes only the normalized kas.returnTo key and clears it", () => {
     saveReturnTo("/transactions?month=2026-12");
 
     expect(window.sessionStorage.length).toBe(1);
-    expect(window.sessionStorage.key(0)).toBe("fintr.returnTo");
+    expect(window.sessionStorage.key(0)).toBe("kas.returnTo");
     expect(readReturnTo()).toBe("/transactions?month=2026-12");
 
     clearReturnTo();
@@ -44,7 +44,7 @@ describe("return path storage", () => {
   });
 
   it("normalizes an unsafe stored value when read", () => {
-    window.sessionStorage.setItem("fintr.returnTo", "https://evil.example");
+    window.sessionStorage.setItem("kas.returnTo", "https://evil.example");
     expect(readReturnTo()).toBe("/");
   });
 });

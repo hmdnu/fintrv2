@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, isNull, lt } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, lt, or } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import { createDatabase } from "../../../database/client";
 import { categories } from "../../../database/schema/categories.schema";
@@ -9,6 +9,10 @@ import {
   zonedMonthRange,
 } from "../../libs/zoned-date.lib";
 import { isoFromEpoch, nowIso } from "../../libs/time.lib";
+import {
+  matchesNormalizedSearch,
+  normalizeSearch,
+} from "../../libs/search.lib";
 import {
   categoryKindSchema,
   type CategoryKind,
@@ -22,6 +26,7 @@ import {
   type TransactionOrigin,
   type UpdateTransactionInput,
 } from "./transactions.dto";
+import { getTransactionSearchValues } from "./transaction-search";
 
 const EDITABLE_TRANSACTION_ORIGINS = [
   "manual",
@@ -29,6 +34,7 @@ const EDITABLE_TRANSACTION_ORIGINS = [
   "scheduled",
 ] as const;
 const DELETABLE_TRANSACTION_ORIGINS = ["manual", "gmail"] as const;
+const SEARCH_BATCH_SIZE = 250;
 
 type TransactionRow = typeof transactions.$inferSelect;
 type TransactionChanges = Partial<
@@ -208,14 +214,90 @@ export class TransactionsService {
         lt(transactions.postedAt, isoFromEpoch(range.endEpochMs)),
       );
     }
-    const rows = await this.db(bindings)
-      .select()
-      .from(transactions)
-      .where(and(...conditions))
-      .orderBy(desc(transactions.postedAt), desc(transactions.id))
-      .limit(query.limit)
-      .offset(query.offset);
-    return rows.map((row) => this.toTransaction(row));
+    const normalizedSearch = normalizeSearch(query.search);
+    if (normalizedSearch.length === 0) {
+      const rows = await this.db(bindings)
+        .select()
+        .from(transactions)
+        .where(and(...conditions))
+        .orderBy(desc(transactions.postedAt), desc(transactions.id))
+        .limit(query.limit)
+        .offset(query.offset);
+      return rows.map((row) => this.toTransaction(row));
+    }
+
+    const categoryRows = await this.db(bindings)
+      .select({ id: categories.id, name: categories.name })
+      .from(categories)
+      .where(
+        and(
+          eq(categories.userId, userId),
+          isNull(categories.deletedAt),
+        ),
+      );
+    const categoryNames = new Map(
+      categoryRows.map((category) => [category.id, category.name]),
+    );
+
+    const matches: Transaction[] = [];
+    let skipped = 0;
+    let cursor: { postedAt: string; id: string } | null = null;
+    while (matches.length < query.limit) {
+      const batchConditions = [...conditions];
+      if (cursor) {
+        const cursorCondition = or(
+          lt(transactions.postedAt, cursor.postedAt),
+          and(
+            eq(transactions.postedAt, cursor.postedAt),
+            lt(transactions.id, cursor.id),
+          ),
+        );
+        if (cursorCondition) {
+          batchConditions.push(cursorCondition);
+        }
+      }
+      const rows = await this.db(bindings)
+        .select()
+        .from(transactions)
+        .where(and(...batchConditions))
+        .orderBy(desc(transactions.postedAt), desc(transactions.id))
+        .limit(SEARCH_BATCH_SIZE);
+      if (rows.length === 0) {
+        break;
+      }
+      for (const row of rows) {
+        const transaction = this.toTransaction(row);
+        const categoryName =
+          transaction.categoryId === null
+            ? null
+            : categoryNames.get(transaction.categoryId);
+        const values = getTransactionSearchValues(
+          transaction,
+          categoryName,
+          timeZone,
+        );
+        if (!matchesNormalizedSearch(values, normalizedSearch)) {
+          continue;
+        }
+        if (skipped < query.offset) {
+          skipped += 1;
+          continue;
+        }
+        matches.push(transaction);
+        if (matches.length >= query.limit) {
+          break;
+        }
+      }
+      if (rows.length < SEARCH_BATCH_SIZE) {
+        break;
+      }
+      const last = rows[rows.length - 1];
+      if (!last) {
+        break;
+      }
+      cursor = { postedAt: last.postedAt, id: last.id };
+    }
+    return matches;
   }
 
   async findOne(

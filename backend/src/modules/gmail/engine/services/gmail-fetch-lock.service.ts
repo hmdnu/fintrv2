@@ -1,7 +1,7 @@
 import { and, eq, lte, sql } from "drizzle-orm";
-import { createDatabase } from "../../../../database/client";
-import { gmailFetchLock } from "../../../../database/schema/gmail-fetch-lock.schema";
-import type { AuthBindings } from "../../../types/app-env.types";
+import { createDatabase } from "../../../../../database/client";
+import { gmailFetchLock } from "../../../../../database/schema/gmail-fetch-lock.schema";
+import type { AuthBindings } from "../../../../types/app-env.types";
 
 const FETCH_LOCK_ID = "default";
 // Cron invocations can run for 15 minutes. A longer lease prevents expiry

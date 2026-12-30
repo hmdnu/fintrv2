@@ -1,9 +1,11 @@
 import {
-  extractEmailText,
   normalizeWhitespace,
+  parseJakartaDateTime,
   parseReceivedAt,
-} from "./email-mime";
-import type { EmailParserPlugin } from "./email-parser-plugin";
+  readLabelValue,
+} from "../../../libs/email.lib";
+import { extractEmailText } from "../../../libs/email-mime.lib";
+import type { EmailParserPlugin } from "../engine/email-parser-plugin";
 
 export const BCA_PARSER_VERSION = "bca-html-v3";
 
@@ -111,67 +113,12 @@ const KNOWN_LABELS: readonly string[] = [
   ...FEE_LABELS,
 ];
 
-const MONTHS: Record<string, number> = {
-  jan: 0,
-  feb: 1,
-  mar: 2,
-  apr: 3,
-  may: 4,
-  jun: 5,
-  jul: 6,
-  aug: 7,
-  sep: 8,
-  oct: 9,
-  nov: 10,
-  dec: 11,
-};
-
-const JAKARTA_OFFSET_MS = 7 * 60 * 60 * 1000;
-
-function matchLabel(label: string, unit: string): RegExpExecArray | null {
-  const pattern = label
-    .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-    .replace(/\s+/g, "\\s+");
-  return new RegExp(
-    `^${pattern}\\s*[:\\uff1a]?\\s*([\\s\\S]*)$`,
-    "i",
-  ).exec(unit);
-}
-
-function readLabelValue(
-  units: string[],
-  label: string,
-): { found: boolean; value: string | null } {
-  for (let index = 0; index < units.length; index += 1) {
-    const match = matchLabel(label, units[index]);
-    if (match === null) {
-      continue;
-    }
-    const inline = normalizeWhitespace(match[1] ?? "");
-    if (inline.length > 0 && !/^[:：]$/.test(inline)) {
-      return { found: true, value: inline };
-    }
-    for (let next = index + 1; next < units.length; next += 1) {
-      const candidate = units[next];
-      if (candidate.length === 0 || /^[:：]$/.test(candidate)) {
-        continue;
-      }
-      if (KNOWN_LABELS.some((label) => matchLabel(label, candidate) !== null)) {
-        return { found: true, value: null };
-      }
-      return { found: true, value: candidate };
-    }
-    return { found: true, value: null };
-  }
-  return { found: false, value: null };
-}
-
 function readFieldValue(
   units: string[],
   labels: readonly string[],
 ): FieldMatch {
   for (const label of labels) {
-    const match = readLabelValue(units, label);
+    const match = readLabelValue(units, label, KNOWN_LABELS);
     if (
       !match.found ||
       match.value === null ||
@@ -199,43 +146,6 @@ function parseAmount(value: string, allowZero = false): number {
     throw new BcaEmailParseError();
   }
   return amount;
-}
-
-function parsePostedAt(value: string): string {
-  const match =
-    /^(\d{1,2})\s+([A-Za-z]{3})\s+(\d{4})\s+(\d{2}):(\d{2}):(\d{2})$/.exec(
-      value,
-    );
-  if (match === null) {
-    throw new BcaEmailParseError();
-  }
-  const day = Number.parseInt(match[1], 10);
-  const month = MONTHS[match[2].toLowerCase()];
-  const year = Number.parseInt(match[3], 10);
-  const hours = Number.parseInt(match[4], 10);
-  const minutes = Number.parseInt(match[5], 10);
-  const seconds = Number.parseInt(match[6], 10);
-  if (
-    month === undefined ||
-    day < 1 ||
-    day > 31 ||
-    hours > 23 ||
-    minutes > 59 ||
-    seconds > 59
-  ) {
-    throw new BcaEmailParseError();
-  }
-  const calendarCheck = new Date(Date.UTC(year, month, day));
-  if (
-    calendarCheck.getUTCFullYear() !== year ||
-    calendarCheck.getUTCMonth() !== month ||
-    calendarCheck.getUTCDate() !== day
-  ) {
-    throw new BcaEmailParseError();
-  }
-  const epoch =
-    Date.UTC(year, month, day, hours, minutes, seconds) - JAKARTA_OFFSET_MS;
-  return new Date(epoch).toISOString();
 }
 
 export class BcaEmailParser implements EmailParserPlugin {
@@ -267,7 +177,8 @@ export class BcaEmailParser implements EmailParserPlugin {
 
     const hasAnyMatch = Object.values(matches).some((match) => match.found);
     const hasStrongMatch = STRONG_LABELS.some(
-      (label) => readLabelValue(units, label).found,
+      (label) =>
+        readLabelValue(units, label, KNOWN_LABELS).found,
     );
     if (!hasAnyMatch || !hasStrongMatch) {
       return null;
@@ -294,7 +205,12 @@ export class BcaEmailParser implements EmailParserPlugin {
     };
 
     readRequired(matches.status);
-    const postedAt = parsePostedAt(readRequired(matches.transactionDate));
+    const postedAt = parseJakartaDateTime(
+      readRequired(matches.transactionDate),
+    );
+    if (postedAt === null) {
+      throw new BcaEmailParseError();
+    }
     const merchant = readRequired(matches.merchant);
     const externalRef = readRequired(matches.externalRef);
     if (merchant.length > 500) {

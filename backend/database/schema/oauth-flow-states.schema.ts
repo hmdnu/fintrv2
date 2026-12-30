@@ -1,5 +1,6 @@
 import {
   index,
+  integer,
   sqliteTable,
   text,
   uniqueIndex,
@@ -13,6 +14,9 @@ export const oauthFlowStates = sqliteTable(
     browserHash: text("browser_hash").notNull(),
     nonce: text("nonce").notNull(),
     codeVerifier: text("code_verifier").notNull(),
+    stayLoggedIn: integer("stay_logged_in", { mode: "boolean" })
+      .notNull()
+      .default(false),
     expiresAt: text("expires_at").notNull(),
     createdAt: text("created_at").notNull(),
   },

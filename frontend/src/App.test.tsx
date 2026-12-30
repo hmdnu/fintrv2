@@ -59,7 +59,7 @@ describe("App unauthorized handling", () => {
       await screen.findByRole("heading", { name: "Transactions" }),
     ).toBeInTheDocument();
 
-    window.dispatchEvent(new Event("fintr:unauthorized"));
+    window.dispatchEvent(new Event("kas:unauthorized"));
 
     await waitFor(() =>
       expect(router.state.location.pathname).toBe("/login"),
@@ -73,7 +73,7 @@ describe("App unauthorized handling", () => {
 
     const locationAfterRedirect = router.state.location.href;
     view.unmount();
-    window.dispatchEvent(new Event("fintr:unauthorized"));
+    window.dispatchEvent(new Event("kas:unauthorized"));
     await flushTasks();
     expect(router.state.location.href).toBe(locationAfterRedirect);
   });

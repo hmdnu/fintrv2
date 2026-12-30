@@ -324,6 +324,9 @@ export default function SettingsPage() {
         <p className="text-sm text-muted-foreground">
           Manage your profile, balance, and Gmail import.
         </p>
+        <p data-testid="app-version" className="text-xs text-muted-foreground">
+          Version {import.meta.env.APP_VERSION}
+        </p>
       </header>
 
       <ProfileCard user={user} />

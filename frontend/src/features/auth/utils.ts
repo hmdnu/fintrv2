@@ -1,4 +1,4 @@
-const RETURN_TO_KEY = "fintr.returnTo";
+const RETURN_TO_KEY = "kas.returnTo";
 
 export function normalizeReturnTo(value: unknown): string {
   if (

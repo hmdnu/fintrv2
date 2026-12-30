@@ -12,6 +12,11 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import LoginPage from "./login-page";
 
+const { toastError } = vi.hoisted(() => ({ toastError: vi.fn() }));
+vi.mock("sonner", () => ({
+  toast: { error: toastError },
+}));
+
 function makeRouter(initialEntry: string) {
   const rootRoute = createRootRoute({ component: Outlet });
   const loginRoute = createRoute({
@@ -107,6 +112,7 @@ function authorizationResponse(authorizationUrl: string) {
 describe("LoginPage", () => {
   beforeEach(() => {
     window.sessionStorage.clear();
+    toastError.mockClear();
   });
 
   it("redirects a restored session to the normalized internal returnTo", async () => {
@@ -168,12 +174,19 @@ describe("LoginPage", () => {
     const ssoButton = await screen.findByRole("button", {
       name: "Continue with Google SSO",
     });
+    const stayLoggedIn = screen.getByRole("checkbox", {
+      name: "Stay logged in",
+    });
+    expect(stayLoggedIn).not.toBeChecked();
+    expect(stayLoggedIn).toBeEnabled();
+
     await user.click(ssoButton);
 
     const pendingButton = await screen.findByRole("button", {
       name: "Redirecting to Google…",
     });
     expect(pendingButton).toBeDisabled();
+    expect(stayLoggedIn).toBeDisabled();
 
     await user.click(pendingButton);
     await user.click(pendingButton);
@@ -186,6 +199,81 @@ describe("LoginPage", () => {
 
     const authorizationUrl =
       "https://accounts.google.com/o/oauth2/v2/auth?client_id=test";
+    pendingAuthorization.resolve(authorizationResponse(authorizationUrl));
+
+    await waitFor(() =>
+      expect(assignSpy).toHaveBeenCalledWith(authorizationUrl),
+    );
+    expect(assignSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("toasts and preserves the inline error when Google sign-in fails", async () => {
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      if (String(input) === "/auth/google") {
+        return Promise.resolve(serverErrorResponse());
+      }
+      return Promise.resolve(unauthorizedResponse());
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const assignSpy = stubLocationAssign();
+    const user = userEvent.setup();
+
+    renderLogin("/login");
+
+    await user.click(
+      await screen.findByRole("button", { name: "Continue with Google SSO" }),
+    );
+
+    expect(await screen.findByText("Internal error")).toBeInTheDocument();
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(toastError).toHaveBeenCalledWith("Internal error");
+    expect(assignSpy).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("button", { name: "Continue with Google SSO" }),
+    ).toBeEnabled();
+  });
+
+  it("requests a 30-day session when Stay logged in is checked", async () => {
+    const pendingAuthorization = Promise.withResolvers<Response>();
+    const stayPath = "/auth/google?stayLoggedIn=true";
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      if (String(input) === stayPath) {
+        return pendingAuthorization.promise;
+      }
+      return Promise.resolve(unauthorizedResponse());
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const assignSpy = stubLocationAssign();
+    const user = userEvent.setup();
+
+    renderLogin("/login");
+
+    const stayLoggedIn = await screen.findByRole("checkbox", {
+      name: "Stay logged in",
+    });
+    expect(stayLoggedIn).not.toBeChecked();
+    expect(stayLoggedIn).toBeEnabled();
+
+    await user.click(stayLoggedIn);
+    expect(stayLoggedIn).toBeChecked();
+
+    await user.click(
+      screen.getByRole("button", { name: "Continue with Google SSO" }),
+    );
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(stayPath, expect.anything()),
+    );
+    expect(
+      fetchMock.mock.calls.filter(([input]) => String(input) === stayPath),
+    ).toHaveLength(1);
+    expect(
+      fetchMock.mock.calls.some(([input]) => String(input) === "/auth/google"),
+    ).toBe(false);
+    expect(assignSpy).not.toHaveBeenCalled();
+
+    const authorizationUrl =
+      "https://accounts.google.com/o/oauth2/v2/auth?client_id=test&state=stay";
     pendingAuthorization.resolve(authorizationResponse(authorizationUrl));
 
     await waitFor(() =>

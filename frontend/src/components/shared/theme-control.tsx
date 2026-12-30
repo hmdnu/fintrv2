@@ -1,52 +1,68 @@
-import { useId } from "react";
+import { Monitor, Moon, Sun } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import {
-  ToggleGroup,
-  ToggleGroupItem,
-} from "@/components/ui/toggle-group";
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { isThemePreference } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { useTheme } from "./theme-context";
 
 const themeItems = [
-  { value: "light", label: "Light" },
-  { value: "dark", label: "Dark" },
-  { value: "system", label: "System" },
+  { value: "light", label: "Light", icon: Sun },
+  { value: "dark", label: "Dark", icon: Moon },
+  { value: "system", label: "System", icon: Monitor },
 ] as const;
 
 export function ThemeControl({ className }: { className?: string }) {
-  const labelId = useId();
   const { preference, setPreference } = useTheme();
+  const currentTheme =
+    themeItems.find((item) => item.value === preference) ?? themeItems[2]!;
+  const CurrentIcon = currentTheme.icon;
 
   return (
-    <div className={cn("flex flex-col gap-2", className)}>
-      <span
-        id={labelId}
-        className="text-xs font-medium text-muted-foreground"
-      >
-        Theme
-      </span>
-      <ToggleGroup
-        type="single"
-        value={preference}
-        onValueChange={(value) => {
-          if (isThemePreference(value)) {
-            setPreference(value);
-          }
-        }}
-        aria-labelledby={labelId}
-        variant="outline"
-        className="grid w-full grid-cols-3"
-      >
-        {themeItems.map((item) => (
-          <ToggleGroupItem
-            key={item.value}
-            value={item.value}
-            className="min-h-11 flex-1 border-2! px-2 text-xs data-[state=on]:border-primary-text! data-[state=on]:bg-primary-subtle! data-[state=on]:text-primary-text! data-[state=on]:hover:bg-primary-subtle! data-[state=on]:hover:text-primary-text!"
+    <div className={cn("flex items-center justify-between gap-3", className)}>
+      <span className="text-xs font-medium text-muted-foreground">Theme</span>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            aria-label={`Theme: ${currentTheme.label}`}
+            title={`Theme: ${currentTheme.label}`}
+            className="size-11 cursor-pointer rounded-full border-2 text-primary-text hover:bg-primary-subtle hover:text-primary-text data-[state=open]:border-primary-text data-[state=open]:bg-primary-subtle"
           >
-            {item.label}
-          </ToggleGroupItem>
-        ))}
-      </ToggleGroup>
+            <CurrentIcon aria-hidden="true" className="size-[18px]" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" sideOffset={8} className="w-44">
+          <DropdownMenuLabel>Theme</DropdownMenuLabel>
+          <DropdownMenuRadioGroup
+            value={preference}
+            onValueChange={(value) => {
+              if (isThemePreference(value)) {
+                setPreference(value);
+              }
+            }}
+          >
+            {themeItems.map((item) => (
+              <DropdownMenuRadioItem
+                key={item.value}
+                value={item.value}
+                className="min-h-11 cursor-pointer gap-2 px-2"
+              >
+                <item.icon aria-hidden="true" className="size-[18px]" />
+                {item.label}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>
   );
 }

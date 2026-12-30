@@ -91,6 +91,7 @@ const MIGRATIONS = [
   "database/migrations/0016_mute_celestials.sql",
   "database/migrations/0017_old_sentinels.sql",
   "database/migrations/0018_furry_guardian.sql",
+  "database/migrations/0020_workable_speedball.sql",
 ] as const;
 
 const FIXED_NOW = Date.parse("2026-12-26T12:00:00+07:00");

@@ -4,7 +4,7 @@ import {
   type ImapErrorCode,
   type ImapSocket,
   type ImapTransport,
-} from "../src/modules/gmail/services/imap-client.service";
+} from "../src/modules/gmail/engine/services/imap-client.service";
 
 const EMAIL = "client@example.com";
 const APP_PASSWORD = "abcd efgh ijkl mnop";

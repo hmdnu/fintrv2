@@ -1,18 +1,20 @@
 # Email parser plugins
 
-Parser plugins convert one raw email into finance transactions. The Gmail engine owns IMAP, sender search, cursors, encryption, raw-event storage, replay, deduplication, and transaction writes. Finance features consume the resulting transaction rows and need no parser-specific changes.
+Parser plugins convert one raw email into finance transactions. The engine in `src/modules/gmail/engine/` owns IMAP, sender search, cursors, encryption, raw-event storage, replay, deduplication, and transaction writes. Finance features consume the resulting transaction rows and need no parser-specific changes.
 
 Plugins are TypeScript objects registered at compile time. Cloudflare Workers does not load parser packages or discover parser files at runtime.
 
 ## Add a parser
 
-A normal parser change edits only three files:
+A normal text-only parser change edits only three files:
 
 1. `src/modules/gmail/parsers/<source>-email-parser.ts`
 2. `src/modules/gmail/parsers/index.ts`
 3. `test/<source>-email-parser.integration.ts`
 
-Do not edit `gmail.service.ts`, the IMAP client, shared engine tests, finance services, Worker cron, or database schemas for a normal parser addition.
+PDF attachment parsers also extend `src/libs/email-mime.lib.ts` to expose binary attachments. Asynchronous PDF extraction passes attachment bytes to bundled extraction code, never a URL.
+
+Do not edit `src/modules/gmail/engine/gmail.service.ts`, the IMAP client, shared engine tests, finance services, Worker cron, or database schemas for a normal parser addition.
 
 ### 1. Implement the plugin
 
@@ -20,11 +22,12 @@ This complete example parses a synthetic wallet text format. Replace its field e
 
 ```ts
 // src/modules/gmail/parsers/wallet-email-parser.ts
-import { extractEmailText, parseReceivedAt } from "./email-mime";
+import { extractEmailText } from "../../../libs/email-mime.lib";
+import { parseReceivedAt } from "../../../libs/email.lib";
 import type {
   EmailParserPlugin,
   ParsedEmailBatch,
-} from "./email-parser-plugin";
+} from "../engine/email-parser-plugin";
 
 function readValue(units: readonly string[], label: string): string | null {
   const prefix = `${label}:`;
@@ -79,19 +82,26 @@ export class WalletEmailParser implements EmailParserPlugin {
 }
 ```
 
-Shared MIME helpers are in `src/modules/gmail/parsers/email-mime.ts`:
+Shared MIME helpers are in `src/libs/email-mime.lib.ts`:
 
 - `extractEmailText(rawEmail)` returns normalized text `units` and the `Date` header.
-- `parseReceivedAt(dateHeader, postedAt)` returns a canonical UTC receipt timestamp.
-- `normalizeWhitespace(value)` normalizes parser text.
 - `EmailMimeError` reports malformed MIME without including email contents.
+
+Shared parser helpers are in `src/libs/email.lib.ts`:
+
+- `normalizeWhitespace(value)` normalizes parser text.
+- `parseReceivedAt(dateHeader, postedAt)` returns a canonical UTC receipt timestamp.
+- `readLabelValue(units, label, knownLabels)` reads inline or following label values.
+- `parseJakartaDateTime(value)` validates and canonicalizes a Jakarta timestamp.
+
+Shared month and Jakarta offset constants are in `src/constants/date.constants.ts`.
 
 ### 2. Register the plugin
 
 Add one import and one array entry in `src/modules/gmail/parsers/index.ts`:
 
 ```ts
-import type { EmailParserPlugin } from "./email-parser-plugin";
+import type { EmailParserPlugin } from "../engine/email-parser-plugin";
 import { BcaEmailParser } from "./bca-email-parser";
 import { WalletEmailParser } from "./wallet-email-parser";
 
@@ -118,14 +128,16 @@ Never commit real `.eml` files, credentials, personal data, card data, or unreda
 
 ## Plugin contract
 
-`EmailParserPlugin` requires:
+The contract lives in `src/modules/gmail/engine/email-parser-plugin.ts`. `EmailParserPlugin` requires:
 
 ```ts
 interface EmailParserPlugin {
   readonly id: string;
   readonly version: string;
   readonly senderDomains: readonly string[];
-  parse(rawEmail: string): ParsedEmailBatch | null;
+  parse(
+    rawEmail: string,
+  ): ParsedEmailBatch | null | Promise<ParsedEmailBatch | null>;
 }
 ```
 
@@ -173,7 +185,7 @@ The registry validates every result before any transaction write. Invalid output
 
 ## Parse function limits
 
-`parse` is synchronous and pure. Do not use bindings, database queries, network calls, filesystem access, or raw-email logging. Parser-specific date, amount, merchant, and fee rules belong in the plugin. Shared transport and persistence rules belong in the engine.
+`parse` is pure and may be synchronous or asynchronous. Do not use bindings, database queries, network calls, filesystem access, or raw-email logging. Parser-specific date, amount, merchant, and fee rules belong in the plugin. Shared transport and persistence rules belong in the engine.
 
 Shared engine tests inject explicit plugin arrays. Do not edit them to register a new parser or pin the full static registry list.
 

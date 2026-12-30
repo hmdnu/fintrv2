@@ -28,9 +28,20 @@ export function currentUserQueryOptions() {
   });
 }
 
-export async function startGoogleOAuth(): Promise<string> {
+export async function startGoogleOAuth({
+  stayLoggedIn,
+}: {
+  stayLoggedIn: boolean;
+}): Promise<string> {
+  const query = new URLSearchParams();
+  if (stayLoggedIn) {
+    query.set("stayLoggedIn", "true");
+  }
+  const path =
+    query.size > 0 ? `/auth/google?${query.toString()}` : "/auth/google";
+
   return (
-    await apiFetch<{ authorizationUrl: string }>("/auth/google", {
+    await apiFetch<{ authorizationUrl: string }>(path, {
       skipAuthRedirect: true,
     })
   ).authorizationUrl;

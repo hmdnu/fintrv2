@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "fintrv2-frontend",
+      "name": "kasv2-frontend",
       "dependencies": {
         "@hookform/resolvers": "7.0.34",
         "@js-temporal/polyfill": "0.5.1",

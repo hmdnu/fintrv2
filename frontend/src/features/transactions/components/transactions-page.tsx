@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Pencil, Plus, ReceiptText, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { RoutePending } from "@/app/route-state";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
@@ -40,13 +40,18 @@ type TransactionsViewProps = {
 
 function getDefaultFilters(timezone: string) {
   const date = currentLocalDate(timezone);
-  return { month: "", date };
+  return { date };
 }
 
 function TransactionsView({ timezone }: TransactionsViewProps) {
   const queryClient = useQueryClient();
   const [filters, setFilters] = useState(() => getDefaultFilters(timezone));
-  const { month, date } = filters;
+  const { date } = filters;
+  const [searchInput, setSearchInput] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const normalizedSearch = debouncedSearch.trim().slice(0, 100);
+  const searchPending =
+    searchInput.trim().slice(0, 100) !== normalizedSearch;
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<EditableTransaction | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DeletableTransaction | null>(
@@ -55,6 +60,13 @@ function TransactionsView({ timezone }: TransactionsViewProps) {
   const [deletePending, setDeletePending] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
+  useEffect(() => {
+    const timeout = setTimeout(() => {
+      setDebouncedSearch(searchInput);
+    }, 300);
+    return () => clearTimeout(timeout);
+  }, [searchInput]);
+
   const categoriesQuery = useQuery(categoriesQueryOptions());
   const categoryNames = new Map<string, string>();
   for (const category of categoriesQuery.data ?? []) {
@@ -62,13 +74,18 @@ function TransactionsView({ timezone }: TransactionsViewProps) {
   }
 
   const transactionsQuery = useInfiniteQuery({
-    queryKey: transactionsKeys.page(timezone, month || null, date || null),
+    queryKey: transactionsKeys.page(
+      timezone,
+      null,
+      date || null,
+      normalizedSearch,
+    ),
     queryFn: ({ pageParam }) =>
       fetchTransactions({
         limit: TRANSACTION_PAGE_SIZE,
         offset: pageParam,
-        month: month || undefined,
         date: date || undefined,
+        search: normalizedSearch,
       }),
     initialPageParam: 0,
     getNextPageParam: (lastPage) =>
@@ -79,7 +96,13 @@ function TransactionsView({ timezone }: TransactionsViewProps) {
 
   const transactions =
     transactionsQuery.data?.pages.flatMap((page) => page.transactions) ?? [];
-  const hasFilters = month !== "" || date !== "";
+  const hasFilters = date !== "" || searchInput.trim() !== "";
+
+  function clearFilters() {
+    setFilters({ date: "" });
+    setSearchInput("");
+    setDebouncedSearch("");
+  }
 
   function openCreate() {
     setEditing(null);
@@ -175,19 +198,6 @@ function TransactionsView({ timezone }: TransactionsViewProps) {
       <Card>
         <CardContent className="flex flex-col gap-3 pt-6 sm:flex-row sm:items-end">
           <div className="flex flex-col gap-2">
-            <Label htmlFor="transactions-month">Month</Label>
-            <Input
-              id="transactions-month"
-              type="month"
-              className="min-h-11 md:min-h-0"
-              value={month}
-              onChange={(event) => {
-                const value = event.target.value;
-                setFilters({ month: value, date: "" });
-              }}
-            />
-          </div>
-          <div className="flex flex-col gap-2">
             <Label htmlFor="transactions-date">Date</Label>
             <Input
               id="transactions-date"
@@ -196,8 +206,19 @@ function TransactionsView({ timezone }: TransactionsViewProps) {
               value={date}
               onChange={(event) => {
                 const value = event.target.value;
-                setFilters({ month: "", date: value });
+                setFilters({ date: value });
               }}
+            />
+          </div>
+          <div className="flex flex-col gap-2">
+            <Label htmlFor="transactions-search">Search transactions</Label>
+            <Input
+              id="transactions-search"
+              type="search"
+              maxLength={100}
+              className="min-h-11 md:min-h-0"
+              value={searchInput}
+              onChange={(event) => setSearchInput(event.target.value)}
             />
           </div>
           <Button
@@ -205,11 +226,13 @@ function TransactionsView({ timezone }: TransactionsViewProps) {
             variant="outline"
             className="min-h-11 md:min-h-0"
             onClick={() => {
-              setFilters(
-                hasFilters
-                  ? { month: "", date: "" }
-                  : getDefaultFilters(timezone),
-              );
+              if (hasFilters) {
+                clearFilters();
+              } else {
+                setFilters(getDefaultFilters(timezone));
+                setSearchInput("");
+                setDebouncedSearch("");
+              }
             }}
           >
             {hasFilters ? "View all transactions" : "Back to today"}
@@ -219,13 +242,15 @@ function TransactionsView({ timezone }: TransactionsViewProps) {
 
       <Card>
         <CardContent className="pt-6">
-          {transactionsQuery.isPending ? (
+          {searchPending || transactionsQuery.isPending ? (
             <div className="space-y-2" aria-busy="true">
               {Array.from({ length: 5 }, (_, index) => (
                 <Skeleton key={index} className="h-12 w-full" />
               ))}
             </div>
-          ) : transactionsQuery.isError && transactions.length === 0 ? (
+          ) : !searchPending &&
+            transactionsQuery.isError &&
+            transactions.length === 0 ? (
             <div className="flex flex-col items-start gap-2">
               <p className="text-sm text-negative">
                 Unable to load transactions
@@ -248,18 +273,35 @@ function TransactionsView({ timezone }: TransactionsViewProps) {
                 aria-hidden="true"
                 className="size-5 text-muted-foreground"
               />
-              <p className="text-sm font-medium">No transactions yet</p>
-              <p className="text-sm text-muted-foreground">
-                Add your first transaction to see it here.
+              <p className="text-sm font-medium">
+                {normalizedSearch
+                  ? "No transactions match"
+                  : "No transactions yet"}
               </p>
-              <Button
-                type="button"
-                variant="outline"
-                className="h-11 md:h-7"
-                onClick={openCreate}
-              >
-                Add transaction
-              </Button>
+              <p className="text-sm text-muted-foreground">
+                {normalizedSearch
+                  ? "Try a different search or date."
+                  : "Add your first transaction to see it here."}
+              </p>
+              {normalizedSearch ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="h-11 md:h-7"
+                  onClick={clearFilters}
+                >
+                  Clear filters
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="h-11 md:h-7"
+                  onClick={openCreate}
+                >
+                  Add transaction
+                </Button>
+              )}
             </div>
           ) : (
             <div className="space-y-4">

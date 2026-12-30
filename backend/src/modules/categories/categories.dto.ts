@@ -36,6 +36,12 @@ export const updateMerchantRuleSchema = z
     message: "At least one field is required",
   });
 
+export const listCategoriesQuerySchema = z.object({
+  search: z.string().trim().max(100).default(""),
+});
+
+export type ListCategoriesQuery = z.infer<typeof listCategoriesQuerySchema>;
+
 export type CategoryKind = z.infer<typeof categoryKindSchema>;
 export type CreateCategoryInput = z.infer<typeof createCategorySchema>;
 export type UpdateCategoryInput = z.infer<typeof updateCategorySchema>;

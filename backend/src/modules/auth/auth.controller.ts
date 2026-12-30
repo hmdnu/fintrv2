@@ -13,6 +13,7 @@ import { apiResponse } from "../../libs/response.lib";
 import { setSessionCookie } from "../../libs/session-cookie.lib";
 import {
   callbackQuerySchema,
+  startGoogleQuerySchema,
   updateTimezoneSchema,
 } from "./auth.dto";
 import type { AuthService } from "./auth.service";
@@ -29,9 +30,18 @@ export class AuthController {
   }
 
   async start(c: Context<AppEnv>): Promise<Response> {
+    const parsed = startGoogleQuerySchema.safeParse(c.req.query());
+    if (!parsed.success) {
+      return apiResponse(c, StatusCodes.BAD_REQUEST, "Invalid request", {
+        issues: parsed.error.issues,
+      });
+    }
+
     try {
-      const { authorizationUrl, browserToken } =
-        await this.authService.start(c.env);
+      const { authorizationUrl, browserToken } = await this.authService.start(
+        c.env,
+        { stayLoggedIn: parsed.data.stayLoggedIn === "true" },
+      );
       setCookie(c, OAUTH_BROWSER_COOKIE_NAME, browserToken, {
         httpOnly: true,
         sameSite: "Lax",
@@ -67,7 +77,9 @@ export class AuthController {
         state: parsed.data.state,
         browserToken: getCookie(c, OAUTH_BROWSER_COOKIE_NAME),
       });
-      setSessionCookie(c, result.sessionToken);
+      setSessionCookie(c, result.sessionToken, {
+        stayLoggedIn: result.stayLoggedIn,
+      });
       location = "/auth/callback";
     } catch (error) {
       if (error instanceof AuthError) {
@@ -131,7 +143,7 @@ export class AuthController {
       }
 
       await this.authService.logout(c.env, token);
-      setSessionCookie(c, "", 0);
+      setSessionCookie(c, "", { maxAge: 0 });
       return apiResponse(c, StatusCodes.OK, "Logged out", null);
     } catch (error) {
       return this.errorResponse(c, error);

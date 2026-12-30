@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { Hono } from "hono";
 import { getPlatformProxy } from "wrangler";
 import { createDatabase } from "../database/client";
+import { categories } from "../database/schema/categories.schema";
 import { incomeSchedules } from "../database/schema/income-schedules.schema";
 import { rawEvents } from "../database/schema/raw-events.schema";
 import { sessions } from "../database/schema/sessions.schema";
@@ -357,6 +358,8 @@ type SeedTransaction = {
   postedAt: string;
   origin: "manual" | "gmail" | "scheduled";
   amount?: number;
+  currency?: string;
+  merchant?: string | null;
   categoryId?: string | null;
   rawEventId?: string | null;
   incomeScheduleId?: string | null;
@@ -449,6 +452,10 @@ async function main(): Promise<void> {
     await applyMigration(
       env.DB,
       "database/migrations/0019_dear_marvel_zombies.sql",
+    );
+    await applyMigration(
+      env.DB,
+      "database/migrations/0020_workable_speedball.sql",
     );
 
     stage = "fixtures";
@@ -631,8 +638,8 @@ async function main(): Promise<void> {
         incomeScheduleId: row.incomeScheduleId ?? null,
         kind: row.kind,
         amount: row.amount ?? 1_000,
-        currency: "IDR",
-        merchant: null,
+        currency: row.currency ?? "IDR",
+        merchant: row.merchant ?? null,
         postedAt: row.postedAt,
         origin: row.origin,
         parserId: row.origin === "gmail" ? "bca" : null,
@@ -2728,6 +2735,625 @@ async function main(): Promise<void> {
       "date-future",
     ]);
 
+    stage = "search fixtures";
+    const searchUser = {
+      id: crypto.randomUUID(),
+      googleSub: "transaction-integration-user-search",
+      email: "transaction-search@example.com",
+      createdAt: nowAt,
+      updatedAt: nowAt,
+    };
+    const searchToken = "transaction-integration-token-search";
+    await db.insert(users).values(searchUser);
+    await db.insert(sessions).values({
+      tokenHash: await sha256Hex(searchToken),
+      userId: searchUser.id,
+      expiresAt: isoFromEpoch(now + 3_600_000),
+      createdAt: nowAt,
+    });
+    const groceriesCategory = await createCategory(
+      searchToken,
+      "Groceries",
+      "expense",
+    );
+    const salaryCategory = await createCategory(searchToken, "Salary", "income");
+    const staleCategoryId = crypto.randomUUID();
+    const foreignCategoryId = crypto.randomUUID();
+    await db.insert(categories).values([
+      {
+        id: staleCategoryId,
+        userId: searchUser.id,
+        name: "Stale Category",
+        kind: "expense",
+        createdAt: nowAt,
+        updatedAt: nowAt,
+        deletedAt: nowAt,
+      },
+      {
+        id: foreignCategoryId,
+        userId: userB.id,
+        name: "Secret Category",
+        kind: "expense",
+        createdAt: nowAt,
+        updatedAt: nowAt,
+        deletedAt: null,
+      },
+    ]);
+    const searchRawEventId = crypto.randomUUID();
+    await db.insert(rawEvents).values({
+      id: searchRawEventId,
+      userId: searchUser.id,
+      source: "bca",
+      externalId: "search-gmail",
+      receivedAt: nowAt,
+      rawEmail: "raw search gmail",
+      parserId: "bca",
+      createdAt: nowAt,
+    });
+    const searchScheduleId = crypto.randomUUID();
+    await db.insert(incomeSchedules).values({
+      id: searchScheduleId,
+      userId: searchUser.id,
+      amount: 500_000,
+      currency: "IDR",
+      description: "Search schedule",
+      dayOfMonth: 15,
+      timeOfDay: "00:00",
+      createdAt: nowAt,
+      updatedAt: nowAt,
+    });
+
+    const searchInstant = "2026-06-15T05:30:00.000Z";
+    const searchInstantMs = Date.parse(searchInstant);
+    const searchMinutesAgo = (minutes: number): string =>
+      new Date(searchInstantMs - minutes * 60_000).toISOString();
+    const fixtureIds = {
+      starbucks: crypto.randomUUID(),
+      blue: crypto.randomUUID(),
+      noMerchant: crypto.randomUUID(),
+      transfer: crypto.randomUUID(),
+      gmail: crypto.randomUUID(),
+      scheduled: crypto.randomUUID(),
+      percent: crypto.randomUUID(),
+      underscore: crypto.randomUUID(),
+      rentJune: crypto.randomUUID(),
+      deleted: crypto.randomUUID(),
+      otherUser: crypto.randomUUID(),
+      foreignCategory: crypto.randomUUID(),
+      staleCategory: crypto.randomUUID(),
+      income: crypto.randomUUID(),
+      rentJuly: crypto.randomUUID(),
+    };
+    await seedTransactions([
+      {
+        id: fixtureIds.starbucks,
+        userId: searchUser.id,
+        kind: "expense",
+        amount: 250_000,
+        merchant: "STARBUCKS",
+        categoryId: groceriesCategory,
+        postedAt: searchInstant,
+        origin: "manual",
+      },
+      {
+        id: fixtureIds.blue,
+        userId: searchUser.id,
+        kind: "expense",
+        amount: 45_000,
+        merchant: "blue bottle",
+        categoryId: groceriesCategory,
+        postedAt: searchMinutesAgo(1),
+        origin: "manual",
+      },
+      {
+        id: fixtureIds.noMerchant,
+        userId: searchUser.id,
+        kind: "expense",
+        amount: 10_000,
+        merchant: null,
+        categoryId: null,
+        postedAt: searchMinutesAgo(2),
+        origin: "manual",
+      },
+      {
+        id: fixtureIds.transfer,
+        userId: searchUser.id,
+        kind: "transfer",
+        amount: 90_000,
+        merchant: null,
+        categoryId: null,
+        postedAt: searchMinutesAgo(3),
+        origin: "gmail",
+        rawEventId: searchRawEventId,
+      },
+      {
+        id: fixtureIds.gmail,
+        userId: searchUser.id,
+        kind: "expense",
+        amount: 12_000,
+        merchant: "Gmail Vendor",
+        categoryId: null,
+        postedAt: searchMinutesAgo(4),
+        origin: "gmail",
+        rawEventId: searchRawEventId,
+      },
+      {
+        id: fixtureIds.scheduled,
+        userId: searchUser.id,
+        kind: "income",
+        amount: 500_000,
+        merchant: "Scheduled Client",
+        categoryId: null,
+        postedAt: searchMinutesAgo(5),
+        origin: "scheduled",
+        incomeScheduleId: searchScheduleId,
+        scheduledFor: "2026-06-15",
+      },
+      {
+        id: fixtureIds.percent,
+        userId: searchUser.id,
+        kind: "expense",
+        amount: 20_000,
+        merchant: "Diskon 50% SALE",
+        categoryId: null,
+        postedAt: searchMinutesAgo(6),
+        origin: "manual",
+      },
+      {
+        id: fixtureIds.underscore,
+        userId: searchUser.id,
+        kind: "expense",
+        amount: 21_000,
+        merchant: "promo_2026",
+        categoryId: null,
+        postedAt: searchMinutesAgo(7),
+        origin: "manual",
+      },
+      {
+        id: fixtureIds.rentJune,
+        userId: searchUser.id,
+        kind: "expense",
+        amount: 3_000_000,
+        merchant: "Monthly Rent",
+        categoryId: null,
+        postedAt: searchMinutesAgo(8),
+        origin: "manual",
+      },
+      {
+        id: fixtureIds.deleted,
+        userId: searchUser.id,
+        kind: "expense",
+        amount: 5_000,
+        merchant: "Phantom Merchant",
+        categoryId: null,
+        postedAt: searchMinutesAgo(9),
+        origin: "manual",
+        deletedAt: nowAt,
+      },
+      {
+        id: fixtureIds.otherUser,
+        userId: userB.id,
+        kind: "expense",
+        amount: 6_000,
+        merchant: "Phantom Cross",
+        categoryId: null,
+        postedAt: searchMinutesAgo(10),
+        origin: "manual",
+      },
+      {
+        id: fixtureIds.foreignCategory,
+        userId: searchUser.id,
+        kind: "expense",
+        amount: 30_000,
+        merchant: "Foreign Category",
+        categoryId: foreignCategoryId,
+        postedAt: searchMinutesAgo(11),
+        origin: "manual",
+      },
+      {
+        id: fixtureIds.staleCategory,
+        userId: searchUser.id,
+        kind: "expense",
+        amount: 31_000,
+        merchant: "Stale Owner",
+        categoryId: staleCategoryId,
+        postedAt: searchMinutesAgo(12),
+        origin: "manual",
+      },
+      {
+        id: fixtureIds.income,
+        userId: searchUser.id,
+        kind: "income",
+        amount: 1_500_000,
+        merchant: "Employer",
+        categoryId: salaryCategory,
+        postedAt: "2026-06-14T02:00:00.000Z",
+        origin: "manual",
+      },
+      {
+        id: fixtureIds.rentJuly,
+        userId: searchUser.id,
+        kind: "expense",
+        amount: 3_000_000,
+        merchant: "Monthly Rent",
+        categoryId: null,
+        postedAt: "2026-07-10T03:00:00.000Z",
+        origin: "manual",
+      },
+    ]);
+
+    stage = "search";
+    const requestSearch = async (
+      search: string,
+      extra = "",
+    ): Promise<TransactionListData> => {
+      const { response, body } = await request<TransactionListData>(
+        "GET",
+        `/transactions?search=${encodeURIComponent(search)}${extra}`,
+        searchToken,
+      );
+      expectEqual(response.status, 200, `${stage} status mismatch`);
+      expectEqual(body.message, "Transactions", `${stage} message mismatch`);
+      return body.data;
+    };
+    const expectSearchIds = async (
+      search: string,
+      expectedIds: string[],
+      extra = "",
+    ): Promise<void> => {
+      const data = await requestSearch(search, extra);
+      expectJsonEqual(
+        data.transactions.map((transaction) => transaction.id),
+        expectedIds,
+        `${stage} search ${JSON.stringify(search)} IDs mismatch`,
+      );
+      for (const transaction of data.transactions) {
+        expectTransactionJson(transaction, `${stage} search item`);
+      }
+    };
+
+    const unfiltered = await request<TransactionListData>(
+      "GET",
+      "/transactions?limit=100",
+      searchToken,
+    );
+    expectEqual(unfiltered.response.status, 200, `${stage} unfiltered status`);
+    const unfilteredIds = unfiltered.body.data.transactions.map(
+      (transaction) => transaction.id,
+    );
+    for (const blankSearch of ["", "   "]) {
+      const blank = await requestSearch(blankSearch, "&limit=100");
+      expectJsonEqual(
+        blank.transactions.map((transaction) => transaction.id),
+        unfilteredIds,
+        `${stage} blank search ${JSON.stringify(blankSearch)} changed results`,
+      );
+    }
+
+    await expectSearchIds("starbucks", [fixtureIds.starbucks]);
+    await expectSearchIds("STARBUCKS", [fixtureIds.starbucks]);
+    await expectSearchIds("  starbucks  ", [fixtureIds.starbucks]);
+    await expectSearchIds("blue bottle", [fixtureIds.blue]);
+    await expectSearchIds("BLUE BOTTLE", [fixtureIds.blue]);
+    await expectSearchIds("groceries", [
+      fixtureIds.starbucks,
+      fixtureIds.blue,
+    ]);
+    await expectSearchIds("GROCERIES", [
+      fixtureIds.starbucks,
+      fixtureIds.blue,
+    ]);
+    await expectSearchIds("salary", [fixtureIds.income]);
+    await expectSearchIds("Stale Category", []);
+    await expectSearchIds("Secret Category", []);
+    await expectSearchIds("No merchant", [
+      fixtureIds.noMerchant,
+      fixtureIds.transfer,
+    ]);
+    await expectSearchIds("Uncategorized", [
+      fixtureIds.rentJuly,
+      fixtureIds.noMerchant,
+      fixtureIds.transfer,
+      fixtureIds.gmail,
+      fixtureIds.scheduled,
+      fixtureIds.percent,
+      fixtureIds.underscore,
+      fixtureIds.rentJune,
+      fixtureIds.foreignCategory,
+      fixtureIds.staleCategory,
+    ]);
+    await expectSearchIds("Income", [
+      fixtureIds.scheduled,
+      fixtureIds.income,
+    ]);
+    await expectSearchIds("Expense", [
+      fixtureIds.rentJuly,
+      fixtureIds.starbucks,
+      fixtureIds.blue,
+      fixtureIds.noMerchant,
+      fixtureIds.gmail,
+      fixtureIds.percent,
+      fixtureIds.underscore,
+      fixtureIds.rentJune,
+      fixtureIds.foreignCategory,
+      fixtureIds.staleCategory,
+    ]);
+    await expectSearchIds("Transfer", [fixtureIds.transfer]);
+    await expectSearchIds("Gmail", [fixtureIds.transfer, fixtureIds.gmail]);
+    await expectSearchIds("Scheduled", [fixtureIds.scheduled]);
+    await expectSearchIds("Manual", [
+      fixtureIds.rentJuly,
+      fixtureIds.starbucks,
+      fixtureIds.blue,
+      fixtureIds.noMerchant,
+      fixtureIds.percent,
+      fixtureIds.underscore,
+      fixtureIds.rentJune,
+      fixtureIds.foreignCategory,
+      fixtureIds.staleCategory,
+      fixtureIds.income,
+    ]);
+    await expectSearchIds("Rp 250.000", [fixtureIds.starbucks]);
+    await expectSearchIds("+Rp 1.500.000", [fixtureIds.income]);
+    await expectSearchIds("\u2212Rp 250.000", [fixtureIds.starbucks]);
+    await expectSearchIds("+Rp 250.000", []);
+    await expectSearchIds("\u2212Rp 1.500.000", []);
+    await expectSearchIds("Rp 90.000", [fixtureIds.transfer]);
+    await expectSearchIds("+Rp 90.000", []);
+    await expectSearchIds("\u2212Rp 90.000", []);
+    await expectSearchIds("14 Jun 2026", [fixtureIds.income]);
+    await expectSearchIds("12:30", [fixtureIds.starbucks]);
+    await expectSearchIds("09:00", [fixtureIds.income]);
+    await expectSearchIds("05:30", []);
+    await expectSearchIds("2026-06-15", []);
+    await expectSearchIds("2026-06-15T05:30", []);
+    await expectSearchIds("2026-06-14", []);
+    await expectSearchIds("2026-07-10", []);
+    await expectSearchIds("05:30:00", []);
+    const june15Ids = (
+      await requestSearch("15 Jun 2026")
+    ).transactions.map((transaction) => transaction.id);
+    assert(
+      june15Ids.includes(fixtureIds.starbucks),
+      "Display date search omitted the matching June transaction",
+    );
+    assert(
+      !june15Ids.includes(fixtureIds.income),
+      "Display date search matched a different visible day",
+    );
+    await expectSearchIds("%", [fixtureIds.percent]);
+    await expectSearchIds("_", [fixtureIds.underscore]);
+    await expectSearchIds("50%", [fixtureIds.percent]);
+    await expectSearchIds("promo_2026", [fixtureIds.underscore]);
+    await expectSearchIds("phantom", []);
+    await expectSearchIds("Phantom Merchant", []);
+    await expectSearchIds("Phantom Cross", []);
+    await expectSearchIds("monthly rent", [
+      fixtureIds.rentJuly,
+      fixtureIds.rentJune,
+    ]);
+    await expectSearchIds("monthly rent", [fixtureIds.rentJune], "&month=2026-06");
+    await expectSearchIds("monthly rent", [fixtureIds.rentJuly], "&month=2026-07");
+    await expectSearchIds("monthly rent", [], "&month=2026-05");
+    await expectSearchIds("monthly rent", [fixtureIds.rentJune], "&date=2026-06-15");
+    await expectSearchIds("monthly rent", [], "&date=2026-06-16");
+    await expectSearchIds(
+      "monthly rent",
+      [fixtureIds.rentJune],
+      "&month=2026-06&date=2026-06-15",
+    );
+    await expectSearchIds("250000", []);
+    await expectSearchIds("1500000", []);
+    await expectSearchIds("IDR", []);
+    await expectSearchIds("USD", []);
+    await expectSearchIds("x".repeat(100), []);
+    await expectValidation(
+      "GET",
+      `/transactions?search=${"x".repeat(101)}`,
+    );
+    const filteredPage = await requestSearch("monthly rent", "&limit=1&offset=1");
+    expectEqual(filteredPage.limit, 1, `${stage} filtered limit metadata`);
+    expectEqual(filteredPage.offset, 1, `${stage} filtered offset metadata`);
+    expectJsonEqual(
+      filteredPage.transactions.map((transaction) => transaction.id),
+      [fixtureIds.rentJune],
+      `${stage} filtered offset mismatch`,
+    );
+    expectJsonEqual(
+      (
+        await requestSearch("monthly rent", "&limit=5&offset=2")
+      ).transactions.map((transaction) => transaction.id),
+      [],
+      `${stage} filtered offset past end mismatch`,
+    );
+
+    stage = "search keyset fixtures";
+    const keysetUser = {
+      id: crypto.randomUUID(),
+      googleSub: "transaction-integration-user-keyset",
+      email: "transaction-keyset@example.com",
+      createdAt: nowAt,
+      updatedAt: nowAt,
+    };
+    const keysetToken = "transaction-integration-token-keyset";
+    await db.insert(users).values(keysetUser);
+    await db.insert(sessions).values({
+      tokenHash: await sha256Hex(keysetToken),
+      userId: keysetUser.id,
+      expiresAt: isoFromEpoch(now + 3_600_000),
+      createdAt: nowAt,
+    });
+    const keysetPostedAt = "2025-08-01T00:00:00.000Z";
+    const keysetExpectedIds = Array.from(
+      { length: 260 },
+      (_, index) => `batch-${String(index).padStart(3, "0")}`,
+    )
+      .sort()
+      .reverse();
+    const keysetRows = keysetExpectedIds.map((id) => ({
+      id,
+      userId: keysetUser.id,
+      kind: "expense" as const,
+      amount: 1_000,
+      merchant: "Batch Match",
+      postedAt: keysetPostedAt,
+      origin: "manual" as const,
+    }));
+    await seedTransactions(keysetRows);
+    const keysetExcludedIds = [
+      "batch-newer-1",
+      "batch-newer-2",
+      "batch-newer-3",
+      "batch-other-user",
+      "batch-deleted",
+      "batch-date-outside",
+    ];
+    await seedTransactions([
+      {
+        id: "batch-newer-1",
+        userId: keysetUser.id,
+        kind: "expense",
+        postedAt: "2025-08-01T03:00:00.000Z",
+        origin: "manual",
+        merchant: "Unrelated Newer",
+      },
+      {
+        id: "batch-newer-2",
+        userId: keysetUser.id,
+        kind: "expense",
+        postedAt: "2025-08-01T02:00:00.000Z",
+        origin: "manual",
+        merchant: "Unrelated Newer",
+      },
+      {
+        id: "batch-newer-3",
+        userId: keysetUser.id,
+        kind: "expense",
+        postedAt: "2025-08-01T01:00:00.000Z",
+        origin: "manual",
+        merchant: "Unrelated Newer",
+      },
+      {
+        id: "batch-other-user",
+        userId: userB.id,
+        kind: "expense",
+        postedAt: keysetPostedAt,
+        origin: "manual",
+        merchant: "Batch Match",
+      },
+      {
+        id: "batch-deleted",
+        userId: keysetUser.id,
+        kind: "expense",
+        postedAt: keysetPostedAt,
+        origin: "manual",
+        merchant: "Batch Match",
+        deletedAt: nowAt,
+      },
+      {
+        id: "batch-date-outside",
+        userId: keysetUser.id,
+        kind: "expense",
+        postedAt: "2025-08-05T00:00:00.000Z",
+        origin: "manual",
+        merchant: "Batch Match",
+      },
+    ]);
+
+    stage = "search keyset";
+    const keysetSearch = "batch match";
+    const requestKeysetPage = async (
+      limit: number,
+      offset: number,
+    ): Promise<TransactionJson[]> => {
+      const { response, body } = await request<TransactionListData>(
+        "GET",
+        `/transactions?search=${encodeURIComponent(keysetSearch)}&date=2025-08-01&limit=${limit}&offset=${offset}`,
+        keysetToken,
+      );
+      expectEqual(response.status, 200, `${stage} status mismatch`);
+      expectEqual(body.message, "Transactions", `${stage} message mismatch`);
+      expectEqual(body.data.limit, limit, `${stage} limit metadata`);
+      expectEqual(body.data.offset, offset, `${stage} offset metadata`);
+      return body.data.transactions;
+    };
+    const keysetPageIds = async (
+      limit: number,
+      offset: number,
+    ): Promise<string[]> =>
+      (await requestKeysetPage(limit, offset)).map(
+        (transaction) => transaction.id,
+      );
+
+    const firstKeysetPage = await requestKeysetPage(100, 0);
+    expectEqual(firstKeysetPage.length, 100, `${stage} first page size`);
+    expectJsonEqual(
+      firstKeysetPage.map((transaction) => transaction.id),
+      keysetExpectedIds.slice(0, 100),
+      `${stage} first page IDs mismatch`,
+    );
+    const secondKeysetPage = await requestKeysetPage(100, 100);
+    expectEqual(secondKeysetPage.length, 100, `${stage} second page size`);
+    expectJsonEqual(
+      secondKeysetPage.map((transaction) => transaction.id),
+      keysetExpectedIds.slice(100, 200),
+      `${stage} second page IDs mismatch`,
+    );
+    const thirdKeysetPage = await requestKeysetPage(100, 200);
+    expectEqual(thirdKeysetPage.length, 60, `${stage} third page size`);
+    expectJsonEqual(
+      thirdKeysetPage.map((transaction) => transaction.id),
+      keysetExpectedIds.slice(200),
+      `${stage} third page IDs mismatch`,
+    );
+    const allKeysetIds = [
+      ...firstKeysetPage,
+      ...secondKeysetPage,
+      ...thirdKeysetPage,
+    ].map((transaction) => transaction.id);
+    expectJsonEqual(
+      allKeysetIds,
+      keysetExpectedIds,
+      `${stage} concatenated pages mismatch`,
+    );
+    expectEqual(
+      new Set(allKeysetIds).size,
+      keysetExpectedIds.length,
+      `${stage} pages contain duplicate rows`,
+    );
+    for (const transaction of [
+      ...firstKeysetPage,
+      ...secondKeysetPage,
+      ...thirdKeysetPage,
+    ]) {
+      expectEqual(
+        transaction.merchant,
+        "Batch Match",
+        `${stage} nonmatching row returned`,
+      );
+    }
+    expectJsonEqual(
+      await keysetPageIds(20, 240),
+      keysetExpectedIds.slice(240),
+      `${stage} boundary page mismatch`,
+    );
+    expectJsonEqual(
+      await keysetPageIds(20, 259),
+      [keysetExpectedIds[259]],
+      `${stage} final row page mismatch`,
+    );
+    expectJsonEqual(
+      await keysetPageIds(20, 260),
+      [],
+      `${stage} offset past the cursor did not exhaust results`,
+    );
+    for (const excludedId of keysetExcludedIds) {
+      assert(
+        !allKeysetIds.includes(excludedId),
+        `${stage} leaked excluded row ${excludedId}`,
+      );
+    }
+
     stage = "docs";
     const docsResponse = await app.fetch(
       new Request("http://localhost/docs/openapi.json"),
@@ -2983,6 +3609,40 @@ async function main(): Promise<void> {
           dateParameter.description,
           "Single calendar day in the authenticated user's IANA timezone, YYYY-MM-DD format. Combines with month when both are provided.",
           "Date parameter description",
+        );
+        const searchQueryParameter = parameters.find(
+          (parameter) => parameter.name === "search",
+        );
+        assert(searchQueryParameter, "List docs missing search parameter");
+        expectEqual(
+          searchQueryParameter.in,
+          "query",
+          "Search parameter location",
+        );
+        expectEqual(
+          searchQueryParameter.required,
+          false,
+          "Search parameter required",
+        );
+        expectEqual(
+          searchQueryParameter.schema?.type,
+          "string",
+          "Search parameter type",
+        );
+        expectEqual(
+          searchQueryParameter.schema?.maxLength,
+          100,
+          "Search parameter maxLength",
+        );
+        expectEqual(
+          searchQueryParameter.schema?.default,
+          "",
+          "Search parameter default",
+        );
+        expectEqual(
+          searchQueryParameter.description,
+          "Case-insensitive literal substring matched against visible transaction values: merchant, category, kind, origin, formatted amount, and timezone-formatted date/time. Combines with month and date using AND.",
+          "Search parameter description",
         );
       } else if (item.id === "deleteTransaction") {
         assert(

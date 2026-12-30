@@ -25,6 +25,7 @@ export class AuthService {
 
   async start(
     bindings: AuthBindings,
+    options: { stayLoggedIn: boolean },
   ): Promise<{ authorizationUrl: string; browserToken: string }> {
     const request = await this.google.createAuthorizationRequest(bindings);
     const browserToken = randomBase64Url();
@@ -37,6 +38,7 @@ export class AuthService {
       nonce: request.nonce,
       codeVerifier: request.codeVerifier,
       expiresAt: request.expiresAt,
+      stayLoggedIn: options.stayLoggedIn,
     });
 
     return {
@@ -52,7 +54,7 @@ export class AuthService {
       state: string;
       browserToken: string | undefined;
     },
-  ): Promise<{ user: PublicUser; sessionToken: string }> {
+  ): Promise<{ user: PublicUser; sessionToken: string; stayLoggedIn: boolean }> {
     const flow = await this.flows.consume(
       bindings,
       input.state,
@@ -69,11 +71,14 @@ export class AuthService {
       expectedNonce: flow.nonce,
     });
     const user = await this.users.upsertGoogleUser(bindings, profile);
-    const { token } = await this.sessions.create(bindings, user.id);
+    const { token } = await this.sessions.create(bindings, user.id, {
+      stayLoggedIn: flow.stayLoggedIn,
+    });
 
     return {
       user: { id: user.id, email: user.email, timezone: user.timezone },
       sessionToken: token,
+      stayLoggedIn: flow.stayLoggedIn,
     };
   }
 

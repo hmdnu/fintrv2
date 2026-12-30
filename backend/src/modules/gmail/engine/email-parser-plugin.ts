@@ -2,7 +2,9 @@ export interface EmailParserPlugin {
   readonly id: string;
   readonly version: string;
   readonly senderDomains: readonly string[];
-  parse(rawEmail: string): ParsedEmailBatch | null;
+  parse(
+    rawEmail: string,
+  ): ParsedEmailBatch | null | Promise<ParsedEmailBatch | null>;
 }
 
 export interface ParsedEmailTransaction {

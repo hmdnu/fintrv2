@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { StatusCodes } from "http-status-codes";
 import { createDatabase } from "../database/client";
 import type { GoogleEndpoints } from "./constants/auth.constants";
+import { APP_VERSION } from "./constants/app.constants";
 import { apiResponse } from "./libs/response.lib";
 import { AuthController } from "./modules/auth/auth.controller";
 import { AuthModule } from "./modules/auth/auth.module";
@@ -25,12 +26,12 @@ import { CashflowModule } from "./modules/cashflow/cashflow.module";
 import { CashflowService } from "./modules/cashflow/cashflow.service";
 import { GmailController } from "./modules/gmail/gmail.controller";
 import { GmailModule } from "./modules/gmail/gmail.module";
-import { GmailService } from "./modules/gmail/gmail.service";
-import { EmailParserRegistry } from "./modules/gmail/parsers/email-parser-registry";
+import { GmailService } from "./modules/gmail/engine/gmail.service";
+import { EmailParserRegistry } from "./modules/gmail/engine/email-parser-registry";
 import { EMAIL_PARSER_PLUGINS } from "./modules/gmail/parsers";
-import type { EmailParserPlugin } from "./modules/gmail/parsers/email-parser-plugin";
-import type { ImapClient } from "./modules/gmail/services/imap-client.service";
-import { GmailFetchLockService } from "./modules/gmail/services/gmail-fetch-lock.service";
+import type { EmailParserPlugin } from "./modules/gmail/engine/email-parser-plugin";
+import type { ImapClient } from "./modules/gmail/engine/services/imap-client.service";
+import { GmailFetchLockService } from "./modules/gmail/engine/services/gmail-fetch-lock.service";
 import { TransactionsController } from "./modules/transactions/transactions.controller";
 import { TransactionsModule } from "./modules/transactions/transactions.module";
 import { TransactionsService } from "./modules/transactions/transactions.service";
@@ -191,8 +192,9 @@ export class AppModule {
 
     app.get("/", (c) =>
       apiResponse(c, StatusCodes.OK, "Service is healthy", {
-        name: "fintrv2-backend",
+        name: "kasv2-backend",
         status: "ok",
+        version: APP_VERSION,
       }),
     );
   }

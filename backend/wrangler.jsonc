@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "fintrv2-backend",
+  "name": "kasv2-backend",
   "main": "src/index.ts",
   "assets": {
     "directory": "../frontend/dist",
@@ -24,8 +24,8 @@
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "fintrv2",
-      "database_id": "9053135f-031f-4a0a-9d57-eaad9adbe9f8",
+      "database_name": "kasv2",
+      "database_id": "5cd73111-26ce-4a55-a9fe-2c192890d7d0",
       "migrations_dir": "database/migrations"
     }
   ],

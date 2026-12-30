@@ -50,6 +50,7 @@ export const listTransactionsQuerySchema = z.object({
     .regex(/^\d{4}-(0[1-9]|1[0-2])$/)
     .optional(),
   date: z.iso.date().optional(),
+  search: z.string().trim().max(100).default(""),
 });
 
 export type CreateTransactionInput = z.infer<

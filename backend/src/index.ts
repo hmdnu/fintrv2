@@ -4,8 +4,8 @@ import {
   createIncomePostingService,
 } from "./app.module";
 import type { AppEnv } from "./types/app-env.types";
-import { ImapClientService } from "./modules/gmail/services/imap-client.service";
-import { connectImapSocket } from "./modules/gmail/services/imap-socket.service";
+import { ImapClientService } from "./modules/gmail/engine/services/imap-client.service";
+import { connectImapSocket } from "./modules/gmail/engine/services/imap-socket.service";
 import { isApiRequest, serveFrontend } from "./libs/spa.lib";
 
 const imapClient = new ImapClientService(connectImapSocket);

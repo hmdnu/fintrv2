@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { extractSenderDomains } from "./email-mime";
+import { extractSenderDomains } from "../../../libs/email-mime.lib";
 import type {
   AutomaticParserDispatch,
   EmailParserPlugin,
@@ -116,7 +116,7 @@ export class EmailParserRegistry {
     return this.pluginById.get(pluginId);
   }
 
-  parse(rawEmail: string): AutomaticParserDispatch {
+  async parse(rawEmail: string): Promise<AutomaticParserDispatch> {
     const senderDomains = new Set(extractSenderDomains(rawEmail));
     const candidates = this.plugins.filter((plugin) =>
       plugin.senderDomains.some((domain) => senderDomains.has(domain)),
@@ -127,7 +127,7 @@ export class EmailParserRegistry {
 
     let firstFailure: FailedDispatch | null = null;
     for (const plugin of candidates) {
-      const result = this.parseWithPlugin(plugin, rawEmail);
+      const result = await this.parseWithPlugin(plugin, rawEmail);
       if (result.status === "parsed") {
         return result;
       }
@@ -138,12 +138,15 @@ export class EmailParserRegistry {
     return firstFailure ?? { status: "ignored" };
   }
 
-  parseOwned(pluginId: string, rawEmail: string): ParserDispatch {
+  async parseOwned(
+    pluginId: string,
+    rawEmail: string,
+  ): Promise<ParserDispatch> {
     const plugin = this.get(pluginId);
     if (!plugin) {
       return { status: "unregistered" };
     }
-    return this.parseWithPlugin(plugin, rawEmail);
+    return await this.parseWithPlugin(plugin, rawEmail);
   }
 
   parseFailedReason(plugin: EmailParserPlugin): string {
@@ -154,12 +157,12 @@ export class EmailParserRegistry {
     return `${plugin.id}_email_not_transaction`;
   }
 
-  private parseWithPlugin(
+  private async parseWithPlugin(
     plugin: EmailParserPlugin,
     rawEmail: string,
-  ): ParserDispatch {
+  ): Promise<ParserDispatch> {
     try {
-      const candidate: unknown = plugin.parse(rawEmail);
+      const candidate: unknown = await plugin.parse(rawEmail);
       if (candidate === null) {
         return { status: "ignored" };
       }

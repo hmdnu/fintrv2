@@ -1,3 +1,5 @@
+import { normalizeWhitespace } from "./email.lib";
+
 interface MimeHeaders {
   get(name: string): string | undefined;
 }
@@ -28,10 +30,6 @@ class EmailMimeError extends Error {
   constructor() {
     super("Malformed MIME email");
   }
-}
-
-export function normalizeWhitespace(value: string): string {
-  return value.replace(/\s+/g, " ").trim();
 }
 
 function decodeEntities(value: string): string {
@@ -260,6 +258,58 @@ function collectTextParts(
   }
 }
 
+function decodePdfTransfer(
+  body: string,
+  encoding: string | undefined,
+): Uint8Array {
+  const normalized = (encoding ?? "").trim().toLowerCase();
+  if (normalized !== "base64" && normalized !== "quoted-printable") {
+    throw new EmailMimeError();
+  }
+  try {
+    return normalized === "base64"
+      ? base64Bytes(body)
+      : decodeQuotedPrintable(body);
+  } catch {
+    throw new EmailMimeError();
+  }
+}
+
+function collectPdfAttachments(
+  text: string,
+  charsetHint: string | null,
+  depth: number,
+  output: Uint8Array[],
+): void {
+  if (depth > MAX_MIME_DEPTH) {
+    throw new EmailMimeError();
+  }
+  const { headers, body } = splitHeaderBody(text);
+  const contentType = parseContentType(headers.get("content-type"));
+  const charset = contentType.charset ?? charsetHint;
+
+  if (contentType.mediaType.startsWith("multipart/")) {
+    if (contentType.boundary === null) {
+      throw new EmailMimeError();
+    }
+    const decodedBody = decodeTransfer(
+      body,
+      headers.get("content-transfer-encoding"),
+      charset,
+    );
+    for (const part of splitMultipart(decodedBody, contentType.boundary)) {
+      collectPdfAttachments(part, charset, depth + 1, output);
+    }
+    return;
+  }
+
+  if (contentType.mediaType === "application/pdf") {
+    output.push(
+      decodePdfTransfer(body, headers.get("content-transfer-encoding")),
+    );
+  }
+}
+
 const BLOCK_TAG_PATTERN =
   /^(?:br|p|div|tr|li|ul|ol|h[1-6]|table|tbody|thead|tfoot|section|article|header|footer)$/i;
 
@@ -332,18 +382,14 @@ export function extractEmailText(rawEmail: string): {
   return { units, dateHeader: headers.get("date") ?? null };
 }
 
-export function parseReceivedAt(
-  dateHeader: string | null,
-  postedAt: string,
-): string {
-  if (dateHeader === null) {
-    return postedAt;
-  }
-  const epoch = Date.parse(dateHeader);
-  if (!Number.isFinite(epoch)) {
-    return postedAt;
-  }
-  return new Date(epoch).toISOString();
+export function extractEmailPdfAttachments(rawEmail: string): {
+  dateHeader: string | null;
+  attachments: Uint8Array[];
+} {
+  const { headers } = splitHeaderBody(rawEmail);
+  const attachments: Uint8Array[] = [];
+  collectPdfAttachments(rawEmail, null, 0, attachments);
+  return { dateHeader: headers.get("date") ?? null, attachments };
 }
 
 export function extractSenderDomains(rawEmail: string): readonly string[] {

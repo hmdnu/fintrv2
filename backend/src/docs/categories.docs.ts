@@ -186,6 +186,15 @@ const merchantRuleIdParameter = {
   schema: { type: "string", minLength: 1 },
 } satisfies ParameterObject;
 
+const searchParameter = {
+  in: "query",
+  name: "search",
+  required: false,
+  schema: { type: "string", maxLength: 100, default: "" },
+  description:
+    "Case-insensitive literal substring matched against active category names and active merchant-rule text.",
+} satisfies ParameterObject;
+
 export const categoriesDocs = {
   tag: {
     name: "categories",
@@ -230,10 +239,15 @@ export const categoriesDocs = {
         operationId: "listCategories",
         summary: "List active categories",
         security: [{ cookieAuth: [] }],
+        parameters: [searchParameter],
         responses: {
           "200": {
             description: "Active categories ordered by name and ID.",
             content: json(categoryListResponseSchema),
+          },
+          "400": {
+            description: "Invalid query parameters.",
+            content: json(errorResponseSchema),
           },
           "401": {
             description: "Missing, invalid, or expired session.",

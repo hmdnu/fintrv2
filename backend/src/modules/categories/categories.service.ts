@@ -5,12 +5,17 @@ import { incomeSchedules } from "../../../database/schema/income-schedules.schem
 import { merchantRules } from "../../../database/schema/merchant-rules.schema";
 import { transactions } from "../../../database/schema/transactions.schema";
 import type { AuthBindings } from "../../types/app-env.types";
+import {
+  matchesNormalizedSearch,
+  normalizeSearch,
+} from "../../libs/search.lib";
 import { nowIso } from "../../libs/time.lib";
 import {
   categoryKindSchema,
   type CategoryKind,
   type CreateCategoryInput,
   type CreateMerchantRuleInput,
+  type ListCategoriesQuery,
   type UpdateCategoryInput,
   type UpdateMerchantRuleInput,
 } from "./categories.dto";
@@ -277,13 +282,60 @@ export class CategoriesService {
     }
   }
 
-  async list(bindings: AuthBindings, userId: string): Promise<Category[]> {
-    const rows = await this.db(bindings)
+  async list(
+    bindings: AuthBindings,
+    userId: string,
+    query: ListCategoriesQuery,
+  ): Promise<Category[]> {
+    const normalizedSearch = normalizeSearch(query.search);
+    const db = this.db(bindings);
+    const rows = await db
       .select()
       .from(categories)
       .where(and(eq(categories.userId, userId), isNull(categories.deletedAt)))
       .orderBy(asc(categories.name), asc(categories.id));
-    return rows.map((row) => this.toCategory(row));
+    const items = rows.map((row) => this.toCategory(row));
+    if (normalizedSearch.length === 0) {
+      return items;
+    }
+
+    const ruleRows = await db
+      .select({
+        categoryId: merchantRules.categoryId,
+        merchant: merchantRules.merchant,
+      })
+      .from(merchantRules)
+      .innerJoin(
+        categories,
+        and(
+          eq(merchantRules.categoryId, categories.id),
+          eq(categories.userId, userId),
+          isNull(categories.deletedAt),
+        ),
+      )
+      .where(
+        and(
+          eq(merchantRules.userId, userId),
+          isNull(merchantRules.deletedAt),
+        ),
+      );
+
+    const ruleTextByCategoryId = new Map<string, string[]>();
+    for (const rule of ruleRows) {
+      const rules = ruleTextByCategoryId.get(rule.categoryId);
+      if (rules) {
+        rules.push(rule.merchant);
+      } else {
+        ruleTextByCategoryId.set(rule.categoryId, [rule.merchant]);
+      }
+    }
+
+    return items.filter((category) =>
+      matchesNormalizedSearch(
+        [category.name, ...(ruleTextByCategoryId.get(category.id) ?? [])],
+        normalizedSearch,
+      ),
+    );
   }
 
   async findOne(

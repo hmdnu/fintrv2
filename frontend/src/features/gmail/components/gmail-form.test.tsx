@@ -159,7 +159,7 @@ describe("GmailForm", () => {
     );
     const listener = vi.fn();
     const controller = new AbortController();
-    window.addEventListener("fintr:unauthorized", listener, {
+    window.addEventListener("kas:unauthorized", listener, {
       signal: controller.signal,
     });
     const user = userEvent.setup();
@@ -199,7 +199,7 @@ describe("GmailForm", () => {
     );
     const listener = vi.fn();
     const controller = new AbortController();
-    window.addEventListener("fintr:unauthorized", listener, {
+    window.addEventListener("kas:unauthorized", listener, {
       signal: controller.signal,
     });
     const user = userEvent.setup();

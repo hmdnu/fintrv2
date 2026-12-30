@@ -11,11 +11,13 @@ interface CreateFlowInput {
   nonce: string;
   codeVerifier: string;
   expiresAt: string;
+  stayLoggedIn: boolean;
 }
 
 interface ConsumedFlow {
   nonce: string;
   codeVerifier: string;
+  stayLoggedIn: boolean;
 }
 
 export class OAuthFlowService {
@@ -39,6 +41,7 @@ export class OAuthFlowService {
       nonce: input.nonce,
       codeVerifier: input.codeVerifier,
       expiresAt: input.expiresAt,
+      stayLoggedIn: input.stayLoggedIn,
       createdAt: nowIso(),
     });
   }
@@ -68,6 +71,7 @@ export class OAuthFlowService {
       .returning({
         nonce: oauthFlowStates.nonce,
         codeVerifier: oauthFlowStates.codeVerifier,
+        stayLoggedIn: oauthFlowStates.stayLoggedIn,
       });
 
     return rows[0] ?? null;

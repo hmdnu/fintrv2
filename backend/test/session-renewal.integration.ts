@@ -8,6 +8,10 @@ import {
   SESSION_COOKIE_NAME,
   SESSION_RENEWAL_WINDOW_MS,
   SESSION_TTL_MS,
+  SESSION_TTL_SECONDS,
+  STAY_LOGGED_IN_RENEWAL_INTERVAL_MS,
+  STAY_LOGGED_IN_TTL_MS,
+  STAY_LOGGED_IN_TTL_SECONDS,
 } from "../src/constants/auth.constants";
 import { sha256Hex } from "../src/libs/auth.lib";
 import { isoFromEpoch } from "../src/libs/time.lib";
@@ -33,6 +37,7 @@ const MIGRATIONS = [
   "database/migrations/0016_mute_celestials.sql",
   "database/migrations/0017_old_sentinels.sql",
   "database/migrations/0018_furry_guardian.sql",
+  "database/migrations/0020_workable_speedball.sql",
 ] as const;
 
 const START = Date.parse("2026-01-01T00:00:00.000Z");
@@ -54,6 +59,7 @@ type SessionRecord = {
   user_id: string;
   expires_at: string;
   created_at: string;
+  stay_logged_in: number;
 };
 
 type SeededSession = {
@@ -61,9 +67,16 @@ type SeededSession = {
   readonly token: string;
   readonly tokenHash: string;
   readonly createdAt: string;
+  readonly stayLoggedIn: boolean;
 };
 
 type OpenApiOperation = {
+  parameters?: Array<{
+    in?: string;
+    name?: string;
+    required?: boolean;
+    schema?: { type?: string; default?: unknown };
+  }>;
   responses?: Record<
     string,
     {
@@ -184,6 +197,7 @@ function assertRenewalCookie(
   token: string,
   label: string,
   secure: boolean,
+  maxAge: number = SESSION_TTL_SECONDS,
 ): void {
   const found = sessionCookies(cookies);
   expectEqual(found.length, 1, `${label} renewal cookie count`);
@@ -194,7 +208,7 @@ function assertRenewalCookie(
     "HttpOnly",
     "SameSite=Lax",
     "Path=/",
-    "Max-Age=3600",
+    `Max-Age=${maxAge}`,
   ]) {
     assert(
       cookie.includes(attribute),
@@ -260,7 +274,7 @@ async function main(): Promise<void> {
     token: string,
   ): Promise<SessionRecord | null> => {
     return env.DB.prepare(
-      "SELECT token_hash, user_id, expires_at, created_at FROM sessions WHERE token_hash = ?",
+      "SELECT token_hash, user_id, expires_at, created_at, stay_logged_in FROM sessions WHERE token_hash = ?",
     )
       .bind(await sha256Hex(token))
       .first<SessionRecord>();
@@ -279,7 +293,10 @@ async function main(): Promise<void> {
     now = START;
   };
 
-  const seedSession = async (expiresAt: string): Promise<SeededSession> => {
+  const seedSession = async (
+    expiresAt: string,
+    stayLoggedIn = false,
+  ): Promise<SeededSession> => {
     const userId = crypto.randomUUID();
     const token = `session-renewal-${crypto.randomUUID()}`;
     const tokenHash = await sha256Hex(token);
@@ -296,11 +313,11 @@ async function main(): Promise<void> {
       )
       .run();
     await env.DB.prepare(
-      "INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
+      "INSERT INTO sessions (token_hash, user_id, expires_at, created_at, stay_logged_in) VALUES (?, ?, ?, ?, ?)",
     )
-      .bind(tokenHash, userId, expiresAt, createdAt)
+      .bind(tokenHash, userId, expiresAt, createdAt, stayLoggedIn ? 1 : 0)
       .run();
-    return { userId, token, tokenHash, createdAt };
+    return { userId, token, tokenHash, createdAt, stayLoggedIn };
   };
 
   const docs = async (): Promise<OpenApiDocument> => {
@@ -460,6 +477,136 @@ async function main(): Promise<void> {
       expectEqual(await sessionCount(), 1, "Repeated session row count");
     }
 
+    stage = "persistent-outside-window";
+    await resetFixture();
+    {
+      const seeded = await seedSession(
+        isoFromEpoch(
+          now +
+            STAY_LOGGED_IN_TTL_MS -
+            STAY_LOGGED_IN_RENEWAL_INTERVAL_MS +
+            1,
+        ),
+        true,
+      );
+      const before = await readSession(seeded.token);
+      const result = await httpRequest("/auth/me", { token: seeded.token });
+      expectEqual(result.status, 200, "Persistent outside-window status");
+      assertNoSessionCookie(result.cookies, "Persistent outside-window");
+      const after = await readSession(seeded.token);
+      expectEqual(
+        after?.expires_at,
+        before?.expires_at,
+        "Persistent outside-window expiry changed",
+      );
+      expectEqual(
+        after?.stay_logged_in,
+        1,
+        "Persistent outside-window flag changed",
+      );
+    }
+
+    stage = "persistent-exact-window";
+    await resetFixture();
+    {
+      const seeded = await seedSession(
+        isoFromEpoch(
+          now + STAY_LOGGED_IN_TTL_MS - STAY_LOGGED_IN_RENEWAL_INTERVAL_MS,
+        ),
+        true,
+      );
+      const result = await httpRequest("/auth/me", { token: seeded.token });
+      expectEqual(result.status, 200, "Persistent exact-window status");
+      assertRenewalCookie(
+        result.cookies,
+        seeded.token,
+        "Persistent exact-window",
+        false,
+        STAY_LOGGED_IN_TTL_SECONDS,
+      );
+      const firstRow = await readSession(seeded.token);
+      assert(firstRow, "Persistent exact-window session row missing");
+      expectEqual(
+        firstRow.expires_at,
+        isoFromEpoch(now + STAY_LOGGED_IN_TTL_MS),
+        "Persistent exact-window expiry not slid",
+      );
+      expectEqual(
+        firstRow.token_hash,
+        seeded.tokenHash,
+        "Persistent exact-window hash changed",
+      );
+      expectEqual(
+        firstRow.user_id,
+        seeded.userId,
+        "Persistent exact-window user changed",
+      );
+      expectEqual(
+        firstRow.created_at,
+        seeded.createdAt,
+        "Persistent exact-window createdAt changed",
+      );
+      expectEqual(
+        firstRow.stay_logged_in,
+        1,
+        "Persistent exact-window flag changed",
+      );
+      expectEqual(
+        await sessionCount(),
+        1,
+        "Persistent exact-window session row count",
+      );
+
+      const second = await httpRequest("/auth/me", { token: seeded.token });
+      expectEqual(second.status, 200, "Persistent immediate second status");
+      assertNoSessionCookie(second.cookies, "Persistent immediate second");
+      const secondRow = await readSession(seeded.token);
+      expectEqual(
+        secondRow?.expires_at,
+        firstRow.expires_at,
+        "Persistent immediate second renewed",
+      );
+
+      now += STAY_LOGGED_IN_RENEWAL_INTERVAL_MS;
+      const third = await httpRequest("/auth/me", { token: seeded.token });
+      expectEqual(third.status, 200, "Persistent next-day status");
+      assertRenewalCookie(
+        third.cookies,
+        seeded.token,
+        "Persistent next-day",
+        false,
+        STAY_LOGGED_IN_TTL_SECONDS,
+      );
+      const thirdRow = await readSession(seeded.token);
+      assert(thirdRow, "Persistent next-day session row missing");
+      expectEqual(
+        thirdRow.expires_at,
+        isoFromEpoch(now + STAY_LOGGED_IN_TTL_MS),
+        "Persistent next-day expiry not slid",
+      );
+      expectEqual(
+        thirdRow.token_hash,
+        seeded.tokenHash,
+        "Persistent next-day hash changed",
+      );
+      expectEqual(
+        thirdRow.user_id,
+        seeded.userId,
+        "Persistent next-day user changed",
+      );
+      expectEqual(
+        thirdRow.created_at,
+        seeded.createdAt,
+        "Persistent next-day createdAt changed",
+      );
+      expectEqual(
+        thirdRow.stay_logged_in,
+        1,
+        "Persistent next-day flag changed",
+      );
+      expectEqual(await sessionCount(), 1, "Persistent next-day row count");
+    }
+
     stage = "route-coverage";
     await resetFixture();
     {
@@ -582,8 +729,53 @@ async function main(): Promise<void> {
         "Cookie scheme missing Max-Age",
       );
       assert(
+        scheme.description.includes("Max-Age=2592000"),
+        "Cookie scheme missing persistent Max-Age",
+      );
+      assert(
+        scheme.description.includes("30 days"),
+        "Cookie scheme missing 30-day lifetime",
+      );
+      assert(
+        /renew after each day/i.test(scheme.description),
+        "Cookie scheme missing daily renewal contract",
+      );
+      assert(
         /logout revokes without renewal/i.test(scheme.description),
         "Cookie scheme missing logout contract",
+      );
+
+      const startGet = document.paths?.["/auth/google"]?.get;
+      assert(startGet, "Start Google docs missing");
+      const stayParameter = startGet.parameters?.find(
+        (parameter) => parameter.name === "stayLoggedIn",
+      );
+      assert(stayParameter, "Start Google stayLoggedIn query docs missing");
+      expectEqual(
+        stayParameter.in,
+        "query",
+        "Start Google stayLoggedIn parameter location",
+      );
+      expectEqual(
+        stayParameter.required,
+        false,
+        "Start Google stayLoggedIn parameter required",
+      );
+      expectEqual(
+        stayParameter.schema?.type,
+        "boolean",
+        "Start Google stayLoggedIn parameter type",
+      );
+      expectEqual(
+        stayParameter.schema?.default,
+        false,
+        "Start Google stayLoggedIn parameter default",
+      );
+      const invalidStart = startGet.responses?.["400"];
+      assert(invalidStart?.description, "Start Google 400 docs missing");
+      assert(
+        /invalid/i.test(invalidStart.description),
+        "Start Google 400 docs missing invalid statement",
       );
 
       const meGet = document.paths?.["/auth/me"]?.get;
@@ -604,6 +796,7 @@ async function main(): Promise<void> {
           "SameSite=Lax",
           "Path=/",
           "Max-Age=3600",
+          "Max-Age=2592000",
           "Secure",
         ]) {
           assert(

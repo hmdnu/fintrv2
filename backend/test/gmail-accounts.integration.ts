@@ -14,10 +14,10 @@ import {
   EncryptionError,
 } from "../src/libs/encryption.lib";
 import { isoFromEpoch, nowIso } from "../src/libs/time.lib";
-import { EmailParserRegistry } from "../src/modules/gmail/parsers/email-parser-registry";
-import { GmailService } from "../src/modules/gmail/gmail.service";
+import { EmailParserRegistry } from "../src/modules/gmail/engine/email-parser-registry";
+import { GmailService } from "../src/modules/gmail/engine/gmail.service";
 import { BcaEmailParser } from "../src/modules/gmail/parsers/bca-email-parser";
-import { GmailFetchLockService } from "../src/modules/gmail/services/gmail-fetch-lock.service";
+import { GmailFetchLockService } from "../src/modules/gmail/engine/services/gmail-fetch-lock.service";
 import {
   BalancesService,
   type Balance,
@@ -31,7 +31,7 @@ import {
   type ImapFetchBatch,
   type ImapFetchOptions,
   type ImapMessage,
-} from "../src/modules/gmail/services/imap-client.service";
+} from "../src/modules/gmail/engine/services/imap-client.service";
 
 const GMAIL_TOKEN_ENCRYPTION_KEY =
   "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
@@ -244,6 +244,7 @@ const NEW_MIGRATIONS = [
   "database/migrations/0017_old_sentinels.sql",
   "database/migrations/0018_furry_guardian.sql",
   "database/migrations/0019_dear_marvel_zombies.sql",
+  "database/migrations/0020_workable_speedball.sql",
 ] as const;
 
 async function applyAllMigrations(db: D1Database): Promise<void> {

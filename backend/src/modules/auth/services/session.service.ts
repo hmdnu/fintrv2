@@ -6,6 +6,8 @@ import type { AuthBindings } from "../../../types/app-env.types";
 import {
   SESSION_RENEWAL_WINDOW_MS,
   SESSION_TTL_MS,
+  STAY_LOGGED_IN_RENEWAL_INTERVAL_MS,
+  STAY_LOGGED_IN_TTL_MS,
 } from "../../../constants/auth.constants";
 import {
   randomBase64Url,
@@ -21,11 +23,13 @@ export interface AuthenticateSessionOptions {
 export interface AuthenticatedSession {
   readonly user: PublicUser;
   readonly renewed: boolean;
+  readonly stayLoggedIn: boolean;
 }
 
 interface SessionLookup {
   readonly user: PublicUser;
   readonly expiresAt: string;
+  readonly stayLoggedIn: boolean;
 }
 
 export class SessionService {
@@ -47,14 +51,19 @@ export class SessionService {
   async create(
     bindings: AuthBindings,
     userId: string,
+    options: { stayLoggedIn: boolean },
   ): Promise<{ token: string }> {
     const token = randomBase64Url();
     const tokenHash = await sha256Hex(token);
     const now = this.now();
+    const ttl = options.stayLoggedIn
+      ? STAY_LOGGED_IN_TTL_MS
+      : SESSION_TTL_MS;
     await this.db(bindings).insert(sessions).values({
       tokenHash,
       userId,
-      expiresAt: isoFromEpoch(now + SESSION_TTL_MS),
+      expiresAt: isoFromEpoch(now + ttl),
+      stayLoggedIn: options.stayLoggedIn,
       createdAt: isoFromEpoch(now),
     });
     return { token };
@@ -71,6 +80,7 @@ export class SessionService {
         email: users.email,
         timezone: users.timezone,
         expiresAt: sessions.expiresAt,
+        stayLoggedIn: sessions.stayLoggedIn,
       })
       .from(sessions)
       .innerJoin(users, eq(sessions.userId, users.id))
@@ -89,6 +99,7 @@ export class SessionService {
     return {
       user: { id: row.id, email: row.email, timezone: row.timezone },
       expiresAt: row.expiresAt,
+      stayLoggedIn: row.stayLoggedIn,
     };
   }
 
@@ -104,15 +115,26 @@ export class SessionService {
       return null;
     }
 
+    const ttl = current.stayLoggedIn
+      ? STAY_LOGGED_IN_TTL_MS
+      : SESSION_TTL_MS;
+    const renewalWindow = current.stayLoggedIn
+      ? STAY_LOGGED_IN_TTL_MS - STAY_LOGGED_IN_RENEWAL_INTERVAL_MS
+      : SESSION_RENEWAL_WINDOW_MS;
+
     if (
       options.renew === false ||
-      Date.parse(current.expiresAt) - now > SESSION_RENEWAL_WINDOW_MS
+      Date.parse(current.expiresAt) - now > renewalWindow
     ) {
-      return { user: current.user, renewed: false };
+      return {
+        user: current.user,
+        renewed: false,
+        stayLoggedIn: current.stayLoggedIn,
+      };
     }
 
     const renewedExpiresAt = isoFromEpoch(
-      Math.max(now + SESSION_TTL_MS, Date.parse(current.expiresAt)),
+      Math.max(now + ttl, Date.parse(current.expiresAt)),
     );
     const rows = await this.db(bindings)
       .update(sessions)
@@ -122,16 +144,17 @@ export class SessionService {
           eq(sessions.tokenHash, tokenHash),
           eq(sessions.expiresAt, current.expiresAt),
           gt(sessions.expiresAt, isoFromEpoch(now)),
-          lte(
-            sessions.expiresAt,
-            isoFromEpoch(now + SESSION_RENEWAL_WINDOW_MS),
-          ),
+          lte(sessions.expiresAt, isoFromEpoch(now + renewalWindow)),
         ),
       )
       .returning({ expiresAt: sessions.expiresAt });
 
     if (rows[0]) {
-      return { user: current.user, renewed: true };
+      return {
+        user: current.user,
+        renewed: true,
+        stayLoggedIn: current.stayLoggedIn,
+      };
     }
 
     const latest = await this.findValidSession(
@@ -142,7 +165,11 @@ export class SessionService {
     if (!latest) {
       return null;
     }
-    return { user: latest.user, renewed: false };
+    return {
+      user: latest.user,
+      renewed: false,
+      stayLoggedIn: latest.stayLoggedIn,
+    };
   }
 
   async revoke(bindings: AuthBindings, token: string): Promise<void> {

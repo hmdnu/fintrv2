@@ -4,7 +4,7 @@
 
 K.A.S frontend is a React SPA for personal finance tracking. The current vertical slice implements Google login/callback, cookie-session restoration and guards, a responsive authenticated shell, Dashboard summaries/chart/recent transactions, and manual transaction create.
 
-Internal `fintr` storage, event, and package identifiers remain unchanged for compatibility.
+Internal `kas` storage, event, and package identifiers are used consistently.
 
 Other product capabilities remain planned. Inspect code to confirm current functionality.
 
@@ -15,7 +15,7 @@ Current render flow:
 `index.html` → `src/main.tsx` → `App` → `QueryClientProvider` → `AppToaster` → `RouterProvider`
 
 - `src/main.tsx:1` mounts React in `StrictMode` and imports global CSS.
-- `src/App.tsx:1` composes providers and owns the global `fintr:unauthorized` listener.
+- `src/App.tsx:1` composes providers and owns the global `kas:unauthorized` listener.
 - `src/app/router.tsx:1` defines lazy public routes (`/login`, `/auth/callback`) and a pathless authenticated route. `ProtectedLayout` restores `/auth/me` before `AppShell` renders the Dashboard `Outlet`.
 - `src/app/query-client.ts:1` exports the shared `QueryClient`: retries off, no polling, window-focus refetch on.
 - Feature `api.ts` modules own query keys and requests. They use `apiFetch` and types generated in `src/lib/api-types.ts`.
@@ -119,10 +119,27 @@ The `@/*` alias maps to `./src/*` in `vite.config.ts:9`, `tsconfig.app.json:21`,
 - The app uses TypeScript 7.1.2. `openapi-typescript@7.13.0` requires the TypeScript 5 compiler API, so the exact `typescript-5` alias and `scripts/generate-api.ts` isolate that compiler for generation only. Use the package script, not the bare generator CLI.
 - No Node version, `engines`, or `packageManager` field is pinned. `cn@0.5.2` declares Node 22 or newer for direct Node usage.
 - Use oxlint, not ESLint. No Prettier or other formatter is configured.
-- Set `API_BASE_URL` in `.env` to configure browser API requests, the Vite proxy, and OpenAPI generation. Leave it empty for same-origin relative browser requests; the local example uses `http://localhost:8787`. Vite exposes only this endpoint to client code. Direct cross-origin requests require backend `FRONTEND_ORIGIN` and credentialed CORS. `/auth/callback` remains an SPA route.
+- Set `API_BASE_URL` in `.env` to configure browser API requests, the Vite proxy, and OpenAPI generation. Leave it empty for same-origin relative browser requests; the local example uses `http://localhost:8787`. Vite exposes only `API_BASE_URL` and `APP_VERSION` to client code. Direct cross-origin requests require backend `FRONTEND_ORIGIN` and credentialed CORS. `/auth/callback` remains an SPA route.
 - Production uses `../backend/wrangler.jsonc` to serve the API, Scalar docs, and `frontend/dist` from one Cloudflare Worker origin. Worker-first routing preserves JSON API and root health responses while HTML navigations receive static assets or the SPA `index.html` fallback. Run `bun run build` here before `cd ../backend && bun run deploy`. Validate locally with `cd ../backend && bunx wrangler deploy --dry-run`. Remote deployment still requires a real D1 ID, Cloudflare authentication, and production bindings.
 - `.gitignore` covers `node_modules`, `dist`, `.wrangler`, and local `.env` files. Keep `.env.example` tracked and never commit credentials.
 - Follow the security rules for auth or Gmail: no tokens or app passwords in browser storage, and no credential, cookie, or raw-email logging.
+
+### Versioning
+
+- `backend/package.json` is the canonical app version. `frontend/package.json` is a metadata mirror and must be updated to the same SemVer in the same release change. The tag workflow runs `bun run verify:release` in `backend` and requires both manifests to match the pushed `vMAJOR.MINOR.PATCH` tag before building and deploying.
+- Never hardcode the app version in React components. Use only the Vite-defined `import.meta.env.APP_VERSION`; rebuild the frontend after every version bump and before every Worker deploy because the value is frozen into static assets.
+- Use SemVer `MAJOR.MINOR.PATCH`: major for breaking contracts, minor for backward-compatible features and additive fields, and patch for backward-compatible fixes. Bump once per release, not per commit.
+
+#### Release decision rules
+
+- When asked to version a change, inspect the actual diff and the release intent. Do not edit either manifest during ordinary implementation unless a release is requested.
+- Do not bump for local experiments, unreleased work, documentation-only changes, comments, tests, formatting, behavior-preserving refactors, or CI-only changes. Include those changes in the next release instead of versioning each one.
+- Use PATCH for backward-compatible bug, security, performance, or UI fixes. Use MINOR for new backward-compatible user features, additive behavior, or integrations. Use MAJOR for removed or renamed behavior and breaking contracts.
+- For mixed releases, choose the highest impact: MAJOR over MINOR over PATCH. Record the reason for the selected bump in the release commit or release notes.
+- If backward compatibility is unclear, inspect callers and generated contracts. Ask the user when the evidence is insufficient instead of guessing silently.
+- Put the bump in a dedicated release commit before the matching tag. Never reuse or move an existing release tag.
+- Tests must stub `APP_VERSION` with `vi.stubEnv` and clean up with `vi.unstubAllEnvs`; do not create a second version source in Vitest.
+- Treat `src/lib/api-types.ts` as generated. After API or schema changes, run `bun run generate:api`; never hand-edit it.
 
 ## Testing & QA
 

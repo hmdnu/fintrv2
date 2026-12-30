@@ -10,34 +10,34 @@ import {
   sql,
 } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
-import { createDatabase } from "../../../database/client";
-import { categories } from "../../../database/schema/categories.schema";
-import { gmailCredentials } from "../../../database/schema/gmail-credentials.schema";
-import { merchantRules } from "../../../database/schema/merchant-rules.schema";
-import { rawEvents } from "../../../database/schema/raw-events.schema";
-import { syncState } from "../../../database/schema/sync-state.schema";
-import { transactions } from "../../../database/schema/transactions.schema";
-import type { AuthBindings } from "../../types/app-env.types";
+import { createDatabase } from "../../../../database/client";
+import { categories } from "../../../../database/schema/categories.schema";
+import { gmailCredentials } from "../../../../database/schema/gmail-credentials.schema";
+import { merchantRules } from "../../../../database/schema/merchant-rules.schema";
+import { rawEvents } from "../../../../database/schema/raw-events.schema";
+import { syncState } from "../../../../database/schema/sync-state.schema";
+import { transactions } from "../../../../database/schema/transactions.schema";
+import type { AuthBindings } from "../../../types/app-env.types";
 import {
   decryptSecret,
   encryptSecret,
   EncryptionError,
-} from "../../libs/encryption.lib";
-import { isoFromEpoch, nowIso } from "../../libs/time.lib";
-import { categoryKindSchema } from "../categories/categories.dto";
-import { createMerchantCategoryMatcher } from "../categories/merchant-rule-matcher";
+} from "../../../libs/encryption.lib";
+import { isoFromEpoch, nowIso } from "../../../libs/time.lib";
+import { categoryKindSchema } from "../../categories/categories.dto";
+import { createMerchantCategoryMatcher } from "../../categories/merchant-rule-matcher";
 import {
   gmailAccountStatusSchema,
   gmailCredentialsSchema,
   type GmailAccountStatus,
   type GmailCredentialsInput,
-} from "./gmail.dto";
-import { GmailError } from "./gmail-error";
-import { EmailParserRegistry } from "./parsers/email-parser-registry";
+} from "../gmail.dto";
+import { GmailError } from "../gmail-error";
+import { EmailParserRegistry } from "./email-parser-registry";
 import type {
   EmailParserPlugin,
   ParsedEmailBatch,
-} from "./parsers/email-parser-plugin";
+} from "./email-parser-plugin";
 import {
   ImapError,
   type ImapClient,
@@ -775,7 +775,7 @@ export class GmailService {
       return false;
     }
 
-    const dispatch = this.parsers.parseOwned(stored.parserId, rawEmail);
+    const dispatch = await this.parsers.parseOwned(stored.parserId, rawEmail);
     if (dispatch.status === "unregistered") {
       return false;
     }
@@ -856,7 +856,7 @@ export class GmailService {
       return { counted: parsed, advancing: true };
     }
 
-    const dispatch = this.parsers.parse(rawEmail);
+    const dispatch = await this.parsers.parse(rawEmail);
     if (dispatch.status === "failed") {
       this.logParserFailure(dispatch.plugin, dispatch.error);
       await this.insertRawEvent(bindings, {

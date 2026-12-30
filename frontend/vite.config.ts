@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
 import { fileURLToPath, URL } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
@@ -11,6 +12,22 @@ const SPA_PATHS: Record<string, true> = {
   "/analytics": true,
   "/settings": true,
 };
+
+const appPackage: unknown = JSON.parse(
+  readFileSync(new URL("../backend/package.json", import.meta.url), "utf8"),
+);
+if (
+  appPackage === null ||
+  typeof appPackage !== "object" ||
+  !("version" in appPackage)
+) {
+  throw new Error("backend/package.json must contain a non-empty version");
+}
+const packageVersion: unknown = appPackage.version;
+if (typeof packageVersion !== "string" || packageVersion.trim() === "") {
+  throw new Error("backend/package.json must contain a non-empty version");
+}
+const appVersion = packageVersion;
 
 function bypassSpaNavigation(req: IncomingMessage): string | undefined {
   return req.headers.accept?.includes("text/html") ? "/index.html" : undefined;
@@ -48,6 +65,7 @@ export default defineConfig(({ mode }) => {
   return {
     define: {
       "import.meta.env.API_BASE_URL": JSON.stringify(apiBaseUrl),
+      "import.meta.env.APP_VERSION": JSON.stringify(appVersion),
     },
     plugins: [react(), tailwindcss()],
     resolve: {

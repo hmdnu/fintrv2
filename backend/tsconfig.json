@@ -3,6 +3,7 @@
     "target": "ESNext",
     "module": "ESNext",
     "moduleResolution": "Bundler",
+    "resolveJsonModule": true,
     "lib": ["ESNext"],
     "types": ["@cloudflare/workers-types", "bun"],
     "strict": true,
@@ -11,5 +12,5 @@
     "isolatedModules": true,
     "verbatimModuleSyntax": true
   },
-  "include": ["src/**/*.ts", "database/**/*.ts", "test/**/*.ts"]
+  "include": ["src/**/*.ts", "database/**/*.ts", "scripts/**/*.ts", "test/**/*.ts"]
 }

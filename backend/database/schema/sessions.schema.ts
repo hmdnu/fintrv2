@@ -1,4 +1,4 @@
-import { index, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { users } from "./users.schema";
 
 export const sessions = sqliteTable(
@@ -8,6 +8,9 @@ export const sessions = sqliteTable(
     userId: text("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "restrict" }),
+    stayLoggedIn: integer("stay_logged_in", { mode: "boolean" })
+      .notNull()
+      .default(false),
     expiresAt: text("expires_at").notNull(),
     createdAt: text("created_at").notNull(),
   },

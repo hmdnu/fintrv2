@@ -6,14 +6,14 @@ import { createGmailService } from "../src/app.module";
 import {
   EmailParserRegistry,
   EmailParserRegistryError,
-} from "../src/modules/gmail/parsers/email-parser-registry";
+} from "../src/modules/gmail/engine/email-parser-registry";
 import { BcaEmailParser } from "../src/modules/gmail/parsers/bca-email-parser";
 import type {
   ImapClient,
   ImapCursor,
   ImapFetchBatch,
   ImapFetchOptions,
-} from "../src/modules/gmail/services/imap-client.service";
+} from "../src/modules/gmail/engine/services/imap-client.service";
 import { SESSION_COOKIE_NAME } from "../src/constants/auth.constants";
 import { DEFAULT_USER_TIMEZONE } from "../src/constants/user.constants";
 import { sha256Hex } from "../src/libs/auth.lib";
@@ -31,7 +31,7 @@ import type {
   ParsedEmailBatch,
   ParsedEmailTransaction,
   ParserDispatch,
-} from "../src/modules/gmail/parsers/email-parser-plugin";
+} from "../src/modules/gmail/engine/email-parser-plugin";
 
 function expectEqual(
   actual: unknown,
@@ -191,7 +191,7 @@ const walletPlugin = plugin("wallet", ["wallet.example"], () => {
   return batch(transaction());
 });
 const walletRegistry = new EmailParserRegistry([walletPlugin]);
-const walletResult = walletRegistry.parse(
+const walletResult = await walletRegistry.parse(
   email("Wallet <no-reply@wallet.example>"),
 );
 expectEqual(walletResult.status, "parsed", "matching sender dispatch");
@@ -214,7 +214,7 @@ const mismatchedRegistry = new EmailParserRegistry([
   }),
   walletPlugin,
 ]);
-const mismatchedResult = mismatchedRegistry.parse(
+const mismatchedResult = await mismatchedRegistry.parse(
   email("Wallet <no-reply@wallet.example>"),
 );
 expectEqual(mismatchedResult.status, "parsed", "mismatched plugin skipped");
@@ -228,13 +228,15 @@ const missingFromRegistry = new EmailParserRegistry([
   }),
 ]);
 expectEqual(
-  missingFromRegistry.parse(email()).status,
+  (await missingFromRegistry.parse(email())).status,
   "ignored",
   "missing From ignored",
 );
 expectEqual(missingFromCalls, 0, "missing From invokes no plugin");
 expectEqual(
-  missingFromRegistry.parse(email("Wallet <no-reply@other.example>")).status,
+  (await missingFromRegistry.parse(
+    email("Wallet <no-reply@other.example>"),
+  )).status,
   "ignored",
   "mismatched From ignored",
 );
@@ -250,7 +252,7 @@ const sharedB = plugin("b", ["shared.example"], () => {
   return batch(transaction({ kind: "expense" }));
 });
 const sharedRegistry = new EmailParserRegistry([sharedA, sharedB]);
-const sharedSuccess = sharedRegistry.parse(
+const sharedSuccess = await sharedRegistry.parse(
   email("Shared <no-reply@shared.example>"),
 );
 expectEqual(sharedSuccess.status, "parsed", "later shared plugin succeeds");
@@ -268,7 +270,7 @@ const sharedNullRegistry = new EmailParserRegistry([
     return null;
   }),
 ]);
-const sharedFailure = sharedNullRegistry.parse(
+const sharedFailure = await sharedNullRegistry.parse(
   email("Shared <no-reply@shared.example>"),
 );
 failedPlugin(sharedFailure);
@@ -311,7 +313,7 @@ for (const invalid of invalidOutputs) {
   const registry = new EmailParserRegistry([
     plugin("wallet", ["wallet.example"], () => invalid.value as ParsedEmailBatch),
   ]);
-  const result = registry.parse(email("no-reply@wallet.example"));
+  const result = await registry.parse(email("no-reply@wallet.example"));
   failedPlugin(result);
   expectEqual(result.plugin.id, "wallet", `${invalid.label} owner`);
 }
@@ -328,7 +330,7 @@ for (const postedAt of [
       batch(transaction({ postedAt })),
     ),
   ]);
-  const result = registry.parse(email("no-reply@wallet.example"));
+  const result = await registry.parse(email("no-reply@wallet.example"));
   failedPlugin(result);
 }
 
@@ -340,7 +342,9 @@ const boundaryRegistry = new EmailParserRegistry([
   ),
 ]);
 expectEqual(
-  boundaryRegistry.parse(email("no-reply@wallet.example")).status,
+  (await boundaryRegistry.parse(
+    email("no-reply@wallet.example"),
+  )).status,
   "parsed",
   "64-row boundary accepted",
 );
@@ -353,12 +357,15 @@ const ownedRegistry = new EmailParserRegistry([
   }),
 ]);
 expectEqual(
-  ownedRegistry.parseOwned("missing", email("no-reply@wallet.example")).status,
+  (await ownedRegistry.parseOwned(
+    "missing",
+    email("no-reply@wallet.example"),
+  )).status,
   "unregistered",
   "unknown owned parser",
 );
 expectEqual(ownedCalls, 0, "unknown owned parser invokes nothing");
-const ownedResult = ownedRegistry.parseOwned(
+const ownedResult = await ownedRegistry.parseOwned(
   "wallet",
   email("Legacy <no-reply@other.example>"),
 );
@@ -370,6 +377,38 @@ expectEqual(
   "registry get owned plugin",
 );
 expectEqual(ownedRegistry.get("missing"), undefined, "registry get unknown");
+
+const asyncRegistry = new EmailParserRegistry([
+  plugin("async", ["async.example"], async () =>
+    batch(transaction({ externalRef: "ASYNC-REF" })),
+  ),
+]);
+const asyncResult = await asyncRegistry.parse(
+  email("no-reply@async.example"),
+);
+expectEqual(asyncResult.status, "parsed", "async plugin resolved batch");
+if (asyncResult.status === "parsed") {
+  expectEqual(
+    asyncResult.transactions[0].externalRef,
+    "ASYNC-REF",
+    "async plugin result",
+  );
+}
+
+const asyncFailureRegistry = new EmailParserRegistry([
+  plugin("async-failure", ["async-failure.example"], async () => {
+    throw new Error("Synthetic async failure");
+  }),
+]);
+const asyncFailure = await asyncFailureRegistry.parse(
+  email("no-reply@async-failure.example"),
+);
+failedPlugin(asyncFailure);
+expectEqual(
+  asyncFailure.plugin.id,
+  "async-failure",
+  "async rejection owner",
+);
 
 console.log("parser registry integration passed");
 
@@ -401,6 +440,7 @@ const ALL_MIGRATIONS = [
   "database/migrations/0017_old_sentinels.sql",
   "database/migrations/0018_furry_guardian.sql",
   "database/migrations/0019_dear_marvel_zombies.sql",
+  "database/migrations/0020_workable_speedball.sql",
 ] as const;
 
 function migrationStatements(path: string): string[] {

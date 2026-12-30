@@ -1,260 +1,260 @@
-# K.A.S Frontend Design
+# KAS UI Design
 
-## Status and sources
+This document describes the frontend as it is currently implemented. It is a reference for maintaining the existing UI, not a list of aspirational targets. Update it when the corresponding components or interactions change.
 
-This document defines the target UI for the MVP. Current implementation status is distinct from remaining design targets.
+## Product and scope
 
-The current vertical slice implements the design tokens, Google login/callback, session guards, responsive authenticated shell, Dashboard summaries/chart/recent transactions, manual transaction create, and automated tests. Dashboard `View all`, additional navigation destinations, other planned pages, transaction edit/delete, session renewal, and deployment remain targets until their routes and contracts exist. Repository conventions are documented in [AGENTS.md](AGENTS.md). Current styling comes from [src/index.css](src/index.css) and [components.json](components.json).
+KAS is a personal finance tracker for IDR-denominated income, spending, transfers, categories, scheduled income, and Gmail imports. Users sign in with Google SSO and choose an IANA timezone for dates and reports.
 
-Use these references for specific patterns, not as feature scope:
+The frontend uses React, TypeScript, Vite, Tailwind CSS, TanStack Router, TanStack Query, Radix-based primitives, Lucide icons, and Sonner toasts. Shared UI primitives live in `frontend/src/components/ui/`; application composition lives in `frontend/src/components/shared/` and `frontend/src/features/`.
 
-- [Copilot Money](https://www.copilot.money/) — summary hierarchy and review patterns.
-- [Actual Budget transactions](https://actualbudget.org/docs/tour/accounts/) — transaction density and filtering.
-- [Actual Budget schedules](https://actualbudget.org/docs/tour/schedules/) — recurring-item lists.
-- [Monarch](https://www.monarch.com/features/tracking/) — reports and mobile transaction grouping.
-- [myBCA Financial Diary](https://www.bca.co.id/id/informasi/edukatips/2024/11/07/09/49/fitur-catatan-finansial-bca-untuk-kelola-keuangan) — Indonesian finance terminology and drill-down order.
-- [shadcn dashboard](https://ui.shadcn.com/examples/dashboard) — application shell and component composition.
+### Routes
 
-UI copy is English, matching `index.html`. Format IDR values with the Indonesian locale. Do not mix Indonesian labels into English navigation.
+| Route | Access | Current UI |
+| --- | --- | --- |
+| `/login` | Public | Google SSO sign-in, optional persistent session, inline error and retry |
+| `/auth/callback` | Public | OAuth callback status and redirect handling |
+| `/` | Authenticated | Dashboard summary, spending chart, and recent transactions |
+| `/transactions` | Authenticated | Date/search filters and the transaction collection |
+| `/categories` | Authenticated | Category search, category table, and merchant rules |
+| `/income-schedules` | Authenticated | Scheduled income list and schedule form |
+| `/analytics` | Authenticated | Date range, totals, trend charts, and category breakdown |
+| `/settings` | Authenticated | Profile, timezone, starter balance, and Gmail accounts |
+
+Gmail account management is part of Settings. There is no separate Gmail route in the current router.
 
 ## Design principles
 
-1. **Finance data first.** Keep balances, amounts, dates, and transaction context visible before decoration.
-2. **Calm and readable.** Use neutral surfaces, one teal accent, and balanced density. Avoid visual noise.
-3. **Predictable workflows.** Keep filters, primary actions, and confirmation patterns consistent across pages.
-4. **Resilient by default.** Isolate loading and errors to the affected widget. Never blank the whole page for one failed request.
-5. **Accessible without adaptation.** Support keyboard use, visible focus, readable contrast, and non-color status cues from the start.
-6. **Mobile is a different layout.** Use cards and sheets on small screens instead of shrinking desktop tables.
+1. **Make financial state easy to scan.** Use clear headings, aligned amounts, concise labels, and consistent date and currency formatting.
+2. **Use semantic theme tokens.** Page components consume the palette through Tailwind classes and CSS variables rather than introducing a separate palette.
+3. **Keep the workspace responsive.** Dense tables and sidebars give way to mobile navigation, cards, sheets, and horizontally scrollable content where appropriate.
+4. **Show real application state.** Loading skeletons, retryable errors, empty states, pending buttons, and confirmation dialogs are part of the design.
+5. **Preserve accessibility.** Use associated labels, semantic headings, keyboard-operable primitives, visible focus states, accessible names for icon actions, and text alternatives for charts.
+6. **Reuse shared patterns.** New screens should follow the existing card, form, dialog, sheet, badge, button, and feedback conventions instead of creating one-off controls.
 
-## Visual foundation
+## Visual foundations
 
-Use calm teal with balanced density.
+### Color and themes
 
-Hex values are the design source of truth. Their implemented light-theme OKLCH equivalents live in `src/index.css`; current neutral tokens and the system font remain the baseline.
+Theme tokens are defined in `frontend/src/index.css`. The light theme is the default; the `dark` class on the root element activates the dark token set. The primary action color is purple. Backgrounds, cards, borders, muted text, sidebar surfaces, and destructive actions all have semantic roles.
 
-### Brand and semantic colors
+| Role | Intended use |
+| --- | --- |
+| Background and foreground | Application canvas and primary text |
+| Card and popover surfaces | Contained content, menus, and overlays |
+| Primary | Main actions, active navigation, and selected controls |
+| Muted | Secondary text, subtle fills, and supporting information |
+| Border and input | Separators, control outlines, and focus treatment |
+| Destructive | Errors, delete actions, and negative expense amounts |
+| Sidebar tokens | Desktop navigation and account area |
 
-| Role | Light value | Usage |
-|---|---|---|
-| Primary | `#0F766E` | Primary buttons, active navigation, links, focus |
-| Primary hover | `#115E59` | Hover and pressed primary actions |
-| Primary subtle | `#F0FDFA` | Active navigation and selected rows |
-| Primary subtle border | `#CCFBF1` | Selected outlines and quiet dividers |
-| Primary foreground | `#FFFFFF` | Text on primary buttons |
-| Income | `#15803D` | Positive amounts and connected status |
-| Income subtle | `#F0FDF4` | Income badges and success messages |
-| Warning | `#B45309` | Syncing, pending, and attention states |
-| Warning subtle | `#FFFBEB` | Warning badges and inline notices |
-| Negative/error | `#B91C1C` | Negative balances, errors, destructive actions |
-| Negative subtle | `#FEF2F2` | Error badges and destructive confirmation accents |
+Do not communicate income, spending, status, or validation solely with color. Pair color with a label, sign, icon, badge, or message.
 
-Use foreground color with a minus sign for ordinary expenses. Reserve red for negative balances, errors, and destructive actions. Always pair color with a sign, label, or icon.
+The theme preference is stored under `kas.theme` with `light`, `dark`, or `system` values. `ThemeProvider` resolves the system preference and responds to system changes. The inline script in `frontend/index.html` applies the initial theme before React mounts to avoid a visible theme flash.
 
-Use this six-color chart sequence: `#0F766E`, `#1D4ED8`, `#B45309`, `#6D28D9`, `#BE123C`, `#0E7490`. Pair every series with direct labels or a legend. Do not communicate categories by color alone.
+`ThemeControl` is an icon trigger, not a row of theme buttons. Its Sun, Moon, or Monitor icon reflects the current preference. Activating it opens a menu with Light, Dark, and System radio items, icons, and a checkmark on the selected item. The trigger has an accessible name such as `Theme: Dark`.
 
-Preserve the current neutral values in `src/index.css:50`: background `oklch(1 0 0)`, foreground `oklch(0.145 0 0)`, muted `oklch(0.97 0 0)`, muted foreground `oklch(0.556 0 0)`, and border `oklch(0.922 0 0)`. Preserve `--radius: 0.625rem` from `src/index.css:74`.
+### Typography, spacing, and shape
 
-Use a 2px `#0F766E` focus outline with a 2px offset. Do not rely on a low-opacity shadow alone.
+- Use the existing sans-serif type scale. Page titles are bold and compact; supporting copy uses `text-sm` and `text-muted-foreground`.
+- Use Tailwind spacing consistently. Page sections are separated with vertical gaps; cards use internal padding rather than large decorative margins.
+- Cards use rounded corners, a subtle border, a card background, and a restrained shadow. The login card is a centered `max-w-[368px]` container with `rounded-2xl`, `p-5`, and `sm:p-6`.
+- Primary and secondary actions commonly use pill-shaped buttons. Mobile actions retain comfortable touch targets; dense desktop toolbars may use smaller heights.
+- Use Lucide icons at a consistent size. Decorative icons are hidden from assistive technology; icon-only actions have an accessible label and, where useful, a tooltip via `title`.
 
-### Typography
+### Responsive behavior
 
-Keep `ui-sans-serif, system-ui, sans-serif` from `src/index.css:9`. Do not add a font package.
+Tailwind responsive prefixes define the layout changes. The `md` breakpoint is the main application-shell transition; `sm` and `lg` adjust grids, spacing, and content width.
 
-| Role | Size and line height | Weight |
-|---|---|---|
-| Page title | 24px / 32px | 600 |
-| Section title | 18px / 28px | 600 |
-| Card title | 14px / 20px | 600 |
-| Body | 14px / 20px | 400 |
-| Metadata | 12px / 16px | 400 |
-| Metric value | 24px / 32px | 600 |
+- Desktop uses a fixed left sidebar and a centered main content area with a maximum width of `1280px`.
+- Mobile uses a sticky header, bottom primary navigation, and a More sheet for secondary navigation and account controls.
+- Grids collapse from multiple columns to one column on narrow screens.
+- Transaction rows change from a desktop table to mobile cards. The category table retains its columns and uses a minimum width with horizontal scrolling on small screens.
+- Forms use the existing responsive Dialog/Sheet pattern: a centered dialog on larger screens and a sheet on small screens.
 
-Use tabular numerals for metrics, amounts, tables, and charts.
+## Application shell
 
-### Spacing and geometry
+`frontend/src/components/shared/app-shell.tsx` owns the authenticated layout.
 
-- Use a 4px spacing base.
-- Use 24px desktop page padding and 16px mobile padding.
-- Use 20px desktop card padding and 16px mobile card padding.
-- Use 16px gaps between cards and 24px gaps between page sections.
-- Use 44px desktop transaction rows with 12px vertical padding.
-- Use `rounded-lg` for cards, `rounded-md` for inputs, and `rounded-full` for badges.
-- Keep surfaces flat with subtle borders. Reserve shadow for modals and sheets only. No gradients.
+### Desktop
 
-Design the light theme only. Existing `.dark` tokens remain untouched and no theme toggle is specified.
+The `w-60` sidebar contains the KAS brand, main navigation, theme control, and account area. Main navigation items are:
 
-## Layout and navigation
+- Dashboard
+- Transactions
+- Categories
+- Scheduled income
+- Analytics
+- Settings
 
-Use one responsive application shell for authenticated pages. Login and auth callback use a separate centered layout.
+The active destination is visually distinguished. The account area shows the signed-in email and a Logout action with a pending label while the request is running.
 
-| Width | Navigation | Layout |
-|---|---|---|
-| Below 768px | Bottom navigation | One column, 16px padding, transaction cards, full-screen sheets |
-| 768px to 1023px | Bottom navigation | Two-column card grid, 24px padding |
-| 1024px and above | 240px sidebar | Three summary cards, fluid content up to 1280px, 24px padding |
+### Mobile
 
-### Desktop navigation
+The sticky header keeps brand and account context visible. Bottom navigation exposes primary destinations and a More action. The More sheet contains secondary destinations, theme selection, and account actions, and closes after navigation. Safe-area padding is included at the bottom.
 
-Use a fixed 240px sidebar with this order:
+### Authentication gate
 
-1. Dashboard — `/`
-2. Transactions — `/transactions`
-3. Categories — `/categories`
-4. Scheduled income — `/income-schedules`
-5. Analytics — `/analytics`
-6. Settings — `/settings`
+`ProtectedLayout` loads the current user before rendering protected pages. It provides a loading state, a retryable error state, and a redirect to `/login` for an unauthorized session. The unauthorized listener also clears cached query data so one user's data is not shown to another user.
 
-Use 18px Lucide icons and 13px labels. Active items use `#F0FDFA`, `#0F766E`, and a subtle left indicator. Keep the K.A.S identity at the top and the user menu at the bottom.
+`AppToaster` is mounted at the application root. Sonner follows the resolved theme and appears at the bottom-right on desktop and bottom-center on mobile.
 
-The desktop header contains the page title, page-specific filters, primary action, and user menu. Logout lives in the user menu.
+## Shared UI patterns
 
-### Mobile and tablet navigation
+### Page headers and cards
 
-The bottom navigation contains Dashboard, Transactions, Categories, Analytics, and More. More opens a sheet containing Scheduled income and Settings.
+Pages use a clear title, a short description where helpful, and actions aligned with the header. Content is grouped into cards or sections rather than placed directly on the canvas. Dashboard and analytics widgets have their own titles, descriptions, and state handling.
 
-Use a 64px bar plus the device safe-area inset. Add bottom content padding so the bar never covers actions. Keep touch targets at least 44px.
+### Buttons and badges
 
-The mobile header keeps the title and primary action. Filters move below it. Use full-screen sheets for forms instead of desktop modals.
+Use the shared Button variants for primary, secondary, outline, ghost, and destructive actions. Pending actions show progress text or a spinner and prevent duplicate submission. Icon-only edit, delete, sync, and disconnect actions include accessible names.
 
-## Component patterns
+Badges communicate transaction origin and category kind. Current origin labels are Manual, Gmail, and Scheduled. Category kind labels are Income and Expense.
 
-### Components
+### Forms and overlays
 
-- Reuse the existing Button variants. Use `lg` for primary desktop actions and `min-h-11` for full-width mobile actions.
-- Cards contain a 14px title, optional metadata, and 20px desktop padding.
-- Status badges always include text. Map Gmail `ok` to Connected, `syncing` to Syncing, and `error` to Needs attention.
-- Origin badges for Manual, Gmail, and Scheduled use neutral outlines.
-- Desktop forms use modals up to 520px wide. Mobile forms use full-screen sheets.
-- Delete and disconnect actions use a separate confirmation dialog with a clear destructive label.
-- Toasts appear bottom-right on desktop and above bottom navigation on mobile. Use them only for successful mutations.
+Forms place labels above controls and show validation next to the relevant field. Invalid fields use `aria-invalid` and associate error text with `aria-describedby` where applicable. Opening an edit form initializes it from the selected record; closing or reopening resets the appropriate draft state.
 
-### Loading, empty, and error states
+Dialog and Sheet primitives provide focus management, Escape handling, overlays, titles, descriptions, and close controls. Footer actions are Cancel plus a contextual submit action such as Save, Save expense, Save income, Connect account, or Add schedule.
 
-- Initial loading uses skeletons matching the final card, row, or chart geometry.
-- Spinners appear only inside pending buttons or syncing status.
-- Empty states contain an icon, short explanation, and relevant action.
-- Widget errors stay inside the affected card and include Retry. One widget failure must not blank the page.
-- Form errors appear inline below the field. General form errors appear above the footer.
-- Modal focus is trapped. Escape closes it and focus returns to the trigger.
+Destructive actions use `ConfirmDialog`. The confirmation explains the consequence and uses an explicit destructive confirm label; it does not rely on a single icon click to delete data.
 
-## Page designs
+### Loading, errors, and empty states
 
-Authenticated pages use the responsive shell and the shared component states above. Each route keeps its own filters, actions, and request state.
+- Use the existing skeleton patterns while initial data is loading.
+- Keep retryable request errors visible with a Retry or refetch action.
+- Distinguish an empty account from a filtered result with no matches.
+- Do not show stale rows or a false no-match message while a debounced search is waiting for its request.
+- Use toast feedback for successful mutations and failures that also need immediate attention. Inline form errors remain beside their fields.
 
-### `/login`
+## Route designs
 
-Center a card up to 400px wide. Include K.A.S identity, one short product explanation, and one full-width Google SSO button. No marketing hero.
+### `/login` and `/auth/callback`
 
-The button shows a pending state while authorization starts and disables duplicate submission. Show authentication failures inline with Retry. This page has no empty state.
+The login page is a centered, single-column card on the application background. It contains the KAS brand, a **Welcome back** heading, supporting copy, and a full-width **Continue with Google SSO** button. While redirecting, the button reads **Redirecting to Google…** and is disabled.
 
-### `/auth/callback`
+**Stay logged in** is an unchecked-by-default checkbox beneath the sign-in action. It is disabled while authorization is pending. When selected, the OAuth request includes `stayLoggedIn=true`; when cleared, the request omits the option and retains the standard session behavior.
 
-Use the same centered 400px layout for restoring, success, and failure states. On success, continue to the intended authenticated route. Failure includes Retry. Do not render finance data. This page has no empty state.
+Sign-in failures appear in an inline error container with a Retry action and also raise an error toast. A session-loading skeleton prevents the sign-in controls from flashing before the current-user check completes.
 
-### `/` Dashboard
+The callback page presents OAuth progress and failure states. Successful callback handling returns the user to the protected application; failures provide a route back to login rather than leaving a blank screen.
 
-- Header: title, manual Refresh, and Add transaction.
-- First row: Current balance, Income, and Spending cards. The today/week/month selector affects Income and Spending only. Current balance remains independent of that selector.
-- Second row: current-month Spending by category chart. Use horizontal bars for long category names.
-- Final row: ten recent transactions with date, merchant, category, origin, and signed amount, plus View all.
-- Do not add Net cash flow or Upcoming income cards. They are outside the current design scope.
+### `/` — Dashboard
 
-Every card and chart has independent loading, empty, and error states. Empty recent transactions offers Add transaction. Empty charts explain that the selected period has no data. Widget errors include Retry.
+The Dashboard header includes an **Add transaction** action. Its content is composed of:
+
+1. `SummaryCards` with a cash-flow period toggle and cards for **Current balance**, **Income**, and **Spending**. Current balance is explicitly labeled IDR. Each card handles loading, request failure, and empty data independently.
+2. `SpendingCategoryChart` for the category breakdown, with its own loading and empty presentation.
+3. `RecentTransactions` for a compact view of latest activity and a path into the full transaction page.
+
+The period control changes the summary query without changing the page's visual structure. Add transaction opens the shared transaction form.
 
 ### `/transactions`
 
-- Header: title and Add transaction.
-- Filter bar: mutually exclusive month or single-date controls. Do not add search, kind, or category filters.
-- Desktop table and mobile cards show date, merchant, category, origin, and signed amount.
-- Manual rows expose Edit and Delete. Gmail and Scheduled rows are read-only.
-- Use a centered Load more button with `limit` and `offset`. Do not show total pages.
+The page header contains **Add transaction**.
 
-Loading uses transaction-row skeletons. The empty state offers Add transaction. List and mutation errors include Retry or inline form errors as appropriate. Delete uses the shared confirmation dialog.
+- Filter bar: single-date and optional search controls. Search combines with Date using AND; View all clears both.
 
-### Transaction form
+Date initializes to the user's current local date. Search uses a 300 ms debounce and a 100-character limit. Back to today restores the current local date and clears search. Search is sent to the existing transaction list endpoint as the optional `search` query parameter. The transaction page's category lookup remains unfiltered so row category names stay available while search is active.
 
-Use the shared modal or full-screen sheet for manual create and edit workflows.
+The shared transaction collection has two presentations:
 
-Order fields as kind, amount, category, merchant, postedAt, then currency helper. Kind is a segmented Income/Expense control. Category options filter by kind. Amount shows an IDR preview. Currency is fixed helper text, not an editable input.
+- Desktop: a table with **Date**, **Merchant**, **Category**, **Origin**, **Amount**, and optional **Actions** columns.
+- Mobile: stacked cards with merchant, formatted date/time, category, origin badge, amount, and eligible actions.
 
-Footer actions are Cancel and Save. Save disables while pending. Show field errors inline and general submission errors above the footer. Preserve entered values after a failed submission.
+Missing values use **No merchant** and **Uncategorized**. Amounts use the shared IDR formatter and signed income/expense presentation. Edit and delete controls follow the transaction eligibility rules rather than appearing indiscriminately for every origin.
+
+The collection supports **Load more** pagination. Empty states distinguish **No transactions yet** from **No transactions match**. The latter offers **Clear filters**; the former offers **Add transaction**. Request failures retain a retry path.
+
+The transaction form uses a responsive Dialog/Sheet and includes **Kind**, **Amount**, **Category**, **Merchant**, and **Date and time**. Kind is a segmented control for income, expense, and transfer. Validation requires a positive whole IDR amount and a valid date/time. Submit copy reflects the operation and kind, such as **Save expense** or **Save income**.
 
 ### `/categories`
 
-Use separate Income and Expense sections. Each row shows name and Edit/Delete actions.
+The page header contains **Add category**.
 
-Add category opens a modal with kind and name only. Preserve input after duplicate or in-use errors. Require delete confirmation. Do not add colors, icons, reordering, or bulk assignment.
+- Filter bar: optional search control. Search matches active category names and active merchant-rule text after a 300 ms debounce through the existing categories endpoint.
 
-Loading uses row skeletons in each section. An empty section explains that no categories exist and offers Add category. Request failures stay in the affected section with Retry; form failures remain inline.
+The category table has **Category**, **Kind**, **Rules**, and **Actions** columns. It has a `min-w-[768px]` layout inside a horizontally scrollable container for narrow screens. Rows provide edit and delete icon actions with accessible names.
+
+The Rules cell collapses long rule lists and provides **+N more** / **Show less** controls with an accessible label. Expense categories can have merchant rules; income categories do not use merchant-rule matching. The category form and the separate merchant-rules dialog use the shared responsive overlay pattern.
+
+Category forms include name and kind. Expense category forms also support multiline merchant rules. Merchant text is trimmed, normalized case-insensitively, and deduplicated before submission. Rule validation appears inline.
+
+Empty states distinguish **No categories yet** from **No categories match**. Filtered empty results offer **Clear search**; unfiltered empty results offer **Add category**. Create, update, rule, and delete mutations refresh the relevant queries and show toast feedback.
 
 ### `/income-schedules`
 
-Use a list or table with description, category, amount, day, time, and actions. Manual schedule rows expose Edit and Delete.
+The page header contains **Add schedule**. Scheduled income is presented in a card list. Each row shows the schedule description, a positive formatted IDR amount, schedule details, and edit/delete icon actions with accessible names and titles.
 
-The form contains description, amount, income category, dayOfMonth, and timeOfDay. Place this helper beside dayOfMonth: “If the selected day does not exist, posting occurs on the last day of that month.” Show the user's timezone beside timeOfDay. Do not show next occurrence unless the backend supplies it.
+The empty state reads **No schedules yet** and provides **Add schedule**. Deleting a schedule requires confirmation and explains that posted transactions keep their history.
 
-Loading uses row skeletons. The empty state offers the schedule form. Request errors include Retry, and form errors appear inline. Delete uses confirmation.
+The Add/Edit schedule form uses a responsive Dialog/Sheet with **Description**, **Amount**, **Category**, **Day of month**, and **Time** fields. It includes inline validation, cancel/save actions, and pending submission handling.
 
 ### `/analytics`
 
-- Filter bar: from date, to date, and grouping.
-- Summary: income and spending totals.
-- Charts: income/spending trends and a horizontal category breakdown.
-- Each chart has a Chart/Table toggle. The table is the accessible alternative.
-- Default to the current month. Validate required date pairs, reversed ranges, and ranges over 366 days inline.
-- Do not include previous-period comparison or make Sankey the primary chart.
+The Analytics header explains that the report covers the selected range. Controls include:
 
-Summary and chart loading use matching skeletons. Empty results explain that the selected range has no data. Each failed widget includes Retry without clearing valid filters.
+- **From** and **To** date inputs, initialized to the current month in the user's timezone.
+- **Group by**, with Day, Week, and Month trend grouping.
+
+Invalid or incomplete ranges disable report queries and show field-level errors. The range schema requires valid dates, a valid ordering, and a maximum range of 366 days.
+
+Report content is organized into:
+
+- A two-column totals section on larger screens with **Income** and **Spending** cards.
+- **Income trend by …** and **Spending trend by …** charts using the selected grouping.
+- A **Spending by category** breakdown.
+
+Widgets have skeleton loading states and explicit empty copy such as **No income in this range.** Charts include accessible names and tabular/text alternatives for their values.
 
 ### `/settings`
 
-Use one column up to 768px with four cards in this order: Profile, Timezone, Starter balance, Gmail accounts.
+Settings is a stacked card page rather than a tabbed settings interface.
 
-Profile shows read-only email. Timezone uses an IANA selector. Starter balance uses the IDR amount pattern.
+- **Profile** shows the signed-in email as read-only account information.
+- **Timezone** provides a searchable timezone combobox and **Save timezone**. The combobox debounces its search input and displays matching zones; a successful save shows a toast.
+- **Starter balance** edits the opening IDR balance before recorded transactions. It includes a formatted preview, validation, loading/error handling, and a save action with toast feedback.
+- **Gmail accounts** manages imported-email connections within the same page.
 
-Gmail rows show status, last successful sync, Reconnect, and Disconnect. The Gmail form contains email and app password, explains that SSO and import credentials are separate, and links to [Google's app-password instructions](https://support.google.com/accounts/answer/185833). Clear the password after submission settles. Never show raw email content.
+#### Gmail accounts
 
-Settings cards use independent loading and error states. Save buttons disable while pending and show inline failures. An empty Gmail list presents the connection form. Disconnect uses confirmation; connection failures remain inline and clear the password.
+The Gmail card explains that **Connected** means a credential is saved; it does not mean email has already been imported. Header actions provide account connection and synchronization. The empty state reads **No Gmail accounts yet** and offers **Connect Gmail account**.
 
-## Data display and charts
+Account rows show the Gmail address, connection/sync status, last attempt, and last successful sync. Available actions include sync and disconnect, with accessible names that include the account address. Disconnect requires confirmation.
 
-### Money and dates
+The Connect/Reconnect Gmail account form uses a responsive Dialog/Sheet. It contains **Gmail address** (`type="email"`) and **App password** (`type="password"`), plus help text directing users to Google Account security settings. It explicitly says to use a Google app password, not the Google account password. Validation errors are inline, and submit copy changes between **Connect account** and **Reconnect account**.
 
-- Format IDR with `Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 })`.
-- Show examples such as `Rp 12.500.000`, `+Rp 8.500.000`, and `−Rp 250.000`.
-- Amount inputs accept digits only and show a formatted IDR preview. Submit integer IDR, never floating-point values.
-- Format dates in English with the user's IANA timezone, for example `27 Dec 2026`. Use 24-hour `HH:mm` for times.
-- Show the active timezone in Settings and beside scheduled-income time fields.
+## Interaction and accessibility rules
 
-### Charts
+- Use one visible label per input and connect it with `htmlFor`/`id`.
+- Preserve keyboard operation for menus, dialogs, sheets, segmented controls, and comboboxes.
+- Keep focus-visible rings and do not remove outlines without an equivalent focus treatment.
+- Give icon-only buttons an `aria-label`; add a `title` when a tooltip is useful.
+- Use `aria-invalid` and associated error IDs for invalid fields.
+- Use semantic tables, lists, headings, and navigation landmarks.
+- Provide chart names and text/table alternatives; do not make color the only way to understand a series.
+- Maintain mobile touch targets and safe-area spacing.
+- Close mobile navigation after selecting a destination and restore focus appropriately after overlays close.
+- Invalidate or update TanStack Query data after mutations so the displayed financial state remains current.
 
-Use Recharts through shadcn chart primitives. The Dashboard uses horizontal bars for category breakdowns; simple line or bar charts are the targets for trends. Do not make Sankey the primary visualization.
+## Implementation map
 
-Pair every series with direct labels or a legend. Provide a Chart/Table toggle for analytics charts so the same data has a text alternative. Keep chart loading, empty, and error states independent from other widgets.
+| Concern | Current location |
+| --- | --- |
+| Theme tokens and global styles | `frontend/src/index.css` |
+| Initial theme script and document metadata | `frontend/index.html` |
+| Routes and authentication gate | `frontend/src/app/router.tsx`, `frontend/src/features/auth/components/protected-layout.tsx` |
+| Desktop/mobile shell | `frontend/src/components/shared/app-shell.tsx` |
+| Theme preference and selector | `frontend/src/components/shared/theme-provider.tsx`, `frontend/src/components/shared/theme-control.tsx` |
+| Toasts | `frontend/src/components/shared/app-toaster.tsx` |
+| Confirmation dialogs | `frontend/src/components/shared/confirm-dialog.tsx` |
+| Shared buttons, cards, inputs, dialogs, sheets, tables, and badges | `frontend/src/components/ui/` |
+| Dashboard | `frontend/src/features/dashboard/components/` |
+| Transactions and transaction form | `frontend/src/features/transactions/components/` |
+| Categories and merchant rules | `frontend/src/features/categories/components/` |
+| Scheduled income | `frontend/src/features/income-schedules/components/` |
+| Analytics | `frontend/src/features/analytics/components/` |
+| Settings and Gmail accounts | `frontend/src/features/settings/components/`, `frontend/src/features/gmail/components/` |
+| Currency, date, and timezone formatting | `frontend/src/lib/format.ts` |
 
-## Accessibility
-
-- Meet WCAG 2.2 AA contrast for text, icons, focus indicators, and control boundaries.
-- Keep a visible 2px `#0F766E` focus outline with a 2px offset on every interactive element.
-- Support complete keyboard operation, including navigation, filters, tables, dialogs, and charts.
-- Trap focus inside modals and sheets. Escape closes them and focus returns to the trigger.
-- Give every input a persistent label. Associate inline errors and helper text with the field.
-- Keep mobile action targets at least 44px by 44px, including icon-only buttons.
-- Provide text alternatives for charts through direct labels, legends, and the Chart/Table toggle.
-- Pair every income, expense, status, and category color with a sign, label, or icon. Never communicate meaning by color alone.
-
-## Reference mapping
-
-| Reference | Adopt | Do not copy |
-|---|---|---|
-| [Copilot Money](https://www.copilot.money/) | Summary hierarchy, readable review and status patterns | Assistants, budgets, personalities, marketing art |
-| [Actual Budget](https://actualbudget.org/docs/tour/accounts/) | Transaction density, filters, schedule lists, graph/table toggle | Reconciliation, import formats, rules engine, excessive columns |
-| [Monarch](https://www.monarch.com/features/tracking/) | Cashflow reporting, mobile date grouping, recurring list patterns | Sankey as primary, investments, net worth, draggable widgets |
-| [myBCA](https://www.bca.co.id/id/informasi/edukatips/2024/11/07/09/49/fitur-catatan-finansial-bca-untuk-kelola-keuangan) | Period → category → detail drill order and cashflow terminology | Tutorial prose, legal footer, inconsistent feature names |
-| [shadcn dashboard](https://ui.shadcn.com/examples/dashboard) | Sidebar, KPI cards, chart cards, tables, Recharts composition | Fake KPIs, drag/drop, document columns, mandatory four-card row |
-
-## Implementation notes
-
-`src/index.css` implements the teal light-theme tokens while preserving the neutral baseline, radius, system font, and existing `.dark` block. Generated shadcn primitives live under `src/components/ui/` through the existing `components.json` configuration.
-
-Extend the current router and feature modules according to this design. Treat pages and navigation items not listed in the current-status section as targets, not implemented functionality.
+When UI behavior changes, update the relevant section above in the same change. Do not reintroduce removed controls or describe planned behavior as if it were already implemented.

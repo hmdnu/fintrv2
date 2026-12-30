@@ -1,4 +1,5 @@
 import { SESSION_COOKIE_NAME } from "../constants/auth.constants";
+import { APP_VERSION } from "../constants/app.constants";
 import type { ScalarDocument } from "./docs.types";
 import { authDocs } from "./auth.docs";
 import { balancesDocs } from "./balances.docs";
@@ -15,7 +16,7 @@ export const OPENAPI_DOCUMENT = {
   openapi: "3.1.0",
   info: {
     title: "K.A.S API",
-    version: "0.1.0",
+    version: APP_VERSION,
   },
   tags: [
     systemDocs.tag,
@@ -48,7 +49,7 @@ export const OPENAPI_DOCUMENT = {
         in: "cookie",
         name: SESSION_COOKIE_NAME,
         description:
-          "HttpOnly session cookie. Authenticated requests during the final 15 minutes before expiry slide the session forward one hour and return Set-Cookie with the same token and Max-Age=3600. Logout revokes without renewal.",
+          "HttpOnly session cookie. Standard authenticated requests during the final 15 minutes before expiry slide the session forward one hour and return Set-Cookie with the same token and Max-Age=3600. Stay-logged-in sessions use Max-Age=2592000, expire after 30 days of inactivity, and renew after each day of activity. Logout revokes without renewal.",
       },
     },
   },

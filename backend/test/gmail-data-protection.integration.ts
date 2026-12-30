@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { mock } from "bun:test";
 import { getPlatformProxy } from "wrangler";
 import { createGmailService } from "../src/app.module";
-import type { EmailParserPlugin } from "../src/modules/gmail/parsers/email-parser-plugin";
+import type { EmailParserPlugin } from "../src/modules/gmail/engine/email-parser-plugin";
 import type { AppEnv } from "../src/types/app-env.types";
 import { unusedImapClient } from "./imap-client.stub";
 

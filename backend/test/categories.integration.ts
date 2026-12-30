@@ -84,11 +84,20 @@ type Schema = {
   minLength?: number;
   maxLength?: number;
   minProperties?: number;
+  default?: unknown;
+  description?: string;
 };
 
 type OperationDetail = {
   operationId?: string;
   security?: unknown;
+  parameters?: {
+    in?: string;
+    name?: string;
+    required?: boolean;
+    schema?: Schema;
+    description?: string;
+  }[];
   requestBody?: {
     content?: Record<string, { schema?: Schema }>;
   };
@@ -335,6 +344,10 @@ async function main(): Promise<void> {
     await applyMigration(
       env.DB,
       "database/migrations/0019_dear_marvel_zombies.sql",
+    );
+    await applyMigration(
+      env.DB,
+      "database/migrations/0020_workable_speedball.sql",
     );
 
     stage = "fixtures";
@@ -1887,6 +1900,218 @@ async function main(): Promise<void> {
       "Deleted category rule blocked normalized merchant reuse",
     );
 
+    stage = "category search";
+    const searchBy = async (
+      token: string,
+      search: string,
+    ): Promise<CategoryListData> => {
+      const { response, body } = await request<CategoryListData>(
+        "GET",
+        `/categories?search=${encodeURIComponent(search)}`,
+        token,
+      );
+      expectEqual(response.status, 200, `${stage} status mismatch`);
+      expectEqual(body.message, "Categories", `${stage} message mismatch`);
+      return body.data;
+    };
+
+    const searchAlpha = await createCategory(
+      tokenA,
+      "Search Alpha Cafe",
+      "expense",
+    );
+    const searchBeta = await createCategory(
+      tokenA,
+      "Search Beta Mart",
+      "expense",
+    );
+    await createMerchantRule(tokenA, searchAlpha.id, "Alpha Coffee");
+    await createMerchantRule(tokenA, searchAlpha.id, "alpha bakery");
+    for (const merchant of [
+      "Mango One",
+      "Mango Two",
+      "Mango Three",
+      "Mango Four",
+      "Mango Five",
+      "Zebra Alpha Marker",
+    ]) {
+      await createMerchantRule(tokenA, searchAlpha.id, merchant);
+    }
+    const percentRule = await createMerchantRule(
+      tokenA,
+      searchBeta.id,
+      "Promo 100% Cashback",
+    );
+    assert(percentRule.id, "Missing percent merchant rule ID");
+
+    const alphaRuleList = await request<MerchantRuleListData>(
+      "GET",
+      `/categories/${searchAlpha.id}/merchant-rules`,
+      tokenA,
+    );
+    expectEqual(
+      alphaRuleList.response.status,
+      200,
+      "Search marker rule list status mismatch",
+    );
+    const markerIndex = alphaRuleList.body.data.merchantRules.findIndex(
+      (rule) => rule.merchant === "Zebra Alpha Marker",
+    );
+    assert(
+      markerIndex >= 5,
+      "Search marker rule must be beyond the frontend collapse limit",
+    );
+
+    const alphaMatches = await searchBy(tokenA, "ALPHA");
+    expectJsonEqual(
+      alphaMatches.categories.map((category) => category.id),
+      [searchAlpha.id],
+      "Category search must match names and active rules case-insensitively without duplicates",
+    );
+    expectJsonEqual(
+      alphaMatches.categories.map((category) => category.name),
+      ["Search Alpha Cafe"],
+      "Category search returned the wrong name",
+    );
+    const ruleOnlyMatch = await searchBy(tokenA, "zebra alpha marker");
+    expectJsonEqual(
+      ruleOnlyMatch.categories.map((category) => category.id),
+      [searchAlpha.id],
+      "Category search missed a rule beyond the collapse limit",
+    );
+    const nameCaseMatch = await searchBy(tokenA, "sEaRcH bEtA");
+    expectJsonEqual(
+      nameCaseMatch.categories.map((category) => category.id),
+      [searchBeta.id],
+      "Category name search is not case-insensitive",
+    );
+    const literalPercentMatch = await searchBy(tokenA, "%");
+    expectJsonEqual(
+      literalPercentMatch.categories.map((category) => category.id),
+      [searchBeta.id],
+      "Category search treated % as a wildcard",
+    );
+
+    const deletedMarkerRule = await createMerchantRule(
+      tokenA,
+      searchBeta.id,
+      "Quasar Retired Rule",
+    );
+    const deletedMarkerResponse = await request<null>(
+      "DELETE",
+      `/categories/${searchBeta.id}/merchant-rules/${deletedMarkerRule.id}`,
+      tokenA,
+    );
+    expectEqual(
+      deletedMarkerResponse.response.status,
+      200,
+      "Search marker rule delete status mismatch",
+    );
+    const afterRuleDelete = await searchBy(tokenA, "quasar retired");
+    expectJsonEqual(
+      afterRuleDelete.categories,
+      [],
+      "Deleted merchant rule still matches category search",
+    );
+
+    const searchDoomed = await createCategory(
+      tokenA,
+      "Search Doomed",
+      "expense",
+    );
+    await createMerchantRule(tokenA, searchDoomed.id, "Vortex Doomed Rule");
+    const searchDoomedDelete = await request<null>(
+      "DELETE",
+      `/categories/${searchDoomed.id}`,
+      tokenA,
+    );
+    expectEqual(
+      searchDoomedDelete.response.status,
+      200,
+      "Search doomed category delete status mismatch",
+    );
+    const deletedNameSearch = await searchBy(tokenA, "Search Doomed");
+    expectJsonEqual(
+      deletedNameSearch.categories,
+      [],
+      "Deleted category still matches category search by name",
+    );
+    const deletedRuleSearch = await searchBy(tokenA, "vortex doomed");
+    expectJsonEqual(
+      deletedRuleSearch.categories,
+      [],
+      "Rule of a deleted category still matches category search",
+    );
+
+    const crossTenantSearch = await createCategory(
+      tokenB,
+      "Search Alpha Cafe",
+      "expense",
+    );
+    await createMerchantRule(
+      tokenB,
+      crossTenantSearch.id,
+      "Alpha Cross Tenant Rule",
+    );
+    const crossTenantAlpha = await searchBy(tokenA, "alpha cross tenant");
+    expectJsonEqual(
+      crossTenantAlpha.categories,
+      [],
+      "Other user merchant rule matched category search",
+    );
+    const ownerAlpha = await searchBy(tokenB, "alpha");
+    expectJsonEqual(
+      ownerAlpha.categories.map((category) => category.id),
+      [crossTenantSearch.id],
+      "Category search tenant scope mismatch",
+    );
+
+    const unfilteredList = await request<CategoryListData>(
+      "GET",
+      "/categories",
+      tokenA,
+    );
+    expectEqual(
+      unfilteredList.response.status,
+      200,
+      "Unfiltered list status mismatch",
+    );
+    const unfilteredIds = unfilteredList.body.data.categories.map(
+      (category) => category.id,
+    );
+    const emptySearchList = await searchBy(tokenA, "");
+    expectJsonEqual(
+      emptySearchList.categories.map((category) => category.id),
+      unfilteredIds,
+      "Empty search changed category ordering",
+    );
+    const whitespaceSearchList = await searchBy(tokenA, "   ");
+    expectJsonEqual(
+      whitespaceSearchList.categories.map((category) => category.id),
+      unfilteredIds,
+      "Whitespace search changed category ordering",
+    );
+
+    await expectValidation(
+      "GET",
+      `/categories?search=${"x".repeat(101)}`,
+    );
+    const maxLengthSearch = await searchBy(tokenA, "x".repeat(100));
+    expectJsonEqual(
+      maxLengthSearch.categories,
+      [],
+      "Maximum-length category search returned unexpected rows",
+    );
+    const paddedMaxLengthSearch = await searchBy(
+      tokenA,
+      ` ${"x".repeat(100)} `,
+    );
+    expectJsonEqual(
+      paddedMaxLengthSearch.categories,
+      [],
+      "Trimmed maximum-length category search was rejected",
+    );
+
     stage = "docs";
     const docsResponse = await app.fetch(
       new Request("http://localhost/docs/openapi.json"),
@@ -1908,7 +2133,7 @@ async function main(): Promise<void> {
         path: "/categories",
         method: "get",
         success: "200",
-        statuses: ["200", "401", "500"],
+        statuses: ["200", "400", "401", "500"],
       },
       {
         id: "getCategory",
@@ -2073,6 +2298,46 @@ async function main(): Promise<void> {
         expectCategorySchema(successData?.properties?.category, item.id);
       }
     }
+
+    const listCategoriesSearchParameter =
+      document.paths?.["/categories"]?.get?.parameters?.find(
+        (parameter) =>
+          parameter.in === "query" && parameter.name === "search",
+      );
+    assert(
+      listCategoriesSearchParameter,
+      "List categories docs missing search parameter",
+    );
+    expectEqual(
+      listCategoriesSearchParameter.in,
+      "query",
+      "List docs search location mismatch",
+    );
+    expectEqual(
+      listCategoriesSearchParameter.required,
+      false,
+      "List docs search must be optional",
+    );
+    expectEqual(
+      listCategoriesSearchParameter.schema?.type,
+      "string",
+      "List docs search type mismatch",
+    );
+    expectEqual(
+      listCategoriesSearchParameter.schema?.maxLength,
+      100,
+      "List docs search maxLength mismatch",
+    );
+    expectEqual(
+      listCategoriesSearchParameter.schema?.default,
+      "",
+      "List docs search default mismatch",
+    );
+    expectEqual(
+      listCategoriesSearchParameter.description,
+      "Case-insensitive literal substring matched against active category names and active merchant-rule text.",
+      "List docs search description mismatch",
+    );
 
     const merchantRuleReasonEnum = (
       path: string,

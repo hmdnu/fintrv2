@@ -7,6 +7,7 @@ import {
   GOOGLE_ENDPOINTS,
   OAUTH_BROWSER_COOKIE_NAME,
   SESSION_COOKIE_NAME,
+  STAY_LOGGED_IN_TTL_MS,
 } from "../src/constants/auth.constants";
 import { base64UrlEncode, sha256Hex } from "../src/libs/auth.lib";
 import { isoFromEpoch, nowIso } from "../src/libs/time.lib";
@@ -36,12 +37,14 @@ type FlowRow = {
   browser_hash: string;
   nonce: string;
   code_verifier: string;
+  stay_logged_in: number;
   expires_at: string;
 };
 
 type SessionRow = {
   token_hash: string;
   user_id: string;
+  stay_logged_in: number;
   expires_at: string;
 };
 
@@ -67,6 +70,12 @@ type ResponseSchema = {
 
 type OperationDetail = {
   security?: unknown;
+  parameters?: {
+    in?: string;
+    name?: string;
+    required?: boolean;
+    schema?: { type?: string; default?: boolean };
+  }[];
   requestBody?: {
     required?: boolean;
     content?: Record<
@@ -278,6 +287,89 @@ async function main(): Promise<void> {
       "database/migrations/0018_furry_guardian.sql",
     );
 
+    const legacyStayUserId = "legacy-stay-user";
+    const legacyStayExpiry = "2027-01-01T00:00:00.000Z";
+    const legacyStayCreatedAt = "2026-01-01T00:00:00.000Z";
+    await env.DB.prepare(
+      "INSERT INTO users (id, google_sub, email, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+    )
+      .bind(
+        legacyStayUserId,
+        "legacy-stay-google-sub",
+        "legacy-stay@example.test",
+        legacyStayCreatedAt,
+        legacyStayCreatedAt,
+      )
+      .run();
+    await env.DB.prepare(
+      "INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
+    )
+      .bind(
+        "legacy-stay-session-hash",
+        legacyStayUserId,
+        legacyStayExpiry,
+        legacyStayCreatedAt,
+      )
+      .run();
+    await env.DB.prepare(
+      "INSERT INTO oauth_flow_states (id, state_hash, browser_hash, nonce, code_verifier, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+      .bind(
+        "legacy-stay-flow",
+        "legacy-stay-state-hash",
+        "legacy-stay-browser-hash",
+        "legacy-stay-nonce",
+        "legacy-stay-verifier",
+        legacyStayExpiry,
+        legacyStayCreatedAt,
+      )
+      .run();
+
+    await applyMigration(
+      env.DB,
+      "database/migrations/0020_workable_speedball.sql",
+    );
+
+    const legacyStaySession = await env.DB.prepare(
+      "SELECT stay_logged_in, expires_at FROM sessions WHERE user_id = ?",
+    )
+      .bind(legacyStayUserId)
+      .first<{ stay_logged_in: number; expires_at: string }>();
+    const legacyStayFlow = await env.DB.prepare(
+      "SELECT stay_logged_in, expires_at FROM oauth_flow_states WHERE id = ?",
+    )
+      .bind("legacy-stay-flow")
+      .first<{ stay_logged_in: number; expires_at: string }>();
+    assert(
+      legacyStaySession?.stay_logged_in === 0 &&
+        legacyStaySession.expires_at === legacyStayExpiry,
+      "Legacy session did not default to standard lifetime",
+    );
+    assert(
+      legacyStayFlow?.stay_logged_in === 0 &&
+        legacyStayFlow.expires_at === legacyStayExpiry,
+      "Legacy OAuth flow did not default to standard lifetime",
+    );
+
+    await env.DB.prepare("DELETE FROM sessions WHERE user_id = ?")
+      .bind(legacyStayUserId)
+      .run();
+    await env.DB.prepare("DELETE FROM oauth_flow_states WHERE id = ?")
+      .bind("legacy-stay-flow")
+      .run();
+    await env.DB.prepare("DELETE FROM users WHERE id = ?")
+      .bind(legacyStayUserId)
+      .run();
+    const remainingLegacyStayRows = await env.DB.prepare(
+      "SELECT (SELECT COUNT(*) FROM sessions) AS sessions, (SELECT COUNT(*) FROM oauth_flow_states) AS flows, (SELECT COUNT(*) FROM users) AS users",
+    ).first<{ sessions: number; flows: number; users: number }>();
+    assert(
+      remainingLegacyStayRows?.sessions === 0 &&
+        remainingLegacyStayRows.flows === 0 &&
+        remainingLegacyStayRows.users === 0,
+      "Legacy stay fixture cleanup failed",
+    );
+
     stage = "key-generation";
     const { publicKey, privateKey } = await crypto.subtle.generateKey(
       {
@@ -389,7 +481,7 @@ async function main(): Promise<void> {
     let response = await request("/");
     assert(response.status === 200, "Root status mismatch");
     const rootBody = (await response.json()) as JsonBody;
-    assert(rootBody.data?.name === "fintrv2-backend", "Root name mismatch");
+    assert(rootBody.data?.name === "kasv2-backend", "Root name mismatch");
     assert(rootBody.data?.status === "ok", "Root status body mismatch");
 
     response = await request("/auth/me");
@@ -449,6 +541,32 @@ async function main(): Promise<void> {
       "http://localhost/auth/google/callback#fragment",
     );
 
+    response = await request("/auth/google?stayLoggedIn=yes");
+    assert(response.status === 400, "Invalid stayLoggedIn status mismatch");
+    const invalidStartBody = (await response.json()) as JsonBody;
+    assert(
+      invalidStartBody.message === "Invalid request",
+      "Invalid stayLoggedIn message mismatch",
+    );
+    assert(
+      invalidStartBody.data?.issues?.length === 1 &&
+        JSON.stringify(invalidStartBody.data.issues[0]?.path) ===
+          JSON.stringify(["stayLoggedIn"]),
+      "Invalid stayLoggedIn issues mismatch",
+    );
+    assert(
+      (await count("oauth_flow_states")) === 0,
+      "Invalid stayLoggedIn created a flow",
+    );
+    assert(
+      !response.headers
+        .getSetCookie()
+        .some((cookie) =>
+          cookie.startsWith(`${OAUTH_BROWSER_COOKIE_NAME}=`),
+        ),
+      "Invalid stayLoggedIn set a browser cookie",
+    );
+
     response = await request("/auth/google");
     assert(response.status === 200, "Authorization start status mismatch");
     const startBody = (await response.json()) as JsonBody;
@@ -504,7 +622,7 @@ async function main(): Promise<void> {
     );
 
     const flowResult = await env.DB.prepare(
-      "SELECT state_hash, browser_hash, nonce, code_verifier, expires_at FROM oauth_flow_states",
+      "SELECT state_hash, browser_hash, nonce, code_verifier, stay_logged_in, expires_at FROM oauth_flow_states",
     ).all<FlowRow>();
     const flowRows = flowResult.results;
     assert(flowRows.length === 1, "Expected one OAuth flow row");
@@ -533,6 +651,7 @@ async function main(): Promise<void> {
       "Flow expiry is not canonical ISO",
     );
     assert(flow.expires_at > nowIso(), "Flow expiry is not in the future");
+    assert(flow.stay_logged_in === 0, "Default OAuth flow requested a long session");
     sensitiveValues.push(flow.code_verifier);
 
     const callbackPath = `/auth/google/callback?code=test-code&state=${encodeURIComponent(state)}`;
@@ -640,7 +759,7 @@ async function main(): Promise<void> {
     assert((await count("users")) === 1, "User was not created");
 
     const sessionRow = await env.DB.prepare(
-      "SELECT token_hash, user_id, expires_at FROM sessions",
+      "SELECT token_hash, user_id, stay_logged_in, expires_at FROM sessions",
     ).first<SessionRow>();
     assert(sessionRow, "Missing session row");
     assert(
@@ -657,6 +776,7 @@ async function main(): Promise<void> {
       sessionRow.expires_at > nowIso(),
       "Session expiry is not in the future",
     );
+    assert(sessionRow.stay_logged_in === 0, "Default session requested a long lifetime");
 
     const userRow = await env.DB.prepare(
       "SELECT google_sub, email, timezone FROM users WHERE id = ?",
@@ -843,7 +963,7 @@ async function main(): Promise<void> {
     );
     sensitiveValues.push(secondBrowserToken);
     const secondFlow = await env.DB.prepare(
-      "SELECT state_hash, browser_hash, nonce, code_verifier, expires_at FROM oauth_flow_states WHERE state_hash = ?",
+      "SELECT state_hash, browser_hash, nonce, code_verifier, stay_logged_in, expires_at FROM oauth_flow_states WHERE state_hash = ?",
     )
       .bind(await sha256Hex(secondState))
       .first<FlowRow>();
@@ -969,7 +1089,7 @@ async function main(): Promise<void> {
     );
     sensitiveValues.push(statusBrowserToken);
     const statusFlow = await env.DB.prepare(
-      "SELECT state_hash, browser_hash, nonce, code_verifier, expires_at FROM oauth_flow_states WHERE state_hash = ?",
+      "SELECT state_hash, browser_hash, nonce, code_verifier, stay_logged_in, expires_at FROM oauth_flow_states WHERE state_hash = ?",
     )
       .bind(await sha256Hex(statusState))
       .first<FlowRow>();
@@ -1060,7 +1180,7 @@ async function main(): Promise<void> {
       "Invalid session logout body mismatch",
     );
 
-    response = await request("/auth/google");
+    response = await request("/auth/google?stayLoggedIn=false");
     assert(response.status === 200, "Re-authentication start status mismatch");
     const reauthStartBody = (await response.json()) as JsonBody;
     const reauthAuthorizationUrl = reauthStartBody.data?.authorizationUrl;
@@ -1076,9 +1196,10 @@ async function main(): Promise<void> {
     );
     sensitiveValues.push(reauthBrowserToken);
     const reauthFlow = await env.DB.prepare(
-      "SELECT code_verifier FROM oauth_flow_states",
-    ).first<{ code_verifier: string }>();
+      "SELECT code_verifier, stay_logged_in FROM oauth_flow_states",
+    ).first<{ code_verifier: string; stay_logged_in: number }>();
     assert(reauthFlow, "Missing re-authentication flow");
+    assert(reauthFlow.stay_logged_in === 0, "Explicit false requested a long flow");
     sensitiveValues.push(reauthFlow.code_verifier);
 
     const reauthNowSeconds = Math.floor(Date.now() / 1000);
@@ -1114,6 +1235,15 @@ async function main(): Promise<void> {
     expectEqual(await count("users"), 1, "Re-authentication user count mismatch");
     expectEqual(await count("sessions"), 1, "Re-authentication session count mismatch");
     expectEqual(await count("oauth_flow_states"), 0, "Re-authentication left an OAuth flow");
+    const reauthSessionRow = await env.DB.prepare(
+      "SELECT stay_logged_in FROM sessions WHERE token_hash = ?",
+    )
+      .bind(await sha256Hex(reauthSessionToken))
+      .first<{ stay_logged_in: number }>();
+    assert(
+      reauthSessionRow?.stay_logged_in === 0,
+      "Explicit false requested a long session",
+    );
 
     response = await request("/auth/me", {
       headers: { Cookie: `${SESSION_COOKIE_NAME}=${reauthSessionToken}` },
@@ -1174,6 +1304,122 @@ async function main(): Promise<void> {
     expectEqual(await count("sessions"), 1, "Known callback error created a session");
     expectEqual(await count("oauth_flow_states"), 0, "Known callback error left a flow");
 
+    response = await request("/auth/google?stayLoggedIn=true");
+    assert(response.status === 200, "Stay-logged-in start status mismatch");
+    const stayStartBody = (await response.json()) as JsonBody;
+    const stayAuthorizationUrl = stayStartBody.data?.authorizationUrl;
+    assert(stayAuthorizationUrl, "Missing stay-logged-in authorization URL");
+    const stayAuthorization = new URL(stayAuthorizationUrl);
+    const stayState = stayAuthorization.searchParams.get("state");
+    const stayNonce = stayAuthorization.searchParams.get("nonce");
+    assert(stayState, "Missing stay-logged-in state");
+    assert(stayNonce, "Missing stay-logged-in nonce");
+    assert(
+      !stayAuthorization.searchParams.has("stayLoggedIn"),
+      "Stay-logged-in choice leaked into Google authorization URL",
+    );
+    const stayBrowserToken = cookieValue(
+      response.headers.getSetCookie(),
+      OAUTH_BROWSER_COOKIE_NAME,
+    );
+    sensitiveValues.push(stayBrowserToken);
+    const stayFlow = await env.DB.prepare(
+      "SELECT code_verifier, stay_logged_in FROM oauth_flow_states WHERE state_hash = ?",
+    )
+      .bind(await sha256Hex(stayState))
+      .first<{ code_verifier: string; stay_logged_in: number }>();
+    assert(stayFlow, "Missing stay-logged-in flow");
+    assert(stayFlow.stay_logged_in === 1, "Stay-logged-in flow flag mismatch");
+    sensitiveValues.push(stayFlow.code_verifier);
+
+    const stayNowSeconds = Math.floor(Date.now() / 1000);
+    currentIdToken = await makeIdToken(privateKey, {
+      iss: GOOGLE_ENDPOINTS.issuer,
+      aud: "test-client-id",
+      sub: "google-user-1",
+      email: "reauth@example.test",
+      email_verified: true,
+      exp: stayNowSeconds + 3600,
+      iat: stayNowSeconds,
+      nonce: stayNonce,
+    });
+    sensitiveValues.push(currentIdToken);
+
+    const stayCallbackStartedAt = Date.now();
+    response = await request(
+      `/auth/google/callback?code=stay-logged-in-code&state=${encodeURIComponent(stayState)}`,
+      {
+        headers: {
+          Cookie: `${OAUTH_BROWSER_COOKIE_NAME}=${stayBrowserToken}`,
+        },
+      },
+    );
+    const stayCallbackFinishedAt = Date.now();
+    assertCallbackRedirect(response, "/auth/callback", "Stay-logged-in callback");
+    const stayCallbackCookies = response.headers.getSetCookie();
+    const staySessionToken = cookieValue(
+      stayCallbackCookies,
+      SESSION_COOKIE_NAME,
+    );
+    sensitiveValues.push(staySessionToken);
+    assert(
+      stayCallbackCookies.some(
+        (cookie) =>
+          cookie.startsWith(`${SESSION_COOKIE_NAME}=`) &&
+          cookie.includes("HttpOnly") &&
+          cookie.includes("SameSite=Lax") &&
+          cookie.includes("; Path=/;") &&
+          cookie.includes("; Max-Age=2592000;"),
+      ),
+      "Stay-logged-in cookie attributes mismatch",
+    );
+    assert(
+      stayCallbackCookies.some(
+        (cookie) =>
+          cookie.startsWith(`${OAUTH_BROWSER_COOKIE_NAME}=`) &&
+          cookie.includes("; Max-Age=0;"),
+      ),
+      "Stay-logged-in callback did not expire browser cookie",
+    );
+
+    const staySessionRow = await env.DB.prepare(
+      "SELECT stay_logged_in, expires_at FROM sessions WHERE token_hash = ?",
+    )
+      .bind(await sha256Hex(staySessionToken))
+      .first<{ stay_logged_in: number; expires_at: string }>();
+    assert(staySessionRow, "Missing stay-logged-in session row");
+    assert(
+      staySessionRow.stay_logged_in === 1,
+      "Stay-logged-in session flag mismatch",
+    );
+    const stayExpiryEpoch = Date.parse(staySessionRow.expires_at);
+    assert(
+      Number.isFinite(stayExpiryEpoch) &&
+        stayExpiryEpoch >= stayCallbackStartedAt + STAY_LOGGED_IN_TTL_MS &&
+        stayExpiryEpoch <= stayCallbackFinishedAt + STAY_LOGGED_IN_TTL_MS,
+      "Stay-logged-in session expiry mismatch",
+    );
+
+    response = await request("/auth/logout", {
+      method: "POST",
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${staySessionToken}` },
+    });
+    assert(response.status === 200, "Stay-logged-in logout status mismatch");
+    assert(
+      response.headers.getSetCookie().some(
+        (cookie) =>
+          cookie.startsWith(`${SESSION_COOKIE_NAME}=`) &&
+          cookie.includes("; Max-Age=0;"),
+      ),
+      "Stay-logged-in logout did not expire cookie",
+    );
+    expectEqual(await count("sessions"), 1, "Stay-logged-in logout removed standard session");
+    expectEqual(await count("oauth_flow_states"), 0, "Stay-logged-in left an OAuth flow");
+    response = await request("/auth/me", {
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${reauthSessionToken}` },
+    });
+    assert(response.status === 200, "Stay-logged-in logout revoked standard session");
+
     response = await request("/docs/openapi.json");
     assert(response.status === 200, "OpenAPI status mismatch");
     const document = (await response.json()) as JsonBody;
@@ -1199,7 +1445,17 @@ async function main(): Promise<void> {
     const logoutOperation = (
       document.paths?.["/auth/logout"] as Operation | undefined
     )?.post;
-    assertJsonResponses(startOperation, ["200", "500"], "Start docs");
+    assertJsonResponses(startOperation, ["200", "400", "500"], "Start docs");
+    const stayLoggedInParameter = startOperation?.parameters?.find(
+      (parameter) => parameter.name === "stayLoggedIn",
+    );
+    assert(
+      stayLoggedInParameter?.in === "query" &&
+        stayLoggedInParameter.required === false &&
+        stayLoggedInParameter.schema?.type === "boolean" &&
+        stayLoggedInParameter.schema.default === false,
+      "Start docs stayLoggedIn parameter mismatch",
+    );
     assertJsonResponses(callbackOperation, ["500"], "Callback docs");
     const callbackRedirect = callbackOperation?.responses?.["303"];
     assert(callbackRedirect, "Callback docs missing 303 response");

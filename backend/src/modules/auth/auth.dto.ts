@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { timezoneSchema } from "../../libs/timezone.lib";
 
+export const startGoogleQuerySchema = z.object({
+  stayLoggedIn: z.enum(["true", "false"]).optional(),
+});
+
 export const callbackQuerySchema = z.object({
   code: z.string().min(1),
   state: z.string().min(1),

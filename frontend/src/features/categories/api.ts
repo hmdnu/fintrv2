@@ -37,7 +37,7 @@ export type CreateMerchantRuleInput = CreateMerchantRuleBody;
 export type UpdateMerchantRuleInput = UpdateMerchantRuleBody;
 
 export const categoriesKeys = {
-  list: ["categories", "list"] as const,
+  list: (search = "") => ["categories", "list", search.trim()] as const,
 };
 
 export const merchantRulesKeys = {
@@ -45,8 +45,16 @@ export const merchantRulesKeys = {
     ["merchant-rules", "list", categoryId] as const,
 };
 
-export async function fetchCategories(): Promise<readonly Category[]> {
-  const data = await apiFetch<{ categories: Category[] }>("/categories");
+export async function fetchCategories(
+  search = "",
+): Promise<readonly Category[]> {
+  const normalizedSearch = search.trim();
+  const query = new URLSearchParams();
+  if (normalizedSearch) query.set("search", normalizedSearch);
+  const suffix = query.size > 0 ? `?${query.toString()}` : "";
+  const data = await apiFetch<{ categories: Category[] }>(
+    `/categories${suffix}`,
+  );
   return data.categories;
 }
 
@@ -78,10 +86,11 @@ export async function deleteCategory(id: string): Promise<void> {
   await apiFetch<null>(`/categories/${id}`, { method: "DELETE" });
 }
 
-export function categoriesQueryOptions() {
+export function categoriesQueryOptions(search = "") {
+  const normalizedSearch = search.trim();
   return queryOptions({
-    queryKey: categoriesKeys.list,
-    queryFn: fetchCategories,
+    queryKey: categoriesKeys.list(normalizedSearch),
+    queryFn: () => fetchCategories(normalizedSearch),
   });
 }
 

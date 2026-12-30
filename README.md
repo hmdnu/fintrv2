@@ -197,8 +197,10 @@ cd frontend
 bun run build
 
 cd ../backend
-bun run deploy
+bun run deploy -- --tag "vX.Y.Z"
 ```
+
+Replace `vX.Y.Z` with the version in both package manifests.
 
 **Database migrations are separate from deployment.** Review them and back up remote data before running:
 
@@ -211,11 +213,12 @@ That command targets the remote D1 database. It does not run automatically durin
 
 ## CI/CD
 
-The workflow in `.github/workflows/ci-cd.yml` runs on pull requests, pushes to `main`, and manual dispatches.
+The workflow in `.github/workflows/ci-cd.yml` runs on pull requests, pushes to `main`, manual dispatches, and pushes of stable semantic-version tags.
 
-- **Verify:** installs both projects, runs frontend typecheck/lint/tests, backend typecheck, builds the frontend, runs backend integration scripts, and validates the Worker bundle.
-- **Deploy production:** runs after Verify for pushes to `main` and manual dispatches. It uses the `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` GitHub Actions secrets.
-- **Approval:** the `production` GitHub environment currently has no required reviewers. Add reviewers in GitHub repository settings if manual release approval is wanted again.
+- **Verify:** installs both projects, runs frontend typecheck/lint/tests, backend typecheck, builds the frontend, runs backend integration scripts, and validates the Worker bundle. Tag runs also validate the release tag before building.
+- **Deploy production:** runs only for pushed semantic-version tags after Verify. It revalidates the tag, builds the frontend, and passes the tag to `wrangler deploy --tag`. Pushes to `main` and manual dispatches do not deploy. It uses the `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` GitHub Actions secrets.
+- **Release tags:** bump both package manifests to the same `MAJOR.MINOR.PATCH`, commit the change, and push a tag such as `v0.1.0`. `bun run verify:release` requires the tag and both manifest versions to match exactly.
+- **Approval:** the workflow uses the `production` GitHub environment. Configure required reviewers in GitHub repository settings when manual release approval is wanted.
 - **Migrations:** not part of the workflow. Run and review them separately.
 
 ## Security and privacy

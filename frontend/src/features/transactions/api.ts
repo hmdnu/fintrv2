@@ -44,13 +44,27 @@ export type FetchTransactionsParams = {
   readonly offset: number;
   readonly month?: string;
   readonly date?: string;
+  readonly search?: string;
 };
 
 export const TRANSACTION_PAGE_SIZE = 20;
 
 export const transactionsKeys = {
-  page: (timezone: string, month: string | null, date: string | null) =>
-    ["transactions", "list", "page", timezone, month, date] as const,
+  page: (
+    timezone: string,
+    month: string | null,
+    date: string | null,
+    search = "",
+  ) =>
+    [
+      "transactions",
+      "list",
+      "page",
+      timezone,
+      month,
+      date,
+      search.trim(),
+    ] as const,
 };
 
 export function isDeletableTransaction(
@@ -80,6 +94,8 @@ export async function fetchTransactions(
   search.set("offset", String(params.offset));
   if (params.month !== undefined) search.set("month", params.month);
   if (params.date !== undefined) search.set("date", params.date);
+  const normalizedSearch = params.search?.trim() ?? "";
+  if (normalizedSearch) search.set("search", normalizedSearch);
 
   const data = await apiFetch<{
     transactions: Transaction[];

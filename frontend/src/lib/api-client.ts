@@ -97,7 +97,7 @@ function dispatchUnauthorized(
   ) {
     return;
   }
-  window.dispatchEvent(new Event("fintr:unauthorized"));
+  window.dispatchEvent(new Event("kas:unauthorized"));
 }
 
 function resolveApiUrl(path: string): string {

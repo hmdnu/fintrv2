@@ -362,18 +362,21 @@ describe("AppShell", () => {
 
     await screen.findByText("Dashboard route");
     const sidebar = screen.getByRole("complementary");
-    const group = within(sidebar).getByRole("radiogroup", { name: "Theme" });
+    const themeTrigger = within(sidebar).getByRole("button", {
+      name: /^Theme:/,
+    });
     const account = within(sidebar).getByRole("button", {
       name: "Account menu",
     });
 
-    expect(group.parentElement?.parentElement).toBe(account.parentElement);
+    expect(themeTrigger.parentElement?.parentElement).toBe(account.parentElement);
     expect(
-      group.compareDocumentPosition(account) &
+      themeTrigger.compareDocumentPosition(account) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
 
-    await user.click(within(group).getByRole("radio", { name: "Dark" }));
+    await user.click(themeTrigger);
+    await user.click(await screen.findByRole("menuitemradio", { name: "Dark" }));
     expect(document.documentElement).toHaveClass("dark");
   });
 
@@ -389,14 +392,17 @@ describe("AppShell", () => {
     const navigation = within(dialog).getByRole("navigation", {
       name: "More navigation",
     });
-    const group = within(dialog).getByRole("radiogroup", { name: "Theme" });
+    const themeTrigger = within(dialog).getByRole("button", {
+      name: /^Theme:/,
+    });
 
     expect(
-      group.compareDocumentPosition(navigation) &
+      themeTrigger.compareDocumentPosition(navigation) &
         Node.DOCUMENT_POSITION_PRECEDING,
     ).toBeTruthy();
 
-    await user.click(within(group).getByRole("radio", { name: "Dark" }));
+    await user.click(themeTrigger);
+    await user.click(await screen.findByRole("menuitemradio", { name: "Dark" }));
     expect(document.documentElement).toHaveClass("dark");
   });
 });

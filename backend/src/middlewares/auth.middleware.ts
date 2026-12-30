@@ -26,7 +26,7 @@ export function createAuthMiddleware(
 
     c.set("user", session.user);
     if (session.renewed) {
-      setSessionCookie(c, token);
+      setSessionCookie(c, token, { stayLoggedIn: session.stayLoggedIn });
     }
     await next();
   };

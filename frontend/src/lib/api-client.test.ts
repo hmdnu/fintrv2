@@ -57,7 +57,7 @@ describe("apiFetch", () => {
   it("follows the 401 skip and redirect-event rule", async () => {
     const listener = vi.fn();
     const controller = new AbortController();
-    window.addEventListener("fintr:unauthorized", listener, {
+    window.addEventListener("kas:unauthorized", listener, {
       signal: controller.signal,
     });
     vi.stubGlobal(
@@ -127,7 +127,7 @@ describe("apiFetch", () => {
   it("keeps Gmail credential 401 responses out of the global logout", async () => {
     const listener = vi.fn();
     const controller = new AbortController();
-    window.addEventListener("fintr:unauthorized", listener, {
+    window.addEventListener("kas:unauthorized", listener, {
       signal: controller.signal,
     });
     vi.stubGlobal(
@@ -160,7 +160,7 @@ describe("apiFetch", () => {
   it("redirects malformed 401 JSON and envelopes", async () => {
     const listener = vi.fn();
     const controller = new AbortController();
-    window.addEventListener("fintr:unauthorized", listener, {
+    window.addEventListener("kas:unauthorized", listener, {
       signal: controller.signal,
     });
     const fetchMock = vi
