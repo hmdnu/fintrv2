@@ -46,7 +46,7 @@ Run from `backend/`.
 | Install dependencies | `bun install` |
 | Run local Worker | `bun run dev --port 8787` |
 | Typecheck | `bun run typecheck` |
-| Validate a release tag | `GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v1.0.0 bun run verify:release` |
+| Validate a release tag | `GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v1.1.0 bun run verify:release` |
 | Generate a migration | `bun run db:generate` |
 | Apply local migrations | `bun run db:migrate:local` |
 | Apply remote migrations | `bun run db:migrate:remote` |
@@ -121,7 +121,7 @@ No build, test, lint, or format script exists. Typecheck uses `tsc --noEmit`. Ru
 - For mixed releases, choose the highest impact: MAJOR over MINOR over PATCH. Record the reason for the selected bump in the release commit or release notes.
 - If backward compatibility is unclear, inspect callers, schemas, and generated contracts. Ask the user when the evidence is insufficient instead of guessing silently.
 - Put the bump in a dedicated release commit before the matching tag. Never reuse or move an existing release tag.
-- **Tag deployment:** Git release tags use `v` followed by the SemVer (for example `v1.0.0`). CI deploys only pushed tags that pass `bun run verify:release`; pushes to `main` and manual dispatches verify without deploying. The workflow passes the validated tag to `wrangler deploy --tag`.
+- **Tag deployment:** Git release tags use `v` followed by the SemVer (for example `v1.1.0`). CI deploys only pushed tags that pass `bun run verify:release`; pushes to `main` and manual dispatches verify without deploying. The workflow passes the validated tag to `wrangler deploy --tag`.
 - Keep D1 migrations independent and append-only (`NNNN_slug.sql` plus `database/migrations/meta/_journal.json`). Never edit or rename an applied migration; generate and review a new migration, then apply local and remote migrations separately.
 - Keep parser versions independent. Follow `docs/parser-plugins.md` (“Versions, replay, and deduplication”): bump a parser's `version` whenever parsing logic changes so replay selects the appropriate raw events.
 - For every API response or schema change, update the relevant `src/docs/*.docs.ts` and regenerate frontend types. Additive health fields are backward-compatible; breaking request or response changes require a major release.
@@ -136,6 +136,6 @@ With the local Worker running on port 8787:
 |---|---|
 | `bun run typecheck` | Exit code 0. |
 | `bun test/deployment.integration.ts` | API, asset, and SPA routing checks pass. |
-| `curl -fsS http://127.0.0.1:8787/` | `{"code":200,"message":"Service is healthy","data":{"name":"kasv2-backend","status":"ok","version":"1.0.0"}}` |
+| `curl -fsS http://127.0.0.1:8787/` | `{"code":200,"message":"Service is healthy","data":{"name":"kasv2-backend","status":"ok","version":"1.1.0"}}` |
 | `curl -fsS -H 'Accept: text/html' http://127.0.0.1:8787/` | Frontend `index.html`. |
 | `curl -fsS http://127.0.0.1:8787/docs/openapi.json` | OpenAPI 3.1 JSON containing `/` and `/auth/google`. |
