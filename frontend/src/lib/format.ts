@@ -6,6 +6,13 @@ const idrFormatter = new Intl.NumberFormat("id-ID", {
   maximumFractionDigits: 0,
 });
 
+const compactIDRFormatter = new Intl.NumberFormat("id-ID", {
+  style: "currency",
+  currency: "IDR",
+  notation: "compact",
+  maximumFractionDigits: 1,
+});
+
 const dateOptions: Intl.DateTimeFormatOptions = {
   day: "2-digit",
   month: "short",
@@ -14,6 +21,10 @@ const dateOptions: Intl.DateTimeFormatOptions = {
 
 export function formatIDR(amount: number): string {
   return idrFormatter.format(amount);
+}
+
+export function formatCompactIDR(amount: number): string {
+  return compactIDRFormatter.format(amount).replace(/[\u00a0\u202f]/g, " ");
 }
 
 export function formatCurrency(amount: number, currency: string): string {

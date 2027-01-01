@@ -23,6 +23,8 @@ const ACCOUNTS: GmailAccount[] = [
     status: "ok",
     lastAttemptAt: "2026-12-20T03:04:00Z",
     lastSuccessfulSyncAt: "2026-12-20T03:05:00Z",
+    activeImportedTransactionCount: 12,
+    failedMessageCount: 1,
     createdAt: "2026-12-01T00:00:00Z",
     updatedAt: "2026-12-20T03:05:00Z",
   },
@@ -32,6 +34,8 @@ const ACCOUNTS: GmailAccount[] = [
     status: "syncing",
     lastAttemptAt: "2026-12-21T03:04:00Z",
     lastSuccessfulSyncAt: null,
+    activeImportedTransactionCount: 0,
+    failedMessageCount: 0,
     createdAt: "2026-12-01T00:00:00Z",
     updatedAt: "2026-12-21T03:04:00Z",
   },
@@ -41,6 +45,8 @@ const ACCOUNTS: GmailAccount[] = [
     status: "error",
     lastAttemptAt: null,
     lastSuccessfulSyncAt: null,
+    activeImportedTransactionCount: 3,
+    failedMessageCount: 2,
     createdAt: "2026-12-01T00:00:00Z",
     updatedAt: "2026-12-01T00:00:00Z",
   },
@@ -109,7 +115,7 @@ describe("GmailAccounts", () => {
 
     expect(await screen.findByText("primary@gmail.com")).toBeVisible();
     expect(screen.getByTestId("gmail-status-gmail-ok")).toHaveTextContent(
-      "Connected",
+      "Credential saved",
     );
     expect(screen.getByTestId("gmail-status-gmail-syncing")).toHaveTextContent(
       "Syncing",
@@ -135,18 +141,53 @@ describe("GmailAccounts", () => {
       screen.getByText("Last attempt: No sync attempts yet"),
     ).toBeVisible();
     expect(
-      screen.getByText(/Connected means the credential is saved/),
+      screen.getByText(/A saved credential does not prove a sync/),
     ).toBeVisible();
+    expect(
+      screen.getByText("Checks Gmail automatically every minute"),
+    ).toBeVisible();
+    expect(screen.getByTestId("gmail-counts-gmail-ok")).toHaveTextContent(
+      "For this address 12 active imported · 1 failed messages (all time)",
+    );
+    expect(
+      screen.getByTestId("gmail-counts-gmail-syncing"),
+    ).toHaveTextContent(
+      "For this address 0 active imported · 0 failed messages (all time)",
+    );
+  });
+
+  it("keeps header copy full width and puts actions in a content row", async () => {
+    stubFetch(() => accountsResponse());
+    renderCard();
+    await screen.findByText("primary@gmail.com");
+
+    const header = screen
+      .getByText(/A saved credential does not prove a sync/)
+      .closest('[data-slot="card-header"]');
+    expect(header).not.toBeNull();
+    expect(
+      document.querySelector('[data-slot="card-action"]'),
+    ).toBeNull();
+    expect(
+      (header as HTMLElement).querySelector("button"),
+    ).toBeNull();
+
+    const toolbar = screen.getByRole("button", { name: "Check status" })
+      .parentElement;
+    expect(toolbar).toHaveClass("flex", "flex-wrap", "gap-2", "md:justify-end");
+    expect(
+      toolbar?.querySelector("button")?.className,
+    ).toContain("h-11");
   });
 
   it("refreshes the status by invalidating every affected query", async () => {
-    stubFetch(() => accountsResponse());
+    const fetchMock = stubFetch(() => accountsResponse());
     const user = userEvent.setup();
     const queryClient = renderCard();
     await screen.findByText("primary@gmail.com");
     const invalidate = vi.spyOn(queryClient, "invalidateQueries");
 
-    await user.click(screen.getByRole("button", { name: "Refresh status" }));
+    await user.click(screen.getByRole("button", { name: "Check status" }));
 
     await waitFor(() =>
       expect(invalidatedKeys(invalidate)).toEqual(
@@ -157,6 +198,12 @@ describe("GmailAccounts", () => {
         ),
       ),
     );
+    expect(
+      fetchMock.mock.calls.every(
+        ([, init]) =>
+          ((init as RequestInit | undefined)?.method ?? "GET") === "GET",
+      ),
+    ).toBe(true);
   });
 
   it("disconnects only after confirmation", async () => {
@@ -237,6 +284,11 @@ describe("GmailAccounts", () => {
     expect(await screen.findByText("No Gmail accounts yet")).toBeVisible();
     expect(
       screen.getByRole("button", { name: "Connect Gmail account" }),
+    ).toBeVisible();
+    expect(
+      screen.getByText(
+        "Connect Gmail to import transactions automatically.",
+      ),
     ).toBeVisible();
   });
 });

@@ -4,7 +4,7 @@ import {
   SESSION_COOKIE_NAME,
   SESSION_TTL_SECONDS,
   STAY_LOGGED_IN_TTL_SECONDS,
-} from "../constants/auth.constants";
+} from "../constants";
 import type { AppEnv } from "../types/app-env.types";
 
 export function setSessionCookie(

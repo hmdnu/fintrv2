@@ -1,7 +1,9 @@
 import { Suspense, lazy, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate, useSearch } from "@tanstack/react-router";
 import { Plus, RefreshCw } from "lucide-react";
 import { RoutePending } from "@/app/route-state";
+import { PageHeader } from "@/components/shared/page-header";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -14,6 +16,7 @@ import { currentUserQueryOptions } from "@/features/auth/api";
 import { TransactionForm } from "@/features/transactions/components/transaction-form";
 import { cn } from "@/lib/utils";
 import type { CashflowPeriod } from "../api";
+import { GmailImportSummary } from "./gmail-import-summary";
 import { RecentTransactions } from "./recent-transactions";
 import { SummaryCards } from "./summary-cards";
 
@@ -25,6 +28,7 @@ const REFRESH_QUERY_KEYS: readonly (readonly string[])[] = [
   ["reports"],
   ["transactions"],
   ["categories"],
+  ["gmail"],
 ];
 
 function ChartSkeleton() {
@@ -45,11 +49,26 @@ function ChartSkeleton() {
 
 export default function DashboardPage() {
   const queryClient = useQueryClient();
-  const [period, setPeriod] = useState<CashflowPeriod>("month");
+  const navigate = useNavigate();
+  const search = useSearch({ from: "/authenticated/" });
+  const period: CashflowPeriod = search.period ?? "month";
   const [formOpen, setFormOpen] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   const { data: user } = useQuery(currentUserQueryOptions());
+
+  const setPeriod = (nextPeriod: CashflowPeriod) => {
+    if (nextPeriod === period) return;
+
+    void navigate({
+      to: "/",
+      search: (previous) => ({
+        ...previous,
+        period: nextPeriod === "month" ? undefined : nextPeriod,
+      }),
+      replace: false,
+    });
+  };
 
   if (!user) return <RoutePending />;
 
@@ -70,37 +89,35 @@ export default function DashboardPage() {
 
   return (
     <div className="space-y-6">
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div className="space-y-1">
-          <h1 className="text-2xl font-semibold">Dashboard</h1>
-          <p className="text-sm text-muted-foreground">
-            Your money at a glance.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            className="h-11 lg:h-9"
-            disabled={isRefreshing}
-            onClick={() => {
-              void refresh();
-            }}
-          >
-            <RefreshCw
-              aria-hidden="true"
-              className={cn("size-4", isRefreshing && "animate-spin")}
-            />
-            {isRefreshing ? "Refreshing" : "Refresh"}
-          </Button>
-          <Button
-            className="h-11 lg:h-9"
-            onClick={() => setFormOpen(true)}
-          >
-            <Plus aria-hidden="true" className="size-4" />
-            Add transaction
-          </Button>
-        </div>
-      </header>
+      <PageHeader
+        title="Dashboard"
+        description="Income, spending, and imported activity in IDR."
+        actions={
+          <>
+            <Button
+              variant="outline"
+              className="h-11 lg:h-9"
+              disabled={isRefreshing}
+              onClick={() => {
+                void refresh();
+              }}
+            >
+              <RefreshCw
+                aria-hidden="true"
+                className={cn("size-4", isRefreshing && "animate-spin")}
+              />
+              {isRefreshing ? "Refreshing" : "Refresh"}
+            </Button>
+            <Button
+              className="h-11 lg:h-9"
+              onClick={() => setFormOpen(true)}
+            >
+              <Plus aria-hidden="true" className="size-4" />
+              Add transaction
+            </Button>
+          </>
+        }
+      />
 
       <SummaryCards
         timezone={timezone}
@@ -108,6 +125,8 @@ export default function DashboardPage() {
         onPeriodChange={setPeriod}
         onAddTransaction={() => setFormOpen(true)}
       />
+
+      <GmailImportSummary timezone={timezone} />
 
       <Suspense fallback={<ChartSkeleton />}>
         <SpendingCategoryChart

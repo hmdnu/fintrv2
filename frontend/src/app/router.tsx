@@ -11,6 +11,12 @@ import {
   RoutePending,
 } from "@/app/route-state";
 import { ProtectedLayout } from "@/features/auth/components/protected-layout";
+import {
+  validateAnalyticsSearch,
+  validateCategoriesSearch,
+  validateDashboardSearch,
+  validateTransactionsSearch,
+} from "@/app/filter-search";
 
 const rootRoute = createRootRoute({ component: Outlet });
 
@@ -47,6 +53,7 @@ const authenticatedRoute = createRoute({
 const dashboardRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: "/",
+  validateSearch: validateDashboardSearch,
   component: lazyRouteComponent(
     () => import("@/features/dashboard/components/dashboard-page"),
     "default",
@@ -56,6 +63,7 @@ const dashboardRoute = createRoute({
 const transactionsRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: "/transactions",
+  validateSearch: validateTransactionsSearch,
   component: lazyRouteComponent(
     () => import("@/features/transactions/components/transactions-page"),
     "default",
@@ -65,6 +73,7 @@ const transactionsRoute = createRoute({
 const categoriesRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: "/categories",
+  validateSearch: validateCategoriesSearch,
   component: lazyRouteComponent(
     () => import("@/features/categories/components/categories-page"),
     "default",
@@ -83,6 +92,7 @@ const incomeSchedulesRoute = createRoute({
 const analyticsRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: "/analytics",
+  validateSearch: validateAnalyticsSearch,
   component: lazyRouteComponent(
     () => import("@/features/analytics/components/analytics-page"),
     "default",

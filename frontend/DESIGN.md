@@ -14,10 +14,10 @@ The frontend uses React, TypeScript, Vite, Tailwind CSS, TanStack Router, TanSta
 | --- | --- | --- |
 | `/login` | Public | Google SSO sign-in, optional persistent session, inline error and retry |
 | `/auth/callback` | Public | OAuth callback status and redirect handling |
-| `/` | Authenticated | Dashboard summary, spending chart, and recent transactions |
-| `/transactions` | Authenticated | Date/search filters and the transaction collection |
-| `/categories` | Authenticated | Category search, category table, and merchant rules |
-| `/income-schedules` | Authenticated | Scheduled income list and schedule form |
+| `/` | Authenticated | Dashboard summary, Gmail import evidence, spending chart, and recent transactions |
+| `/transactions` | Authenticated | URL-backed date/search filters and the transaction collection |
+| `/categories` | Authenticated | Category search, responsive category rows, and merchant rules |
+| `/income-schedules` | Authenticated | Scheduled income list with next/missed occurrence metadata and schedule form |
 | `/analytics` | Authenticated | Date range, totals, trend charts, and category breakdown |
 | `/settings` | Authenticated | Profile, timezone, starter balance, and Gmail accounts |
 
@@ -69,7 +69,7 @@ Tailwind responsive prefixes define the layout changes. The `md` breakpoint is t
 - Desktop uses a fixed left sidebar and a centered main content area with a maximum width of `1280px`.
 - Mobile uses a sticky header, bottom primary navigation, and a More sheet for secondary navigation and account controls.
 - Grids collapse from multiple columns to one column on narrow screens.
-- Transaction rows change from a desktop table to mobile cards. The category table retains its columns and uses a minimum width with horizontal scrolling on small screens.
+- Transaction and category rows change from desktop tables to mobile cards. Category actions stay visible without horizontal scrolling.
 - Forms use the existing responsive Dialog/Sheet pattern: a centered dialog on larger screens and a sheet on small screens.
 
 ## Application shell
@@ -85,9 +85,8 @@ The `w-60` sidebar contains the KAS brand, main navigation, theme control, and a
 - Categories
 - Scheduled income
 - Analytics
-- Settings
 
-The active destination is visually distinguished. The account area shows the signed-in email and a Logout action with a pending label while the request is running.
+Settings is available from the account menu. The active destination uses a full border and sidebar accent rather than a side-tab marker. The account menu shows the signed-in email, app version, Settings, and a Logout action with a pending label while the request is running.
 
 ### Mobile
 
@@ -103,7 +102,7 @@ The sticky header keeps brand and account context visible. Bottom navigation exp
 
 ### Page headers and cards
 
-Pages use a clear title, a short description where helpful, and actions aligned with the header. Content is grouped into cards or sections rather than placed directly on the canvas. Dashboard and analytics widgets have their own titles, descriptions, and state handling.
+Pages use the shared `PageHeader` for a clear title, short description, and aligned actions. Content is grouped into cards or sections rather than placed directly on the canvas. `RowActions` provides consistent ghost edit/delete controls, and `WidgetError` provides a shared retry treatment. Dashboard and analytics widgets have their own titles, descriptions, and state handling.
 
 ### Buttons and badges
 
@@ -124,16 +123,16 @@ Destructive actions use `ConfirmDialog`. The confirmation explains the consequen
 - Use the existing skeleton patterns while initial data is loading.
 - Keep retryable request errors visible with a Retry or refetch action.
 - Distinguish an empty account from a filtered result with no matches.
-- Do not show stale rows or a false no-match message while a debounced search is waiting for its request.
+- Keep previous rows mounted with `aria-busy` and **Updating results…** while a debounced search or fetch is pending. Never show a false no-match message. On refresh failure, retain previous data with an inline error and Retry.
 - Use toast feedback for successful mutations and failures that also need immediate attention. Inline form errors remain beside their fields.
 
 ## Route designs
 
 ### `/login` and `/auth/callback`
 
-The login page is a centered, single-column card on the application background. It contains the KAS brand, a **Welcome back** heading, supporting copy, and a full-width **Continue with Google SSO** button. While redirecting, the button reads **Redirecting to Google…** and is disabled.
+The login page is a centered, single-column card on the application background. It contains the KAS brand, a **Welcome back** heading, supporting copy, and a full-width **Continue with Google** button. While redirecting, the button reads **Redirecting to Google…** and is disabled.
 
-**Stay logged in** is an unchecked-by-default checkbox beneath the sign-in action. It is disabled while authorization is pending. When selected, the OAuth request includes `stayLoggedIn=true`; when cleared, the request omits the option and retains the standard session behavior.
+**Stay logged in** is an unchecked-by-default checkbox beneath the sign-in action. Helper copy reads **Stay signed in on this device for 30 days.** The checkbox is disabled while authorization is pending. When selected, the OAuth request includes `stayLoggedIn=true`; when cleared, the request omits the option and retains the standard session behavior.
 
 Sign-in failures appear in an inline error container with a Retry action and also raise an error toast. A session-loading skeleton prevents the sign-in controls from flashing before the current-user check completes.
 
@@ -143,19 +142,20 @@ The callback page presents OAuth progress and failure states. Successful callbac
 
 The Dashboard header includes an **Add transaction** action. Its content is composed of:
 
-1. `SummaryCards` with a cash-flow period dropdown and cards for **Current balance**, **Income**, and **Spending**. Current balance is explicitly labeled IDR. Each card handles loading, request failure, and empty data independently.
-2. `SpendingCategoryChart` for the category breakdown, with its own loading and empty presentation.
-3. `RecentTransactions` for a compact view of latest activity and a path into the full transaction page.
+1. `SummaryCards` with the **Income & spending period** dropdown and cards for **Current balance**, **Income**, and **Spending**. Current balance is labeled **All-time IDR balance**. Each card handles loading, request failure, and empty data independently.
+2. `GmailImportSummary` with automatic-check timing, current-address import totals, failed-message totals, and the latest successful sync.
+3. `SpendingCategoryChart` for the independent current-month category breakdown, with its own loading and empty presentation.
+4. `RecentTransactions` for a compact view of latest activity and a path into the full transaction page.
 
-The period dropdown offers **All**, **Today**, **Week**, and **Month**, with **Month** as the default. **All** includes matching activity through now and excludes future-dated rows. The period control changes the summary query without changing the page's visual structure. Add transaction opens the shared transaction form.
+The period dropdown offers **All**, **Today**, **Week**, and **Month**, with **Month** as the default. **All** includes matching activity through now and excludes future-dated rows. The period control changes only the summary query; it does not alter the category chart or recent transactions. Gmail evidence uses all-time counts for currently connected addresses, labeled **For this address** or **For connected addresses**. It does not claim per-run imports or inherit counts after a mailbox change. Add transaction opens the shared transaction form.
 
 ### `/transactions`
 
 The page header contains **Add transaction**.
 
-- Filter bar: single-date and optional search controls. Search combines with Date using AND; View all clears both.
+- **Filter transactions** toolbar inside the results card: single-date and optional search controls, scope chips, **View all transactions**, and **Back to today** when applicable.
 
-Date initializes to the user's current local date. Search uses a 300 ms debounce and a 100-character limit. Back to today restores the current local date and clears search. Search is sent to the existing transaction list endpoint as the optional `search` query parameter. The transaction page's category lookup remains unfiltered so row category names stay available while search is active.
+Date defaults to the user's current local date. Search uses a 300 ms debounce and a 100-character limit. Search combines with Date using AND and is sent to the existing transaction list endpoint as the optional `search` query parameter. Filters are stored in the URL and restored on reload and back/forward navigation. **View all transactions** writes the intentional empty `date=` parameter and clears search. **Back to today** removes the date parameter, restores the current local date, and preserves search. The transaction page's category lookup remains unfiltered so row category names stay available while search is active.
 
 The shared transaction collection has two presentations:
 
@@ -164,19 +164,19 @@ The shared transaction collection has two presentations:
 
 Missing values use **No merchant** and **Uncategorized**. Amounts use the shared IDR formatter and signed income/expense presentation. Edit and delete controls follow the transaction eligibility rules rather than appearing indiscriminately for every origin.
 
-The collection supports **Load more** pagination. Empty states distinguish **No transactions yet** from **No transactions match**. The latter offers **Clear filters**; the former offers **Add transaction**. Request failures retain a retry path.
+The collection supports **Load more** pagination. Empty states distinguish **No transactions on <date>**, **No transactions match**, and **No transactions yet**. Onboarding with **Add transaction** appears only when both date and search filters are clear. Search empty states offer **Clear filters**, and date-only empty states offer **View all transactions**. Request failures retain a retry path.
 
-The transaction form uses a responsive Dialog/Sheet and includes **Kind**, **Amount**, **Category**, **Merchant**, and **Date and time**. Kind is a segmented control for income, expense, and transfer. Validation requires a positive whole IDR amount and a valid date/time. Submit copy reflects the operation and kind, such as **Save expense** or **Save income**.
+The transaction form uses a responsive Dialog/Sheet and includes **Kind**, **Amount**, **Category**, **Merchant**, and **Date and time**. Manual kind choices are income and expense; Gmail rows can also be transfers. Manual transfer creation remains prohibited. Category uses a searchable combobox with Arrow Up/Down, Home, End, Enter, and Escape support. Validation requires a positive whole IDR amount and a valid date/time. Submit copy reflects the operation and kind, such as **Save expense** or **Save income**.
 
 ### `/categories`
 
 The page header contains **Add category**.
 
-- Filter bar: optional search control. Search matches active category names and active merchant-rule text after a 300 ms debounce through the existing categories endpoint.
+- **Filter categories** toolbar inside the results card: optional search control. Search matches active category names and active merchant-rule text after a 300 ms debounce through the existing categories endpoint.
 
-The category table has **Category**, **Kind**, **Rules**, and **Actions** columns. It has a `min-w-[768px]` layout inside a horizontally scrollable container for narrow screens. Rows provide edit and delete icon actions with accessible names.
+Desktop renders a table with **Category**, **Kind**, **Rules**, and **Actions** columns. Mobile renders one card per category with name, kind, rule summary, applicable rule action, Edit, and Delete visible without horizontal scrolling. Income categories show **N/A** because merchant-rule matching applies to expenses only.
 
-The Rules cell collapses long rule lists and provides **+N more** / **Show less** controls with an accessible label. Expense categories can have merchant rules; income categories do not use merchant-rule matching. The category form and the separate merchant-rules dialog use the shared responsive overlay pattern.
+The desktop Rules cell collapses lists after three rules and provides **+N more** / **Show less** controls with an accessible label. Expense rows use **Add rules** for zero rules and **Manage rules (N)** otherwise. The category form and the separate merchant-rules dialog use the shared responsive overlay pattern.
 
 Category forms include name and kind. Expense category forms also support multiline merchant rules. Merchant text is trimmed, normalized case-insensitively, and deduplicated before submission. Rule validation appears inline.
 
@@ -184,7 +184,7 @@ Empty states distinguish **No categories yet** from **No categories match**. Fil
 
 ### `/income-schedules`
 
-The page header contains **Add schedule**. Scheduled income is presented in a card list. Each row shows the schedule description, a positive formatted IDR amount, schedule details, and edit/delete icon actions with accessible names and titles.
+The page header contains **Add schedule**. Scheduled income is presented in a card list. Each row shows the schedule description, a positive formatted IDR amount, schedule details, and edit/delete icon actions with accessible names and titles. Next payout reads **Due now**, **Next: <date and time>**, or **Next payout unavailable**. A positive missed count shows **N missed since last update** with a tooltip explaining the five-minute grace, the current schedule-update window, and that earlier-day history has no catch-up posting.
 
 The empty state reads **No schedules yet** and provides **Add schedule**. Deleting a schedule requires confirmation and explains that posted transactions keep their history.
 
@@ -198,7 +198,7 @@ The Analytics header explains that the report covers the selected range. Control
 - **Group by**, with Day, Week, and Month trend grouping.
 - **From** and **To** date inputs, shown only for **Custom range**. Custom preserves the current dates.
 
-Invalid or incomplete ranges disable report queries and show field-level errors. The range schema requires valid dates, a valid ordering, and a maximum range of 366 days.
+Invalid or incomplete ranges disable all report queries and show field-level errors without skeletons or report requests. Missing bounds name the required start/end input; invalid complete ranges read **Fix the dates to view this report**. The range schema requires valid dates, a valid ordering, and a maximum range of 366 days. Range and grouping state are stored in the URL and restored on reload and back/forward navigation.
 
 Report content is organized into:
 
@@ -206,22 +206,22 @@ Report content is organized into:
 - **Income trend by …** and **Spending trend by …** charts using the selected grouping.
 - A **Spending by category** breakdown.
 
-Widgets have skeleton loading states and explicit empty copy such as **No income in this range.** Charts include accessible names and tabular/text alternatives for their values.
+Widgets reserve skeletons for initial loading, keep previous reports mounted with **Updating results…** during fetches, and offer inline Retry after refresh failures. Placeholder chart titles follow the grouping of the displayed data until the next report arrives. Empty copy includes **No income in this range.** Multi-point trends show a compact IDR axis and no redundant legend; one-point trends show a labeled numeric summary. Charts include accessible names and tabular/text alternatives for their values.
 
 ### `/settings`
 
 Settings is a stacked card page rather than a tabbed settings interface.
 
-- **Profile** shows the signed-in email as read-only account information.
+- **Profile** shows the signed-in email as static account information with **Managed by Google sign-in** helper copy.
 - **Timezone** provides a searchable timezone combobox and **Save timezone**. The combobox debounces its search input and displays matching zones; a successful save shows a toast.
 - **Starter balance** edits the opening IDR balance before recorded transactions. It includes a formatted preview, validation, loading/error handling, and a save action with toast feedback.
 - **Gmail accounts** manages imported-email connections within the same page.
 
 #### Gmail accounts
 
-The Gmail card explains that **Connected** means a credential is saved; it does not mean email has already been imported. Header actions provide account connection and synchronization. The empty state reads **No Gmail accounts yet** and offers **Connect Gmail account**.
+The Gmail card explains that **Credential saved** does not prove a sync. It states **Checks Gmail automatically every minute** and provides **Check status**, which refreshes existing query data without claiming a manual sync. The empty state reads **No Gmail accounts yet**, offers **Connect Gmail account**, and explains **Connect Gmail to import transactions automatically.**
 
-Account rows show the Gmail address, connection/sync status, last attempt, and last successful sync. Available actions include sync and disconnect, with accessible names that include the account address. Disconnect requires confirmation.
+Account rows show the Gmail address, credential/sync status, last attempt, and last successful sync. **For this address** labels all-time active-import and failed-message counts for the current address. Available actions include Reconnect and Disconnect, with accessible names that include the account address. Disconnect requires confirmation. Counts are not per-run values and do not move to a new address after reconnecting with a different mailbox.
 
 The Connect/Reconnect Gmail account form uses a responsive Dialog/Sheet. It contains **Gmail address** (`type="email"`) and **App password** (`type="password"`), plus help text directing users to Google Account security settings. It explicitly says to use a Google app password, not the Google account password. Validation errors are inline, and submit copy changes between **Connect account** and **Reconnect account**.
 
@@ -244,8 +244,9 @@ The Connect/Reconnect Gmail account form uses a responsive Dialog/Sheet. It cont
 | --- | --- |
 | Theme tokens and global styles | `frontend/src/index.css` |
 | Initial theme script and document metadata | `frontend/index.html` |
-| Routes and authentication gate | `frontend/src/app/router.tsx`, `frontend/src/features/auth/components/protected-layout.tsx` |
+| Routes, authentication gate, and URL filter contracts | `frontend/src/app/router.tsx`, `frontend/src/app/filter-search.ts`, `frontend/src/features/auth/components/protected-layout.tsx` |
 | Desktop/mobile shell | `frontend/src/components/shared/app-shell.tsx` |
+| Shared page headers, row actions, and widget errors | `frontend/src/components/shared/page-header.tsx`, `frontend/src/components/shared/row-actions.tsx`, `frontend/src/components/shared/widget-error.tsx` |
 | Theme preference and selector | `frontend/src/components/shared/theme-provider.tsx`, `frontend/src/components/shared/theme-control.tsx` |
 | Toasts | `frontend/src/components/shared/app-toaster.tsx` |
 | Confirmation dialogs | `frontend/src/components/shared/confirm-dialog.tsx` |

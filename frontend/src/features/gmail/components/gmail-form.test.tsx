@@ -20,6 +20,8 @@ const ACCOUNT: GmailAccount = {
   status: "ok",
   lastAttemptAt: null,
   lastSuccessfulSyncAt: null,
+  activeImportedTransactionCount: 0,
+  failedMessageCount: 0,
   createdAt: "2026-12-01T00:00:00Z",
   updatedAt: "2026-12-01T00:00:00Z",
 };

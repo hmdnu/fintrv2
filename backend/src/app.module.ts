@@ -1,8 +1,7 @@
 import { Hono } from "hono";
 import { StatusCodes } from "http-status-codes";
 import { createDatabase } from "../database/client";
-import type { GoogleEndpoints } from "./constants/auth.constants";
-import { APP_VERSION } from "./constants/app.constants";
+import { APP_VERSION, type GoogleEndpoints } from "./constants";
 import { apiResponse } from "./libs/response.lib";
 import { AuthController } from "./modules/auth/auth.controller";
 import { AuthModule } from "./modules/auth/auth.module";

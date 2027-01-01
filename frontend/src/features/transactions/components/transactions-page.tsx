@@ -1,16 +1,27 @@
-import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Pencil, Plus, ReceiptText, Trash2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import {
+  keepPreviousData,
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useLocation, useNavigate, useRouter, useSearch } from "@tanstack/react-router";
+import { Plus, ReceiptText } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { RoutePending } from "@/app/route-state";
+import { validateTransactionsSearch } from "@/app/filter-search";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
+import { PageHeader } from "@/components/shared/page-header";
+import { RowActions } from "@/components/shared/row-actions";
+import { WidgetError } from "@/components/shared/widget-error";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ApiError } from "@/lib/api-client";
-import { currentLocalDate } from "@/lib/format";
+import { currentLocalDate, formatDateOnly } from "@/lib/format";
 import { currentUserQueryOptions } from "@/features/auth/api";
 import { categoriesQueryOptions } from "@/features/categories/api";
 import {
@@ -38,20 +49,26 @@ type TransactionsViewProps = {
   timezone: string;
 };
 
-function getDefaultFilters(timezone: string) {
-  const date = currentLocalDate(timezone);
-  return { date };
+function normalizeSearch(value: string): string {
+  return value.trim().slice(0, 100);
 }
 
 function TransactionsView({ timezone }: TransactionsViewProps) {
   const queryClient = useQueryClient();
-  const [filters, setFilters] = useState(() => getDefaultFilters(timezone));
-  const { date } = filters;
-  const [searchInput, setSearchInput] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
-  const normalizedSearch = debouncedSearch.trim().slice(0, 100);
-  const searchPending =
-    searchInput.trim().slice(0, 100) !== normalizedSearch;
+  const navigate = useNavigate();
+  const router = useRouter();
+  const filters = useSearch({ from: "/authenticated/transactions" });
+  const location = useLocation();
+  const rawDate = new URLSearchParams(location.searchStr).get("date");
+  const urlSearch = filters.search ?? "";
+  const normalizedSearch = normalizeSearch(urlSearch);
+  const today = currentLocalDate(timezone);
+  const date = filters.date ?? today;
+  const isToday = date === today;
+  const [searchInput, setSearchInput] = useState(urlSearch);
+  const committedSearch = useRef(urlSearch);
+  const debounceVersion = useRef(0);
+  const searchPending = normalizeSearch(searchInput) !== normalizedSearch;
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<EditableTransaction | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DeletableTransaction | null>(
@@ -61,11 +78,69 @@ function TransactionsView({ timezone }: TransactionsViewProps) {
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (
+      rawDate === null ||
+      validateTransactionsSearch({ date: rawDate }).date !== undefined
+    ) {
+      return;
+    }
+    void navigate({
+      to: "/transactions",
+      search: (previous) => ({
+        ...previous,
+        date: undefined,
+        search: previous.search === "" ? undefined : previous.search,
+      }),
+      replace: true,
+    });
+  }, [navigate, rawDate]);
+
+  useEffect(() => {
+    if (urlSearch === committedSearch.current) return;
+    committedSearch.current = urlSearch;
+    setSearchInput(urlSearch);
+  }, [urlSearch]);
+
+  useEffect(() => {
+    const unsubscribe = router.history.subscribe(
+      ({ location: nextLocation, action }) => {
+        if (
+          action.type !== "BACK" &&
+          action.type !== "FORWARD" &&
+          action.type !== "GO"
+        ) {
+          return;
+        }
+        debounceVersion.current += 1;
+        const nextSearch =
+          validateTransactionsSearch(
+            Object.fromEntries(new URLSearchParams(nextLocation.search)),
+          ).search ?? "";
+        committedSearch.current = nextSearch;
+        setSearchInput(nextSearch);
+      },
+    );
+    return unsubscribe;
+  }, [router]);
+
+  useEffect(() => {
+    const normalized = normalizeSearch(searchInput);
+    if (normalized === normalizedSearch) return;
+    const version = debounceVersion.current;
     const timeout = setTimeout(() => {
-      setDebouncedSearch(searchInput);
+      if (version !== debounceVersion.current) return;
+      committedSearch.current = normalized;
+      void navigate({
+        to: "/transactions",
+        search: (previous) => ({
+          ...previous,
+          search: normalized === "" ? undefined : normalized,
+        }),
+        replace: false,
+      });
     }, 300);
     return () => clearTimeout(timeout);
-  }, [searchInput]);
+  }, [navigate, normalizedSearch, searchInput]);
 
   const categoriesQuery = useQuery(categoriesQueryOptions());
   const categoryNames = new Map<string, string>();
@@ -88,20 +163,59 @@ function TransactionsView({ timezone }: TransactionsViewProps) {
         search: normalizedSearch,
       }),
     initialPageParam: 0,
+    placeholderData: keepPreviousData,
     getNextPageParam: (lastPage) =>
       lastPage.transactions.length === TRANSACTION_PAGE_SIZE
         ? lastPage.offset + TRANSACTION_PAGE_SIZE
         : undefined,
   });
 
-  const transactions =
-    transactionsQuery.data?.pages.flatMap((page) => page.transactions) ?? [];
-  const hasFilters = date !== "" || searchInput.trim() !== "";
+  const [lastLoadedData, setLastLoadedData] = useState(transactionsQuery.data);
+  if (
+    transactionsQuery.data !== undefined &&
+    !transactionsQuery.isPlaceholderData &&
+    transactionsQuery.data !== lastLoadedData
+  ) {
+    setLastLoadedData(transactionsQuery.data);
+  }
 
-  function clearFilters() {
-    setFilters({ date: "" });
+  const queryRows =
+    transactionsQuery.data?.pages.flatMap((page) => page.transactions) ?? [];
+  const transactions =
+    queryRows.length > 0
+      ? queryRows
+      : transactionsQuery.isError
+        ? (lastLoadedData?.pages.flatMap((page) => page.transactions) ?? [])
+        : queryRows;
+  const hasQueryData = transactionsQuery.data !== undefined;
+  const isUpdating =
+    searchPending ||
+    transactionsQuery.isPending ||
+    transactionsQuery.isPlaceholderData ||
+    transactionsQuery.isFetching;
+  const isAllDates = date === "";
+  const hasSearch = normalizedSearch !== "";
+
+  function viewAllTransactions() {
+    committedSearch.current = "";
     setSearchInput("");
-    setDebouncedSearch("");
+    void navigate({
+      to: "/transactions",
+      search: (previous) => ({
+        ...previous,
+        date: "",
+        search: undefined,
+      }),
+      replace: false,
+    });
+  }
+
+  function backToToday() {
+    void navigate({
+      to: "/transactions",
+      search: (previous) => ({ ...previous, date: undefined }),
+      replace: false,
+    });
   }
 
   function openCreate() {
@@ -146,33 +260,14 @@ function TransactionsView({ timezone }: TransactionsViewProps) {
   const renderActions = (transaction: Transaction) => {
     if (!isEditableTransaction(transaction)) return null;
     const actionTarget = transaction.merchant ?? `transaction ${transaction.id}`;
+    const deletable = isDeletableTransaction(transaction);
     return (
-      <div className="flex shrink-0 justify-end gap-1">
-        <Button
-          type="button"
-          variant="default"
-          size="icon"
-          className="size-11 md:size-8"
-          aria-label={`Edit ${actionTarget}`}
-          title={`Edit ${actionTarget}`}
-          onClick={() => openEdit(transaction)}
-        >
-          <Pencil aria-hidden="true" />
-        </Button>
-        {isDeletableTransaction(transaction) ? (
-          <Button
-            type="button"
-            variant="destructive"
-            size="icon"
-            className="size-11 md:size-8"
-            aria-label={`Delete ${actionTarget}`}
-            title={`Delete ${actionTarget}`}
-            onClick={() => openDelete(transaction)}
-          >
-            <Trash2 aria-hidden="true" />
-          </Button>
-        ) : null}
-      </div>
+      <RowActions
+        editLabel={`Edit ${actionTarget}`}
+        onEdit={() => openEdit(transaction)}
+        deleteLabel={deletable ? `Delete ${actionTarget}` : undefined}
+        onDelete={deletable ? () => openDelete(transaction) : undefined}
+      />
     );
   };
 
@@ -182,90 +277,106 @@ function TransactionsView({ timezone }: TransactionsViewProps) {
 
   return (
     <div className="space-y-6">
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div className="space-y-1">
-          <h1 className="text-2xl font-semibold">Transactions</h1>
-          <p className="text-sm text-muted-foreground">
-            Review, add, and edit transactions.
-          </p>
-        </div>
-        <Button className="h-11 lg:h-9" onClick={openCreate}>
-          <Plus aria-hidden="true" className="size-4" />
-          Add transaction
-        </Button>
-      </header>
-
-      <Card>
-        <CardContent className="flex flex-col gap-3 pt-6 sm:flex-row sm:items-end">
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="transactions-date">Date</Label>
-            <Input
-              id="transactions-date"
-              type="date"
-              className="min-h-11 md:min-h-0"
-              value={date}
-              onChange={(event) => {
-                const value = event.target.value;
-                setFilters({ date: value });
-              }}
-            />
-          </div>
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="transactions-search">Search transactions</Label>
-            <Input
-              id="transactions-search"
-              type="search"
-              maxLength={100}
-              className="min-h-11 md:min-h-0"
-              value={searchInput}
-              onChange={(event) => setSearchInput(event.target.value)}
-            />
-          </div>
-          <Button
-            type="button"
-            variant="outline"
-            className="min-h-11 md:min-h-0"
-            onClick={() => {
-              if (hasFilters) {
-                clearFilters();
-              } else {
-                setFilters(getDefaultFilters(timezone));
-                setSearchInput("");
-                setDebouncedSearch("");
-              }
-            }}
-          >
-            {hasFilters ? "View all transactions" : "Back to today"}
+      <PageHeader
+        title="Transactions"
+        description="Review, add, and edit account activity."
+        actions={
+          <Button className="h-11 lg:h-9" onClick={openCreate}>
+            <Plus aria-hidden="true" className="size-4" />
+            Add transaction
           </Button>
-        </CardContent>
-      </Card>
+        }
+      />
 
       <Card>
-        <CardContent className="pt-6">
-          {searchPending || transactionsQuery.isPending ? (
+        <CardHeader className="gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle role="heading" aria-level={2}>
+              Filter transactions
+            </CardTitle>
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="outline">
+                {isAllDates ? "All dates" : `Showing ${formatDateOnly(date)}`}
+              </Badge>
+              {hasSearch ? (
+                <Badge variant="outline">Search: {normalizedSearch}</Badge>
+              ) : null}
+            </div>
+          </div>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="transactions-date">Date</Label>
+              <Input
+                id="transactions-date"
+                type="date"
+                className="min-h-11 md:min-h-0"
+                value={date}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  void navigate({
+                    to: "/transactions",
+                    search: (previous) => ({ ...previous, date: value }),
+                    replace: false,
+                  });
+                }}
+              />
+            </div>
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="transactions-search">Search transactions</Label>
+              <Input
+                id="transactions-search"
+                type="search"
+                maxLength={100}
+                className="min-h-11 md:min-h-0"
+                value={searchInput}
+                onChange={(event) => setSearchInput(event.target.value)}
+              />
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {!isAllDates || hasSearch ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-h-11 md:min-h-0"
+                  onClick={viewAllTransactions}
+                >
+                  View all transactions
+                </Button>
+              ) : null}
+              {!isToday ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-h-11 md:min-h-0"
+                  onClick={backToToday}
+                >
+                  Back to today
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent>
+          {transactions.length === 0 &&
+          !hasQueryData &&
+          (transactionsQuery.isPending || isUpdating) ? (
             <div className="space-y-2" aria-busy="true">
               {Array.from({ length: 5 }, (_, index) => (
                 <Skeleton key={index} className="h-12 w-full" />
               ))}
             </div>
-          ) : !searchPending &&
-            transactionsQuery.isError &&
-            transactions.length === 0 ? (
-            <div className="flex flex-col items-start gap-2">
-              <p className="text-sm text-negative">
-                Unable to load transactions
+          ) : transactionsQuery.isError && transactions.length === 0 ? (
+            <WidgetError
+              message="Unable to load transactions"
+              onRetry={() => {
+                void transactionsQuery.refetch();
+              }}
+            />
+          ) : transactions.length === 0 && isUpdating ? (
+            <div className="space-y-2" aria-busy="true">
+              <p role="status" className="text-sm text-muted-foreground">
+                Updating results…
               </p>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-11 md:h-7"
-                onClick={() => {
-                  void transactionsQuery.refetch();
-                }}
-              >
-                Retry
-              </Button>
             </div>
           ) : transactions.length === 0 ? (
             <div className="flex flex-col items-start gap-2">
@@ -274,25 +385,29 @@ function TransactionsView({ timezone }: TransactionsViewProps) {
                 className="size-5 text-muted-foreground"
               />
               <p className="text-sm font-medium">
-                {normalizedSearch
+                {hasSearch
                   ? "No transactions match"
-                  : "No transactions yet"}
+                  : isAllDates
+                    ? "No transactions yet"
+                    : `No transactions on ${formatDateOnly(date)}`}
               </p>
               <p className="text-sm text-muted-foreground">
-                {normalizedSearch
+                {hasSearch
                   ? "Try a different search or date."
-                  : "Add your first transaction to see it here."}
+                  : isAllDates
+                    ? "Add your first transaction to see it here."
+                    : "Try another date or view all transactions."}
               </p>
-              {normalizedSearch ? (
+              {hasSearch ? (
                 <Button
                   type="button"
                   variant="outline"
                   className="h-11 md:h-7"
-                  onClick={clearFilters}
+                  onClick={viewAllTransactions}
                 >
                   Clear filters
                 </Button>
-              ) : (
+              ) : isAllDates ? (
                 <Button
                   type="button"
                   variant="outline"
@@ -301,10 +416,51 @@ function TransactionsView({ timezone }: TransactionsViewProps) {
                 >
                   Add transaction
                 </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="h-11 md:h-7"
+                  onClick={viewAllTransactions}
+                >
+                  View all transactions
+                </Button>
               )}
             </div>
           ) : (
-            <div className="space-y-4">
+            <div
+              className="space-y-4"
+              aria-busy={isUpdating || undefined}
+            >
+              {isUpdating ? (
+                <p role="status" className="text-sm text-muted-foreground">
+                  Updating results…
+                </p>
+              ) : null}
+
+              {transactionsQuery.isError &&
+              !transactionsQuery.isFetchNextPageError ? (
+                <div
+                  className="flex flex-wrap items-center gap-2"
+                  role="alert"
+                >
+                  <p className="text-sm text-negative">
+                    Unable to update transactions
+                  </p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-11 md:h-7"
+                    onClick={() => {
+                      void transactionsQuery.refetch();
+                    }}
+                  >
+                    Retry
+                  </Button>
+                </div>
+              ) : null}
+
               <TransactionCollection
                 caption="Transactions"
                 transactions={transactions}

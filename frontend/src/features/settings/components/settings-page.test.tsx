@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
+import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { AppToaster } from "@/components/shared/app-toaster";
 import { ThemeProvider } from "@/components/shared/theme-provider";
 import { jsonResponse, stubFetch, type FetchHandler } from "@/test/fetch";
@@ -16,10 +16,6 @@ vi.mock("sonner", () => ({
 
 beforeEach(() => {
   toastSuccess.mockClear();
-});
-
-afterEach(() => {
-  vi.unstubAllEnvs();
 });
 
 const USER = {
@@ -102,8 +98,7 @@ function stubSuccess(
   });
 }
 
-function renderPage(appVersion = "0.1.0") {
-  vi.stubEnv("APP_VERSION", appVersion);
+function renderPage() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -142,16 +137,7 @@ function invalidatedKeys(spy: Mock) {
 }
 
 describe("SettingsPage", () => {
-  it("shows the build-time app version", async () => {
-    stubSuccess();
-    renderPage("1.2.3");
-
-    expect(await screen.findByTestId("app-version")).toHaveTextContent(
-      "Version 1.2.3",
-    );
-  });
-
-  it("shows the four cards in order with a read-only profile email", async () => {
+  it("shows the four cards in order with a static profile email", async () => {
     stubFetch((url) => {
       if (url === "/auth/me") return userResponse();
       if (url === "/balances") {
@@ -165,8 +151,14 @@ describe("SettingsPage", () => {
     });
     renderPage();
 
-    expect(await screen.findByLabelText("Email")).toHaveValue("dev@example.com");
-    expect(screen.getByLabelText("Email")).toHaveAttribute("readonly");
+    expect(await screen.findByText("dev@example.com")).toBeVisible();
+    expect(
+      within(card("Profile")).getByText("Managed by Google sign-in"),
+    ).toBeVisible();
+    const descriptionList = within(card("Profile")).getByRole("definition");
+    expect(descriptionList).toHaveTextContent("dev@example.com");
+    expect(within(card("Profile")).queryAllByRole("textbox")).toEqual([]);
+    expect(screen.queryByLabelText("Email")).toBeNull();
 
     const headings = screen
       .getAllByRole("heading", { level: 2 })
@@ -186,7 +178,7 @@ describe("SettingsPage", () => {
     stubSuccess();
     const user = userEvent.setup();
     renderPage();
-    await screen.findByLabelText("Email");
+    await screen.findByText("dev@example.com");
     const trigger = within(card("Timezone")).getByRole("button", {
       name: "Timezone",
     });
@@ -211,7 +203,7 @@ describe("SettingsPage", () => {
     const queryClient = renderPage();
     const invalidate = vi.spyOn(queryClient, "invalidateQueries");
 
-    await screen.findByLabelText("Email");
+    await screen.findByText("dev@example.com");
     await user.click(screen.getByRole("button", { name: "Save timezone" }));
 
     await waitFor(() =>
@@ -244,7 +236,7 @@ describe("SettingsPage", () => {
     const user = userEvent.setup();
     renderPage();
 
-    await screen.findByLabelText("Email");
+    await screen.findByText("dev@example.com");
     await user.click(screen.getByRole("button", { name: "Save timezone" }));
 
     expect(

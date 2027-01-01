@@ -40,6 +40,8 @@ const EDIT_SCHEDULE: IncomeSchedule = {
   description: "Monthly salary",
   dayOfMonth: 25,
   timeOfDay: "08:00",
+  nextPostingAt: "2026-12-25T01:00:00.000Z",
+  missedOccurrenceCount: 0,
   createdAt: "2026-12-01T00:00:00Z",
   updatedAt: "2026-12-01T00:00:00Z",
 };
@@ -251,6 +253,28 @@ describe("IncomeScheduleForm categories", () => {
     expect(
       screen.getByRole("option", { name: "Uncategorized" }),
     ).toBeVisible();
+  });
+
+  it("searches category names and selects with the keyboard", async () => {
+    stubSuccess();
+    const user = userEvent.setup();
+    renderForm();
+    await openForm(user);
+
+    await user.click(screen.getByRole("combobox", { name: "Category" }));
+    const search = await screen.findByRole("combobox", {
+      name: "Search categories",
+    });
+    expect(search).toHaveFocus();
+
+    await user.type(search, "foo");
+    expect(screen.getByText("No matching categories")).toBeVisible();
+
+    await user.clear(search);
+    await user.keyboard("{End}{Enter}");
+    expect(screen.getByRole("combobox", { name: "Category" })).toHaveTextContent(
+      "Salary",
+    );
   });
 });
 

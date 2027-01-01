@@ -1,3 +1,7 @@
+import packageJson from "../../package.json" with { type: "json" };
+
+export const APP_VERSION: string = packageJson.version;
+
 export interface GoogleEndpoints {
   authorizationEndpoint: string;
   tokenEndpoint: string;
@@ -22,3 +26,22 @@ export const STAY_LOGGED_IN_TTL_MS = STAY_LOGGED_IN_TTL_SECONDS * 1000;
 export const STAY_LOGGED_IN_RENEWAL_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export const OAUTH_FLOW_TTL_MS = 600_000;
 export const OAUTH_BROWSER_TTL_SECONDS = 600;
+
+export const ENGLISH_MONTHS: Record<string, number> = {
+  jan: 0,
+  feb: 1,
+  mar: 2,
+  apr: 3,
+  may: 4,
+  jun: 5,
+  jul: 6,
+  aug: 7,
+  sep: 8,
+  oct: 9,
+  nov: 10,
+  dec: 11,
+};
+
+export const JAKARTA_OFFSET_MS = 7 * 60 * 60 * 1000;
+
+export const DEFAULT_USER_TIMEZONE = "Asia/Jakarta";

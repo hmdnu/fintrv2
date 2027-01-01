@@ -133,7 +133,7 @@ describe("LoginPage", () => {
     expect(fetchMock.mock.calls[0]?.[0]).toBe("/auth/me");
   });
 
-  it("shows Restore failure with Retry and keeps Google SSO available", async () => {
+  it("shows Restore failure with Retry and keeps Google sign-in available", async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(serverErrorResponse())
@@ -147,7 +147,7 @@ describe("LoginPage", () => {
       await screen.findByText("Unable to restore session"),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Continue with Google SSO" }),
+      screen.getByRole("button", { name: "Continue with Google" }),
     ).toBeEnabled();
 
     await user.click(screen.getByRole("button", { name: "Retry" }));
@@ -171,8 +171,8 @@ describe("LoginPage", () => {
 
     renderLogin("/login");
 
-    const ssoButton = await screen.findByRole("button", {
-      name: "Continue with Google SSO",
+    const googleButton = await screen.findByRole("button", {
+      name: "Continue with Google",
     });
     const stayLoggedIn = screen.getByRole("checkbox", {
       name: "Stay logged in",
@@ -180,7 +180,7 @@ describe("LoginPage", () => {
     expect(stayLoggedIn).not.toBeChecked();
     expect(stayLoggedIn).toBeEnabled();
 
-    await user.click(ssoButton);
+    await user.click(googleButton);
 
     const pendingButton = await screen.findByRole("button", {
       name: "Redirecting to Google…",
@@ -221,7 +221,7 @@ describe("LoginPage", () => {
     renderLogin("/login");
 
     await user.click(
-      await screen.findByRole("button", { name: "Continue with Google SSO" }),
+      await screen.findByRole("button", { name: "Continue with Google" }),
     );
 
     expect(await screen.findByText("Internal error")).toBeInTheDocument();
@@ -229,7 +229,7 @@ describe("LoginPage", () => {
     expect(toastError).toHaveBeenCalledWith("Internal error");
     expect(assignSpy).not.toHaveBeenCalled();
     expect(
-      screen.getByRole("button", { name: "Continue with Google SSO" }),
+      screen.getByRole("button", { name: "Continue with Google" }),
     ).toBeEnabled();
   });
 
@@ -258,7 +258,7 @@ describe("LoginPage", () => {
     expect(stayLoggedIn).toBeChecked();
 
     await user.click(
-      screen.getByRole("button", { name: "Continue with Google SSO" }),
+      screen.getByRole("button", { name: "Continue with Google" }),
     );
 
     await waitFor(() =>

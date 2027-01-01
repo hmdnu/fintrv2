@@ -1,7 +1,4 @@
-import {
-  ENGLISH_MONTHS,
-  JAKARTA_OFFSET_MS,
-} from "../constants/date.constants";
+import { ENGLISH_MONTHS, JAKARTA_OFFSET_MS } from "../constants";
 
 export function normalizeWhitespace(value: string): string {
   return value.replace(/\s+/g, " ").trim();

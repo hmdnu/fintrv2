@@ -12,7 +12,7 @@ import {
   STAY_LOGGED_IN_RENEWAL_INTERVAL_MS,
   STAY_LOGGED_IN_TTL_MS,
   STAY_LOGGED_IN_TTL_SECONDS,
-} from "../src/constants/auth.constants";
+} from "../src/constants";
 import { sha256Hex } from "../src/libs/auth.lib";
 import { isoFromEpoch } from "../src/libs/time.lib";
 import { unusedImapClient } from "./imap-client.stub";

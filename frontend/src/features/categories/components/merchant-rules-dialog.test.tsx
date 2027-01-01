@@ -180,12 +180,20 @@ describe("MerchantRulesDialog querying", () => {
     expect(within(list).getAllByRole("listitem")).toHaveLength(24);
     expect(within(list).getByText("Merchant 01")).toBeVisible();
     expect(within(list).getByText("Merchant 24")).toBeVisible();
-    expect(
-      screen.getByRole("button", { name: "Edit Merchant 24" }),
-    ).toBeVisible();
-    expect(
-      screen.getByRole("button", { name: "Delete Merchant 24" }),
-    ).toBeVisible();
+    const editButton = screen.getByRole("button", {
+      name: "Edit Merchant 24",
+    });
+    expect(editButton).toBeVisible();
+    expect(editButton).toHaveAttribute("data-variant", "ghost");
+    expect(editButton).toHaveAttribute("title", "Edit Merchant 24");
+    expect(editButton.querySelector("svg")).not.toBeNull();
+    const deleteButton = screen.getByRole("button", {
+      name: "Delete Merchant 24",
+    });
+    expect(deleteButton).toBeVisible();
+    expect(deleteButton).toHaveAttribute("data-variant", "ghost");
+    expect(deleteButton).toHaveClass("text-negative");
+    expect(deleteButton.querySelector("svg")).not.toBeNull();
   });
 
   it("shows the list error and retries successfully", async () => {

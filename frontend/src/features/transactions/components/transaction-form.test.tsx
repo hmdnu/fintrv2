@@ -294,6 +294,40 @@ describe("TransactionForm categories", () => {
     expect(body).not.toHaveProperty("origin");
   });
 
+  it("searches categories by kind and selects one with the keyboard", async () => {
+    const fetchMock = stubSuccess();
+    const user = userEvent.setup();
+    renderForm();
+    await openForm(user);
+
+    await user.click(
+      screen.getByRole("combobox", { name: "Expense category" }),
+    );
+    const search = await screen.findByRole("combobox", {
+      name: "Search categories",
+    });
+    expect(search).toHaveFocus();
+
+    await user.type(search, "sal");
+    expect(screen.getByText("No matching categories")).toBeVisible();
+    expect(screen.queryByRole("option", { name: "Salary" })).toBeNull();
+
+    await user.clear(search);
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(
+      screen.getByRole("combobox", { name: "Expense category" }),
+    ).toHaveTextContent("Food");
+
+    await user.type(screen.getByLabelText("Expense amount"), "250000");
+    await user.click(screen.getByRole("button", { name: "Save expense" }));
+
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledTimes(1));
+    expect(createRequestBody(fetchMock)).toMatchObject({
+      kind: "expense",
+      categoryId: "cat-food",
+    });
+  });
+
   it("submits a null merchant when income hides the field", async () => {
     const fetchMock = stubFetch((url) => {
       if (url === "/categories") return categoriesResponse();

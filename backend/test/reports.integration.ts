@@ -8,7 +8,7 @@ import { createApp } from "../src/app";
 import {
   SESSION_COOKIE_NAME,
   SESSION_TTL_MS,
-} from "../src/constants/auth.constants";
+} from "../src/constants";
 import type { AppEnv } from "../src/types/app-env.types";
 import { sha256Hex } from "../src/libs/auth.lib";
 import { isoFromEpoch } from "../src/libs/time.lib";

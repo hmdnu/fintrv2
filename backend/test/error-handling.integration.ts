@@ -5,7 +5,7 @@ import { createDatabase } from "../database/client";
 import { sessions } from "../database/schema/sessions.schema";
 import { users } from "../database/schema/users.schema";
 import { createApp } from "../src/app";
-import { SESSION_COOKIE_NAME } from "../src/constants/auth.constants";
+import { SESSION_COOKIE_NAME } from "../src/constants";
 import { sha256Hex } from "../src/libs/auth.lib";
 import { isoFromEpoch } from "../src/libs/time.lib";
 import { apiResponse } from "../src/libs/response.lib";

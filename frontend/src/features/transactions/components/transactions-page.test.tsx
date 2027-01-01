@@ -1,5 +1,14 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  Outlet,
+  RouterProvider,
+} from "@tanstack/react-router";
+import {
+  act,
   fireEvent,
   render,
   screen,
@@ -8,6 +17,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { validateTransactionsSearch } from "@/app/filter-search";
 import { AppToaster } from "@/components/shared/app-toaster";
 import { ThemeProvider } from "@/components/shared/theme-provider";
 import TransactionsPage from "./transactions-page";
@@ -164,19 +174,37 @@ function installFetch(options: {
   return { calls, fetchMock };
 }
 
-function renderPage() {
+function renderPage(initialEntry = "/transactions") {
+  const rootRoute = createRootRoute({ component: Outlet });
+  const authenticatedRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    id: "authenticated",
+    component: Outlet,
+  });
+  const transactionsRoute = createRoute({
+    getParentRoute: () => authenticatedRoute,
+    path: "/transactions",
+    validateSearch: validateTransactionsSearch,
+    component: TransactionsPage,
+  });
+  const router = createRouter({
+    routeTree: rootRoute.addChildren([
+      authenticatedRoute.addChildren([transactionsRoute]),
+    ]),
+    history: createMemoryHistory({ initialEntries: [initialEntry] }),
+  });
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   render(
     <ThemeProvider>
       <QueryClientProvider client={queryClient}>
-        <TransactionsPage />
+        <RouterProvider router={router} />
         <AppToaster />
       </QueryClientProvider>
     </ThemeProvider>,
   );
-  return queryClient;
+  return { queryClient, router };
 }
 
 function rowsFor(merchant: string): HTMLElement[] {
@@ -184,6 +212,14 @@ function rowsFor(merchant: string): HTMLElement[] {
     .getAllByText(merchant)
     .map((element) => element.closest("tr, li"))
     .filter((row): row is HTMLElement => row instanceof HTMLElement);
+}
+
+function listRequests(
+  calls: readonly { url: string; method: string }[],
+): { url: string; method: string }[] {
+  return calls.filter(
+    (call) => call.url.startsWith("/transactions") && call.method === "GET",
+  );
 }
 
 const KIND_LABELS = {
@@ -197,7 +233,7 @@ beforeEach(() => {
 });
 
 describe("TransactionsPage filters", () => {
-  it("defaults to today and toggles between all transactions and today", async () => {
+  it("defaults to today and switches independently between all dates and today", async () => {
     const now = vi
       .spyOn(Date, "now")
       .mockReturnValue(Date.parse("2026-11-30T17:30:00Z"));
@@ -205,7 +241,7 @@ describe("TransactionsPage filters", () => {
       const { calls } = installFetch({
         transactions: [transaction("tx-1")],
       });
-      renderPage();
+      const { router } = renderPage();
 
       await screen.findAllByText("Merchant tx-1");
       const listCalls = () =>
@@ -218,6 +254,10 @@ describe("TransactionsPage filters", () => {
       expect(listCalls()[0]?.url).toBe(
         "/transactions?limit=20&offset=0&date=2026-12-01",
       );
+      expect(screen.getByText("Showing 01 Dec 2026")).toBeVisible();
+      expect(
+        screen.queryByRole("button", { name: "Back to today" }),
+      ).toBeNull();
 
       fireEvent.click(
         screen.getByRole("button", { name: "View all transactions" }),
@@ -229,6 +269,10 @@ describe("TransactionsPage filters", () => {
         );
       });
       expect(screen.getByLabelText("Date")).toHaveValue("");
+      expect(screen.getByText("All dates")).toBeVisible();
+      expect(
+        screen.queryByRole("button", { name: "View all transactions" }),
+      ).toBeNull();
       expect(
         screen.getByRole("button", { name: "Back to today" }),
       ).toBeEnabled();
@@ -241,9 +285,70 @@ describe("TransactionsPage filters", () => {
         );
       });
       expect(screen.getByLabelText("Date")).toHaveValue("2026-12-01");
+      expect(router.state.location.search.date).toBeUndefined();
+      expect(router.state.location.searchStr).not.toContain("date=");
       expect(
         screen.getByRole("button", { name: "View all transactions" }),
       ).toBeEnabled();
+      expect(
+        screen.queryByRole("button", { name: "Back to today" }),
+      ).toBeNull();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("keeps both actions and the search when all dates are shown", async () => {
+    const now = vi
+      .spyOn(Date, "now")
+      .mockReturnValue(Date.parse("2026-11-30T17:30:00Z"));
+    try {
+      const { calls } = installFetch({ transactions: [transaction("tx-1")] });
+      const { router } = renderPage();
+
+      await screen.findAllByText("Merchant tx-1");
+      fireEvent.click(
+        screen.getByRole("button", { name: "View all transactions" }),
+      );
+      await waitFor(() =>
+        expect(screen.getByLabelText("Date")).toHaveValue(""),
+      );
+
+      fireEvent.change(screen.getByLabelText("Search transactions"), {
+        target: { value: "Coffee" },
+      });
+      await waitFor(
+        () => {
+          expect(listRequests(calls).at(-1)?.url).toBe(
+            "/transactions?limit=20&offset=0&search=Coffee",
+          );
+        },
+        { timeout: 2000 },
+      );
+      expect(screen.getByText("Search: Coffee")).toBeVisible();
+      expect(
+        screen.getByRole("button", { name: "View all transactions" }),
+      ).toBeVisible();
+      expect(
+        screen.getByRole("button", { name: "Back to today" }),
+      ).toBeVisible();
+
+      fireEvent.click(screen.getByRole("button", { name: "Back to today" }));
+
+      await waitFor(() => {
+        expect(screen.getByLabelText("Date")).toHaveValue("2026-12-01");
+        expect(router.state.location.search.date).toBeUndefined();
+        expect(router.state.location.search.search).toBe("Coffee");
+        expect(router.state.location.searchStr).not.toContain("date=");
+      });
+      expect(screen.getByLabelText("Search transactions")).toHaveValue(
+        "Coffee",
+      );
+      await waitFor(() => {
+        expect(listRequests(calls).at(-1)?.url).toBe(
+          "/transactions?limit=20&offset=0&date=2026-12-01&search=Coffee",
+        );
+      });
     } finally {
       now.mockRestore();
     }
@@ -283,6 +388,61 @@ describe("TransactionsPage filters", () => {
       now.mockRestore();
     }
   });
+
+  it("returns from a custom date to today without clearing search", async () => {
+    const now = vi
+      .spyOn(Date, "now")
+      .mockReturnValue(Date.parse("2026-11-30T17:30:00Z"));
+    try {
+      const { calls } = installFetch({
+        transactions: [transaction("tx-1")],
+      });
+      const { router } = renderPage(
+        "/transactions?date=2026-11-15&search=Coffee",
+      );
+
+      await screen.findAllByText("Merchant tx-1");
+      fireEvent.click(
+        screen.getByRole("button", { name: "Back to today" }),
+      );
+
+      await waitFor(() => {
+        expect(router.state.location.search.date).toBeUndefined();
+        expect(router.state.location.search.search).toBe("Coffee");
+        expect(listRequests(calls).at(-1)?.url).toBe(
+          "/transactions?limit=20&offset=0&date=2026-12-01&search=Coffee",
+        );
+      });
+      expect(screen.getByLabelText("Date")).toHaveValue("2026-12-01");
+      expect(screen.getByLabelText("Search transactions")).toHaveValue(
+        "Coffee",
+      );
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("shows one results card with a Filter transactions toolbar", async () => {
+    installFetch({ transactions: [transaction("tx-1")] });
+    renderPage();
+
+    await screen.findAllByText("Merchant tx-1");
+    const heading = screen.getByRole("heading", {
+      name: "Filter transactions",
+      level: 2,
+    });
+    expect(heading).toBeVisible();
+    const card = heading.closest("[data-slot='card']") as HTMLElement;
+    expect(card).not.toBeNull();
+    expect(within(card).getByLabelText("Date")).toBeVisible();
+    expect(within(card).getByLabelText("Search transactions")).toBeVisible();
+    expect(within(card).getAllByText("Merchant tx-1").length).toBeGreaterThan(
+      0,
+    );
+    expect(
+      within(card).getByRole("button", { name: "View all transactions" }),
+    ).toBeVisible();
+  });
 });
 
 describe("TransactionsPage search", () => {
@@ -292,16 +452,7 @@ describe("TransactionsPage search", () => {
     );
   });
 
-  function listRequests(
-    calls: readonly { url: string; method: string }[],
-  ) {
-    return calls.filter(
-      (call) =>
-        call.url.startsWith("/transactions") && call.method === "GET",
-    );
-  }
-
-  it("debounces 300ms, appends the trimmed search, and hides stale rows", async () => {
+  it("debounces 300ms, keeps the previous rows, then shows the empty result", async () => {
     const { calls } = installFetch({
       listPage: (offset, params) =>
         listResponse(
@@ -318,7 +469,12 @@ describe("TransactionsPage search", () => {
       target: { value: "  Coffee  " },
     });
 
-    expect(screen.queryByText("Merchant tx-1")).toBeNull();
+    expect(screen.getAllByText("Merchant tx-1").length).toBeGreaterThan(0);
+    expect(screen.getByRole("status")).toHaveTextContent("Updating results…");
+    expect(screen.queryByText("No transactions match")).toBeNull();
+    expect(
+      screen.getAllByText("Merchant tx-1")[0]?.closest("[aria-busy='true']"),
+    ).not.toBeNull();
     expect(listRequests(calls)).toHaveLength(1);
 
     await waitFor(
@@ -329,7 +485,15 @@ describe("TransactionsPage search", () => {
       },
       { timeout: 2000 },
     );
-    expect(screen.queryByText("Merchant tx-1")).toBeNull();
+
+    expect(
+      await screen.findByText("No transactions match", undefined, {
+        timeout: 2000,
+      }),
+    ).toBeVisible();
+    await waitFor(() =>
+      expect(screen.queryByText("Merchant tx-1")).toBeNull(),
+    );
   });
 
   it("omits search from the request when the input is blank", async () => {
@@ -372,7 +536,7 @@ describe("TransactionsPage search", () => {
         ),
     });
     renderPage();
-    await screen.findByText("No transactions yet");
+    await screen.findByText("No transactions on 01 Dec 2026");
 
     fireEvent.change(screen.getByLabelText("Date"), {
       target: { value: "2026-11-15" },
@@ -403,7 +567,7 @@ describe("TransactionsPage search", () => {
 
   it("clears Date and search immediately from View all transactions", async () => {
     const { calls } = installFetch({ transactions: [transaction("tx-1")] });
-    renderPage();
+    const { router } = renderPage();
     await screen.findAllByText("Merchant tx-1");
 
     fireEvent.change(screen.getByLabelText("Date"), {
@@ -431,8 +595,11 @@ describe("TransactionsPage search", () => {
       screen.getByRole("button", { name: "View all transactions" }),
     );
 
-    expect(screen.getByLabelText("Date")).toHaveValue("");
-    expect(screen.getByLabelText("Search transactions")).toHaveValue("");
+    await waitFor(() => {
+      expect(screen.getByLabelText("Date")).toHaveValue("");
+      expect(screen.getByLabelText("Search transactions")).toHaveValue("");
+      expect(router.state.location.search).toEqual({ date: "" });
+    });
     expect(
       screen.getByRole("button", { name: "Back to today" }),
     ).toBeEnabled();
@@ -461,7 +628,7 @@ describe("TransactionsPage search", () => {
     });
     const user = userEvent.setup();
     renderPage();
-    await screen.findByText("No transactions yet");
+    await screen.findByText("No transactions on 01 Dec 2026");
 
     fireEvent.change(screen.getByLabelText("Search transactions"), {
       target: { value: "Coffee" },
@@ -505,7 +672,7 @@ describe("TransactionsPage search", () => {
         ),
     });
     renderPage();
-    await screen.findByText("No transactions yet");
+    await screen.findByText("No transactions on 01 Dec 2026");
 
     fireEvent.change(screen.getByLabelText("Search transactions"), {
       target: { value: "Merchant" },
@@ -533,29 +700,52 @@ describe("TransactionsPage search", () => {
     }
   });
 
-  it("keeps the blank-search onboarding state on the default Date", async () => {
+  it("shows the date-specific empty state instead of onboarding on first run", async () => {
     const { calls } = installFetch({ transactions: [] });
-    renderPage();
+    const { router } = renderPage();
 
-    const message = await screen.findByText("No transactions yet");
+    const message = await screen.findByText("No transactions on 01 Dec 2026");
     expect(message).toBeVisible();
+    expect(screen.queryByText("No transactions yet")).toBeNull();
+    expect(
+      screen.queryByText("Add your first transaction to see it here."),
+    ).toBeNull();
+    const emptyState = message.closest("div") as HTMLElement;
+    expect(
+      within(emptyState).queryByRole("button", { name: "Add transaction" }),
+    ).toBeNull();
+    expect(
+      within(emptyState).getByRole("button", {
+        name: "View all transactions",
+      }),
+    ).toBeVisible();
+    expect(listRequests(calls).at(-1)?.url).toBe(
+      "/transactions?limit=20&offset=0&date=2026-12-01",
+    );
+
+    fireEvent.click(
+      within(emptyState).getByRole("button", {
+        name: "View all transactions",
+      }),
+    );
+
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({ date: "" });
+    });
+    const onboarding = await screen.findByText("No transactions yet");
+    expect(onboarding).toBeVisible();
     expect(
       screen.getByText("Add your first transaction to see it here."),
     ).toBeVisible();
-    const emptyState = message.closest("div") as HTMLElement;
-    expect(
-      within(emptyState).getByRole("button", { name: "Add transaction" }),
-    ).toBeVisible();
-    expect(screen.queryByText("No transactions match")).toBeNull();
     expect(listRequests(calls).at(-1)?.url).toBe(
-      "/transactions?limit=20&offset=0&date=2026-12-01",
+      "/transactions?limit=20&offset=0",
     );
   });
 
   it("shows the no-match state and clears both filters", async () => {
     const { calls } = installFetch({ transactions: [] });
     renderPage();
-    await screen.findByText("No transactions yet");
+    await screen.findByText("No transactions on 01 Dec 2026");
 
     fireEvent.change(screen.getByLabelText("Date"), {
       target: { value: "2026-11-15" },
@@ -578,9 +768,9 @@ describe("TransactionsPage search", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
 
-    expect(screen.getByLabelText("Date")).toHaveValue("");
-    expect(screen.getByLabelText("Search transactions")).toHaveValue("");
     await waitFor(() => {
+      expect(screen.getByLabelText("Date")).toHaveValue("");
+      expect(screen.getByLabelText("Search transactions")).toHaveValue("");
       expect(listRequests(calls).at(-1)?.url).toBe(
         "/transactions?limit=20&offset=0",
       );
@@ -590,6 +780,337 @@ describe("TransactionsPage search", () => {
         timeout: 2000,
       }),
     ).toBeVisible();
+    expect(screen.getByText("All dates")).toBeVisible();
+  });
+
+  it("shows the date-only empty state and reveals rows through the empty-state action", async () => {
+    const { calls } = installFetch({
+      listPage: (offset, params) =>
+        listResponse(
+          offset,
+          params.get("date") ? [] : [transaction("tx-all")],
+        ),
+    });
+    renderPage();
+
+    const empty = await screen.findByText("No transactions on 01 Dec 2026");
+    await waitFor(() => {
+      expect(listRequests(calls).at(-1)?.url).toBe(
+        "/transactions?limit=20&offset=0&date=2026-12-01",
+      );
+    });
+    expect(
+      screen.getByText("Try another date or view all transactions."),
+    ).toBeVisible();
+    expect(screen.queryByText("No transactions match")).toBeNull();
+    expect(
+      screen.queryByText("Add your first transaction to see it here."),
+    ).toBeNull();
+
+    fireEvent.click(
+      within(empty.closest("div") as HTMLElement).getByRole("button", {
+        name: "View all transactions",
+      }),
+    );
+
+    expect(await screen.findAllByText("Merchant tx-all")).not.toHaveLength(0);
+    await waitFor(() => {
+      expect(listRequests(calls).at(-1)?.url).toBe(
+        "/transactions?limit=20&offset=0",
+      );
+    });
+  });
+});
+
+describe("TransactionsPage URL state", () => {
+  beforeEach(() => {
+    vi.spyOn(Date, "now").mockReturnValue(
+      Date.parse("2026-11-30T17:30:00Z"),
+    );
+  });
+
+  it("requests the exact filters from the initial URL", async () => {
+    const { calls } = installFetch({
+      listPage: (offset, params) =>
+        listResponse(
+          offset,
+          params.get("date") === "2026-11-15" &&
+            params.get("search") === "Coffee"
+            ? [transaction("tx-url", { merchant: "Coffee Shop" })]
+            : [],
+        ),
+    });
+    renderPage("/transactions?date=2026-11-15&search=Coffee");
+
+    await screen.findAllByText("Coffee Shop");
+    expect(screen.getByLabelText("Date")).toHaveValue("2026-11-15");
+    expect(screen.getByLabelText("Search transactions")).toHaveValue(
+      "Coffee",
+    );
+    expect(listRequests(calls).map((call) => call.url)).toEqual([
+      "/transactions?limit=20&offset=0&date=2026-11-15&search=Coffee",
+    ]);
+  });
+
+  it("drops a malformed date and restores the local default with replace", async () => {
+    const { calls } = installFetch({ transactions: [transaction("tx-1")] });
+    const { router } = renderPage("/transactions?date=2026-02-31&search=");
+
+    await screen.findAllByText("Merchant tx-1");
+    expect(screen.getByLabelText("Date")).toHaveValue("2026-12-01");
+    await waitFor(() => {
+      expect(router.state.location.search.date).toBeUndefined();
+      expect(router.state.location.searchStr).not.toContain("date=");
+    });
+    expect(router.history.length).toBe(1);
+    expect(listRequests(calls).map((call) => call.url)).toEqual([
+      "/transactions?limit=20&offset=0&date=2026-12-01",
+    ]);
+  });
+
+  it("writes the debounced search to the URL only after 300ms", async () => {
+    installFetch({ transactions: [transaction("tx-1")] });
+    const { router } = renderPage();
+    await screen.findAllByText("Merchant tx-1");
+
+    fireEvent.change(screen.getByLabelText("Search transactions"), {
+      target: { value: "Coffee" },
+    });
+    expect(router.state.location.search.search).toBeUndefined();
+
+    await waitFor(
+      () => expect(router.state.location.search.search).toBe("Coffee"),
+      { timeout: 2000 },
+    );
+    expect(router.history.length).toBe(2);
+  });
+
+  it("restores the input, URL, and rows on back and forward", async () => {
+    const { calls } = installFetch({
+      listPage: (offset, params) =>
+        listResponse(
+          offset,
+          params.get("search") === "Coffee"
+            ? [transaction("tx-search", { merchant: "Coffee Shop" })]
+            : [transaction("tx-all")],
+        ),
+    });
+    const { router } = renderPage();
+    await screen.findAllByText("Merchant tx-all");
+
+    fireEvent.change(screen.getByLabelText("Search transactions"), {
+      target: { value: "Coffee" },
+    });
+    await screen.findAllByText("Coffee Shop", undefined, { timeout: 2000 });
+    await waitFor(() =>
+      expect(router.state.location.search.search).toBe("Coffee"),
+    );
+
+    await act(async () => {
+      router.history.back();
+    });
+    await screen.findAllByText("Merchant tx-all");
+    await waitFor(() =>
+      expect(screen.getByLabelText("Search transactions")).toHaveValue(""),
+    );
+    expect(router.state.location.search.search).toBeUndefined();
+    expect(listRequests(calls).at(-1)?.url).toBe(
+      "/transactions?limit=20&offset=0&date=2026-12-01",
+    );
+
+    await act(async () => {
+      router.history.forward();
+    });
+    await screen.findAllByText("Coffee Shop");
+    await waitFor(() =>
+      expect(screen.getByLabelText("Search transactions")).toHaveValue(
+        "Coffee",
+      ),
+    );
+    expect(listRequests(calls).at(-1)?.url).toBe(
+      "/transactions?limit=20&offset=0&date=2026-12-01&search=Coffee",
+    );
+  });
+
+  it("restores the draft and cancels a pending debounce on history navigation", async () => {
+    const { calls } = installFetch({
+      listPage: (offset, params) =>
+        listResponse(
+          offset,
+          params.get("search") === "Coffee"
+            ? [transaction("tx-search", { merchant: "Coffee Shop" })]
+            : [transaction("tx-all")],
+        ),
+    });
+    const { router } = renderPage();
+    await screen.findAllByText("Merchant tx-all");
+
+    fireEvent.change(screen.getByLabelText("Search transactions"), {
+      target: { value: "Coffee" },
+    });
+    fireEvent.change(screen.getByLabelText("Date"), {
+      target: { value: "2026-11-15" },
+    });
+    await waitFor(() => {
+      expect(router.state.location.search.date).toBe("2026-11-15");
+    });
+
+    await act(async () => {
+      router.history.back();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("Search transactions")).toHaveValue("");
+      expect(screen.getByLabelText("Date")).toHaveValue("2026-12-01");
+    });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(router.state.location.search.search).toBeUndefined();
+    expect(listRequests(calls).at(-1)?.url).toBe(
+      "/transactions?limit=20&offset=0&date=2026-12-01",
+    );
+  });
+
+  it("keeps the previous rows during a deferred fetch", async () => {
+    const deferred = Promise.withResolvers<Response>();
+    const { calls } = installFetch({
+      listPage: (offset, params) => {
+        if (params.get("search") !== "Coffee") {
+          return listResponse(offset, [transaction("tx-1")]);
+        }
+        return deferred.promise;
+      },
+    });
+    renderPage();
+    await screen.findAllByText("Merchant tx-1");
+
+    fireEvent.change(screen.getByLabelText("Search transactions"), {
+      target: { value: "Coffee" },
+    });
+    await waitFor(
+      () => {
+        expect(listRequests(calls).at(-1)?.url).toBe(
+          "/transactions?limit=20&offset=0&date=2026-12-01&search=Coffee",
+        );
+      },
+      { timeout: 2000 },
+    );
+
+    expect(screen.getAllByText("Merchant tx-1").length).toBeGreaterThan(0);
+    expect(screen.getByRole("status")).toHaveTextContent("Updating results…");
+    expect(screen.queryByText("No transactions match")).toBeNull();
+    expect(
+      screen.getAllByText("Merchant tx-1")[0]?.closest("[aria-busy='true']"),
+    ).not.toBeNull();
+
+    await act(async () => {
+      deferred.resolve(listResponse(0, []));
+    });
+
+    expect(await screen.findByText("No transactions match")).toBeVisible();
+    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+  });
+
+  it("keeps empty copy hidden while a deferred search is pending", async () => {
+    const deferred = Promise.withResolvers<Response>();
+    const { calls } = installFetch({
+      listPage: (offset, params) =>
+        params.get("search") === "Coffee"
+          ? deferred.promise
+          : listResponse(offset, []),
+    });
+    renderPage();
+
+    await screen.findByText("No transactions on 01 Dec 2026");
+    fireEvent.change(screen.getByLabelText("Search transactions"), {
+      target: { value: "Coffee" },
+    });
+    await waitFor(
+      () => {
+        expect(listRequests(calls).at(-1)?.url).toBe(
+          "/transactions?limit=20&offset=0&date=2026-12-01&search=Coffee",
+        );
+      },
+      { timeout: 2000 },
+    );
+
+    expect(screen.queryByText("No transactions on 01 Dec 2026")).toBeNull();
+    expect(screen.queryByText("No transactions match")).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent("Updating results…");
+    expect(document.querySelector('[aria-busy="true"]')).not.toBeNull();
+
+    await act(async () => {
+      deferred.resolve(listResponse(0, []));
+    });
+
+    expect(await screen.findByText("No transactions match")).toBeVisible();
+    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+  });
+
+  it("marks same-key refetches busy without unmounting rows", async () => {
+    const deferred = Promise.withResolvers<Response>();
+    let deferRefetch = false;
+    const { calls } = installFetch({
+      listPage: (offset) =>
+        deferRefetch
+          ? deferred.promise
+          : listResponse(offset, [transaction("tx-1")]),
+    });
+    const { queryClient } = renderPage();
+    await screen.findAllByText("Merchant tx-1");
+    const initialRequestCount = listRequests(calls).length;
+
+    deferRefetch = true;
+    act(() => {
+      void queryClient.refetchQueries({ queryKey: ["transactions"] });
+    });
+    await waitFor(() => {
+      expect(listRequests(calls).length).toBeGreaterThan(initialRequestCount);
+    });
+
+    expect(screen.getAllByText("Merchant tx-1").length).toBeGreaterThan(0);
+    expect(screen.getByRole("status")).toHaveTextContent("Updating results…");
+    expect(
+      screen.getAllByText("Merchant tx-1")[0]?.closest("[aria-busy='true']"),
+    ).not.toBeNull();
+
+    await act(async () => {
+      deferred.resolve(listResponse(0, [transaction("tx-1")]));
+    });
+    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+  });
+
+  it("keeps the previous rows and retries inline when a refetch fails", async () => {
+    let fail = false;
+    installFetch({
+      listPage: (offset) =>
+        fail
+          ? jsonResponse(
+              { code: 500, message: "Request failed", data: null },
+              500,
+            )
+          : listResponse(offset, [transaction("tx-1")]),
+    });
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findAllByText("Merchant tx-1");
+
+    fail = true;
+    fireEvent.change(screen.getByLabelText("Date"), {
+      target: { value: "2026-11-15" },
+    });
+
+    expect(
+      await screen.findByText("Unable to update transactions"),
+    ).toBeVisible();
+    expect(screen.getAllByText("Merchant tx-1").length).toBeGreaterThan(0);
+    expect(screen.queryByText("Unable to load transactions")).toBeNull();
+
+    fail = false;
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(screen.queryByText("Unable to update transactions")).toBeNull(),
+    );
+    expect(screen.getAllByText("Merchant tx-1").length).toBeGreaterThan(0);
   });
 });
 
@@ -682,9 +1203,11 @@ describe("TransactionsPage list", () => {
       await screen.findByText("Unable to load more transactions"),
     ).toBeVisible();
 
+    expect(screen.queryByText("Unable to update transactions")).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+
     fail = false;
-    const retries = screen.getAllByRole("button", { name: "Retry" });
-    await user.click(retries[retries.length - 1] as HTMLElement);
+    await user.click(screen.getByRole("button", { name: "Retry" }));
 
     expect(await screen.findAllByText("Merchant tx-extra")).not.toHaveLength(0);
   });
@@ -782,11 +1305,13 @@ describe("TransactionsPage actions", () => {
           name: `Delete ${merchant}`,
         });
         expect(editButton).toBeVisible();
-        expect(editButton).toHaveClass("bg-primary");
+        expect(editButton).toHaveAttribute("data-variant", "ghost");
+        expect(editButton).toHaveClass("size-11", "md:size-8");
         expect(editButton.querySelectorAll("svg")).toHaveLength(1);
         expect(editButton.textContent).toBe("");
         expect(deleteButton).toBeVisible();
-        expect(deleteButton).toHaveClass("bg-destructive/10");
+        expect(deleteButton).toHaveAttribute("data-variant", "ghost");
+        expect(deleteButton).toHaveClass("size-11", "md:size-8", "text-negative");
         expect(deleteButton.querySelectorAll("svg")).toHaveLength(1);
         expect(deleteButton.textContent).toBe("");
       }
@@ -827,7 +1352,7 @@ describe("TransactionsPage actions", () => {
         within(row).getByRole("button", {
           name: "Edit Merchant tx-scheduled-income",
         }),
-      ).toBeVisible();
+      ).toHaveAttribute("data-variant", "ghost");
       expect(
         within(row).queryByRole("button", {
           name: "Delete Merchant tx-scheduled-income",
@@ -1010,7 +1535,7 @@ describe("TransactionsPage actions", () => {
       },
     });
     const user = userEvent.setup();
-    const queryClient = renderPage();
+    const { queryClient } = renderPage();
     const invalidate = vi.spyOn(queryClient, "invalidateQueries");
 
     await screen.findAllByText("Merchant tx-gmail-expense");
@@ -1068,7 +1593,7 @@ describe("TransactionsPage actions", () => {
   it("deletes a manual row after confirmation and invalidates finance queries", async () => {
     const { calls } = installFetch({ transactions: [transaction("tx-1")] });
     const user = userEvent.setup();
-    const queryClient = renderPage();
+    const { queryClient } = renderPage();
     const invalidate = vi.spyOn(queryClient, "invalidateQueries");
 
     await screen.findAllByText("Merchant tx-1");

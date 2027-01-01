@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { createDatabase } from "../../../../database/client";
 import { users } from "../../../../database/schema/users.schema";
-import { DEFAULT_USER_TIMEZONE } from "../../../constants/user.constants";
+import { DEFAULT_USER_TIMEZONE } from "../../../constants";
 import type { AuthBindings } from "../../../types/app-env.types";
 import type { GoogleProfile, PublicUser } from "../../../libs/auth.lib";
 import { nowIso } from "../../../libs/time.lib";

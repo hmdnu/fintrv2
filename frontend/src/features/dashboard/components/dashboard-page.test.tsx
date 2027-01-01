@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -10,8 +10,11 @@ import {
 } from "@tanstack/react-router";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { validateDashboardSearch } from "@/app/filter-search";
 import { AppToaster } from "@/components/shared/app-toaster";
 import { ThemeProvider } from "@/components/shared/theme-provider";
+import type { GmailAccount } from "@/features/gmail/api";
+import { formatDate, formatTime } from "@/lib/format";
 import DashboardPage from "./dashboard-page";
 
 const USER = {
@@ -34,6 +37,46 @@ const TRANSACTION = {
   updatedAt: "2026-12-27T02:30:00Z",
 };
 
+const LATEST_SYNC = "2026-12-27T02:35:00Z";
+const OLDER_SYNC = "2026-12-26T09:00:00Z";
+
+const GMAIL_ACCOUNT: GmailAccount = {
+  id: "gmail-1",
+  gmailAddress: "user@example.com",
+  status: "ok",
+  lastAttemptAt: "2026-12-27T02:40:00Z",
+  lastSuccessfulSyncAt: LATEST_SYNC,
+  activeImportedTransactionCount: 12,
+  failedMessageCount: 3,
+  createdAt: "2026-12-01T00:00:00Z",
+  updatedAt: "2026-12-27T02:40:00Z",
+};
+
+const GMAIL_ACCOUNTS: readonly GmailAccount[] = [
+  {
+    id: "gmail-2",
+    gmailAddress: "primary@example.com",
+    status: "ok",
+    lastAttemptAt: "2026-12-26T09:05:00Z",
+    lastSuccessfulSyncAt: OLDER_SYNC,
+    activeImportedTransactionCount: 5,
+    failedMessageCount: 2,
+    createdAt: "2026-12-01T00:00:00Z",
+    updatedAt: "2026-12-26T09:05:00Z",
+  },
+  {
+    id: "gmail-3",
+    gmailAddress: "receipts@example.com",
+    status: "error",
+    lastAttemptAt: "2026-12-27T02:40:00Z",
+    lastSuccessfulSyncAt: LATEST_SYNC,
+    activeImportedTransactionCount: 12,
+    failedMessageCount: 3,
+    createdAt: "2026-12-02T00:00:00Z",
+    updatedAt: "2026-12-27T02:40:00Z",
+  },
+];
+
 const ENDPOINTS = [
   "auth",
   "balances",
@@ -41,6 +84,7 @@ const ENDPOINTS = [
   "reports",
   "transactions",
   "categories",
+  "gmail",
 ] as const;
 
 type Endpoint = (typeof ENDPOINTS)[number];
@@ -52,10 +96,14 @@ function endpointOf(url: string): Endpoint {
   if (url.startsWith("/reports")) return "reports";
   if (url.startsWith("/transactions")) return "transactions";
   if (url.startsWith("/categories")) return "categories";
+  if (url.startsWith("/gmail/accounts")) return "gmail";
   throw new Error(`Unexpected request: ${url}`);
 }
 
-function payloadFor(endpoint: Endpoint): unknown {
+function payloadFor(
+  endpoint: Endpoint,
+  gmailAccounts: readonly GmailAccount[],
+): unknown {
   switch (endpoint) {
     case "auth":
       return { user: USER };
@@ -114,6 +162,8 @@ function payloadFor(endpoint: Endpoint): unknown {
           },
         ],
       };
+    case "gmail":
+      return { accounts: gmailAccounts };
   }
 }
 
@@ -124,7 +174,10 @@ function jsonResponse(body: unknown, status: number): Response {
   });
 }
 
-function installFetch(failures: Partial<Record<Endpoint, boolean>> = {}) {
+function installFetch(
+  failures: Partial<Record<Endpoint, boolean>> = {},
+  gmailAccounts: readonly GmailAccount[] = [],
+) {
   const calls: Record<Endpoint, number> = {
     auth: 0,
     balances: 0,
@@ -132,6 +185,7 @@ function installFetch(failures: Partial<Record<Endpoint, boolean>> = {}) {
     reports: 0,
     transactions: 0,
     categories: 0,
+    gmail: 0,
   };
   const urls: string[] = [];
 
@@ -165,7 +219,11 @@ function installFetch(failures: Partial<Record<Endpoint, boolean>> = {}) {
         );
       }
       return jsonResponse(
-        { code: 200, message: "OK", data: payloadFor(endpoint) },
+        {
+          code: 200,
+          message: "OK",
+          data: payloadFor(endpoint, gmailAccounts),
+        },
         200,
       );
     },
@@ -175,40 +233,58 @@ function installFetch(failures: Partial<Record<Endpoint, boolean>> = {}) {
   return { calls, urls };
 }
 
-function makeRouter() {
+function makeRouter(initialEntries: readonly string[] = ["/"]) {
   const rootRoute = createRootRoute({ component: Outlet });
-  const dashboardRoute = createRoute({
+  const authenticatedRoute = createRoute({
     getParentRoute: () => rootRoute,
+    id: "authenticated",
+    component: Outlet,
+  });
+  const dashboardRoute = createRoute({
+    getParentRoute: () => authenticatedRoute,
     path: "/",
+    validateSearch: validateDashboardSearch,
     component: DashboardPage,
   });
   const transactionsRoute = createRoute({
-    getParentRoute: () => rootRoute,
+    getParentRoute: () => authenticatedRoute,
     path: "/transactions",
     component: () => <div>Transactions route</div>,
   });
+  const settingsRoute = createRoute({
+    getParentRoute: () => authenticatedRoute,
+    path: "/settings",
+    component: () => <div>Settings route</div>,
+  });
 
   return createRouter({
-    routeTree: rootRoute.addChildren([dashboardRoute, transactionsRoute]),
-    history: createMemoryHistory({ initialEntries: ["/"] }),
+    routeTree: rootRoute.addChildren([
+      authenticatedRoute.addChildren([
+        dashboardRoute,
+        transactionsRoute,
+        settingsRoute,
+      ]),
+    ]),
+    history: createMemoryHistory({ initialEntries: [...initialEntries] }),
   });
 }
 
-function renderDashboard() {
+function renderDashboard(initialEntries: readonly string[] = ["/"]) {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { retry: false, staleTime: 0 },
     },
   });
+  const router = makeRouter(initialEntries);
   render(
     <ThemeProvider>
       <QueryClientProvider client={queryClient}>
-        <RouterProvider router={makeRouter()} />
+        <RouterProvider router={router} />
         <AppToaster />
       </QueryClientProvider>
     </ThemeProvider>,
   );
-  return queryClient;
+  return { queryClient, router };
 }
 
 describe("DashboardPage", () => {
@@ -244,7 +320,7 @@ describe("DashboardPage", () => {
 
     const user = userEvent.setup();
     await user.click(
-      screen.getByRole("combobox", { name: "Cashflow period" }),
+      screen.getByRole("combobox", { name: "Income & spending period" }),
     );
     await user.click(await screen.findByRole("option", { name: "Week" }));
 
@@ -270,7 +346,7 @@ describe("DashboardPage", () => {
 
     const user = userEvent.setup();
     const trigger = screen.getByRole("combobox", {
-      name: "Cashflow period",
+      name: "Income & spending period",
     });
     expect(trigger).toHaveTextContent("Month");
     await user.click(trigger);
@@ -292,6 +368,120 @@ describe("DashboardPage", () => {
     expect(cashflowUrls[0]).toContain("period=month");
     expect(cashflowUrls[1]).toContain("period=all");
     expect(await screen.findAllByText("All through now")).toHaveLength(2);
+  });
+
+  it("reads the initial period from the URL", async () => {
+    const { calls, urls } = installFetch();
+    renderDashboard(["/?period=all"]);
+
+    await waitFor(() => {
+      expect(screen.getAllByText("All through now")).toHaveLength(2);
+    });
+    expect(
+      screen.getByRole("combobox", { name: "Income & spending period" }),
+    ).toHaveTextContent("All");
+    await waitFor(() => {
+      expect(calls.cashflow).toBe(1);
+    });
+    expect(urls.filter((url) => url.startsWith("/cashflow"))).toEqual([
+      "/cashflow?period=all&currency=IDR",
+    ]);
+  });
+
+  it("defaults to month without writing the period to the URL", async () => {
+    const { urls } = installFetch();
+    const { router } = renderDashboard();
+
+    await waitFor(() => {
+      expect(screen.getAllByText("This month")).toHaveLength(2);
+    });
+    expect(router.state.location.searchStr).toBe("");
+    expect(urls.filter((url) => url.startsWith("/cashflow"))).toEqual([
+      "/cashflow?period=month&currency=IDR",
+    ]);
+  });
+
+  it("falls back to month for an invalid period", async () => {
+    const { calls, urls } = installFetch();
+    const { router } = renderDashboard(["/?period=decade"]);
+
+    await waitFor(() => {
+      expect(screen.getAllByText("This month")).toHaveLength(2);
+    });
+    expect(calls.cashflow).toBe(1);
+    expect(urls.filter((url) => url.startsWith("/cashflow"))).toEqual([
+      "/cashflow?period=month&currency=IDR",
+    ]);
+    expect(router.state.location.pathname).toBe("/");
+  });
+
+  it("drops the period key when returning to the month default", async () => {
+    const { urls } = installFetch();
+    const { router } = renderDashboard(["/?period=today"]);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("combobox", { name: "Income & spending period" }),
+      ).toHaveTextContent("Today");
+    });
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("combobox", { name: "Income & spending period" }),
+    );
+    await user.click(await screen.findByRole("option", { name: "Month" }));
+
+    await waitFor(() => {
+      expect(router.state.location.searchStr).toBe("");
+    });
+    expect(urls.filter((url) => url.startsWith("/cashflow"))).toEqual([
+      "/cashflow?period=today&currency=IDR",
+      "/cashflow?period=month&currency=IDR",
+    ]);
+  });
+
+  it("restores the period after back and forward", async () => {
+    const { urls } = installFetch();
+    const { router } = renderDashboard();
+    const user = userEvent.setup();
+
+    await waitFor(() => {
+      expect(screen.getAllByText("This month")).toHaveLength(2);
+    });
+    expect(router.state.location.searchStr).toBe("");
+    await user.click(
+      screen.getByRole("combobox", { name: "Income & spending period" }),
+    );
+    await user.click(await screen.findByRole("option", { name: "Week" }));
+
+    await waitFor(() => {
+      expect(router.state.location.searchStr).toBe("?period=week");
+    });
+    expect(
+      screen.getByRole("combobox", { name: "Income & spending period" }),
+    ).toHaveTextContent("Week");
+
+    await act(async () => {
+      router.history.back();
+    });
+    await waitFor(() => {
+      expect(router.state.location.searchStr).toBe("");
+    });
+    expect(
+      screen.getByRole("combobox", { name: "Income & spending period" }),
+    ).toHaveTextContent("Month");
+
+    await act(async () => {
+      router.history.forward();
+    });
+    await waitFor(() => {
+      expect(router.state.location.searchStr).toBe("?period=week");
+    });
+    expect(
+      screen.getByRole("combobox", { name: "Income & spending period" }),
+    ).toHaveTextContent("Week");
+
+    const cashflowUrls = urls.filter((url) => url.startsWith("/cashflow"));
+    expect(cashflowUrls.at(-1)).toBe("/cashflow?period=week&currency=IDR");
   });
 
   it("links to the full transactions page from View all", async () => {
@@ -320,7 +510,7 @@ describe("DashboardPage", () => {
 
   it("invalidates dashboard queries and toasts once after a create", async () => {
     installFetch();
-    const queryClient = renderDashboard();
+    const { queryClient } = renderDashboard();
     const invalidate = vi.spyOn(queryClient, "invalidateQueries");
 
     await screen.findAllByText("Seed 01");
@@ -345,5 +535,90 @@ describe("DashboardPage", () => {
         JSON.stringify(["reports"]),
       ]),
     );
+  });
+
+  it("names the cashflow scope and marks the balance all-time", async () => {
+    installFetch();
+    renderDashboard();
+
+    expect(
+      await screen.findByText("Income & spending period"),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("combobox", { name: "Income & spending period" }),
+    ).toBeVisible();
+    expect(screen.getByText("All-time IDR balance")).toBeVisible();
+    expect(screen.queryByText("Cashflow period")).not.toBeInTheDocument();
+  });
+
+  it("shows empty Gmail import state with a settings link", async () => {
+    installFetch();
+    renderDashboard();
+
+    expect(await screen.findByText("No Gmail imports yet")).toBeVisible();
+    expect(screen.getByText("Automatic checks every minute")).toBeVisible();
+    const manage = screen.getByRole("link", {
+      name: "Manage Gmail import",
+    });
+    expect(manage).toHaveAttribute("href", "/settings");
+    expect(
+      screen.queryByText("For connected addresses"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps other widgets when the Gmail endpoint fails", async () => {
+    installFetch({ gmail: true });
+    renderDashboard();
+
+    expect(
+      await screen.findByText("Unable to load Gmail import"),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+    expect(screen.getByText("Rp 9.989.000")).toBeVisible();
+    expect((await screen.findAllByText("Seed 01")).length).toBeGreaterThan(0);
+    expect(screen.queryByText("No Gmail imports yet")).not.toBeInTheDocument();
+  });
+
+  it("reports counts for a single connected address", async () => {
+    installFetch({}, [GMAIL_ACCOUNT]);
+    renderDashboard();
+
+    expect(await screen.findByText("For this address")).toBeVisible();
+    expect(screen.getByText("12 active imported transactions")).toBeVisible();
+    expect(screen.getByText("3 failed messages (all time)")).toBeVisible();
+    expect(
+      screen.getByText(
+        `Last successful sync: ${formatDate(LATEST_SYNC, USER.timezone)} ${formatTime(LATEST_SYNC, USER.timezone)}`,
+      ),
+    ).toBeVisible();
+  });
+
+  it("aggregates connected addresses and shows the latest sync", async () => {
+    installFetch({}, GMAIL_ACCOUNTS);
+    renderDashboard();
+
+    expect(await screen.findByText("For connected addresses")).toBeVisible();
+    expect(screen.getByText("17 active imported transactions")).toBeVisible();
+    expect(screen.getByText("5 failed messages (all time)")).toBeVisible();
+    expect(
+      screen.getByText(
+        `Last successful sync: ${formatDate(LATEST_SYNC, USER.timezone)} ${formatTime(LATEST_SYNC, USER.timezone)}`,
+      ),
+    ).toBeVisible();
+    expect(screen.queryByText("For this address")).not.toBeInTheDocument();
+  });
+
+  it("refetches Gmail import on Refresh", async () => {
+    const { calls } = installFetch({}, GMAIL_ACCOUNTS);
+    renderDashboard();
+
+    await screen.findByText("For connected addresses");
+    expect(calls.gmail).toBe(1);
+
+    await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+
+    await waitFor(() => {
+      expect(calls.gmail).toBe(2);
+    });
   });
 });

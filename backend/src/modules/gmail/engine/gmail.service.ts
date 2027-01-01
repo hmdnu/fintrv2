@@ -1,7 +1,9 @@
 import {
   and,
   asc,
+  count,
   eq,
+  inArray,
   isNotNull,
   isNull,
   lt,
@@ -68,12 +70,24 @@ type AccountFetchResult = {
   readonly failed: boolean;
 };
 
+type GmailAccountCounts = {
+  readonly activeImportedTransactionCount: number;
+  readonly failedMessageCount: number;
+};
+
+const EMPTY_ACCOUNT_COUNTS: GmailAccountCounts = {
+  activeImportedTransactionCount: 0,
+  failedMessageCount: 0,
+};
+
 interface GmailAccount {
   readonly id: string;
   readonly gmailAddress: string;
   readonly status: GmailAccountStatus;
   readonly lastAttemptAt: string | null;
   readonly lastSuccessfulSyncAt: string | null;
+  readonly activeImportedTransactionCount: number;
+  readonly failedMessageCount: number;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -151,7 +165,10 @@ export class GmailService {
     return this.createDb(bindings.DB);
   }
 
-  private toAccount(row: GmailCredentialRow): GmailAccount {
+  private toAccount(
+    row: GmailCredentialRow,
+    counts: GmailAccountCounts,
+  ): GmailAccount {
     return {
       id: row.id,
       gmailAddress: row.gmailAddress,
@@ -164,9 +181,72 @@ export class GmailService {
         row.lastSuccessfulSyncAt === null
           ? null
           : new Date(row.lastSuccessfulSyncAt).toISOString(),
+      activeImportedTransactionCount: counts.activeImportedTransactionCount,
+      failedMessageCount: counts.failedMessageCount,
       createdAt: new Date(row.createdAt).toISOString(),
       updatedAt: new Date(row.updatedAt).toISOString(),
     };
+  }
+
+  private async loadAccountCounts(
+    bindings: AuthBindings,
+    userId: string,
+    emails: readonly string[],
+  ): Promise<Map<string, GmailAccountCounts>> {
+    const counts = new Map<string, GmailAccountCounts>();
+    const sources = [...new Set(emails.map(gmailSource))];
+    if (sources.length === 0) {
+      return counts;
+    }
+
+    const db = this.db(bindings);
+    const [importedRows, failedRows] = await Promise.all([
+      db
+        .select({ source: rawEvents.source, total: count() })
+        .from(transactions)
+        .innerJoin(rawEvents, eq(transactions.rawEventId, rawEvents.id))
+        .where(
+          and(
+            eq(rawEvents.userId, userId),
+            eq(transactions.userId, userId),
+            inArray(rawEvents.source, sources),
+            isNull(transactions.deletedAt),
+          ),
+        )
+        .groupBy(rawEvents.source),
+      db
+        .select({ source: rawEvents.source, total: count() })
+        .from(rawEvents)
+        .where(
+          and(
+            eq(rawEvents.userId, userId),
+            inArray(rawEvents.source, sources),
+            eq(rawEvents.status, "failed"),
+          ),
+        )
+        .groupBy(rawEvents.source),
+    ]);
+
+    const importedBySource = new Map(
+      importedRows.map((row) => [row.source, row.total]),
+    );
+    const failedBySource = new Map(
+      failedRows.map((row) => [row.source, row.total]),
+    );
+    for (const source of sources) {
+      counts.set(source, {
+        activeImportedTransactionCount: importedBySource.get(source) ?? 0,
+        failedMessageCount: failedBySource.get(source) ?? 0,
+      });
+    }
+    return counts;
+  }
+
+  private countsFor(
+    counts: ReadonlyMap<string, GmailAccountCounts>,
+    email: string,
+  ): GmailAccountCounts {
+    return counts.get(gmailSource(email)) ?? EMPTY_ACCOUNT_COUNTS;
   }
 
   private async findRow(
@@ -309,7 +389,10 @@ export class GmailService {
       if (!row) {
         throw new Error("Gmail account insert returned no row");
       }
-      return this.toAccount(row);
+      const counts = await this.loadAccountCounts(bindings, userId, [
+        row.gmailAddress,
+      ]);
+      return this.toAccount(row, this.countsFor(counts, row.gmailAddress));
     } catch (error) {
       if (isUniqueViolation(error)) {
         throw new GmailError("gmail_account_already_linked");
@@ -368,7 +451,10 @@ export class GmailService {
         if (!row) {
           throw new GmailError("gmail_account_not_found");
         }
-        return this.toAccount(row);
+        const counts = await this.loadAccountCounts(bindings, userId, [
+          row.gmailAddress,
+        ]);
+        return this.toAccount(row, this.countsFor(counts, row.gmailAddress));
       }
 
       const [updatedRows] = await db.batch([
@@ -398,7 +484,10 @@ export class GmailService {
       if (!row) {
         throw new GmailError("gmail_account_not_found");
       }
-      return this.toAccount(row);
+      const counts = await this.loadAccountCounts(bindings, userId, [
+        row.gmailAddress,
+      ]);
+      return this.toAccount(row, this.countsFor(counts, row.gmailAddress));
     } catch (error) {
       if (isUniqueViolation(error)) {
         throw new GmailError("gmail_account_already_linked");
@@ -413,7 +502,14 @@ export class GmailService {
       .from(gmailCredentials)
       .where(eq(gmailCredentials.userId, userId))
       .orderBy(asc(gmailCredentials.createdAt), asc(gmailCredentials.id));
-    return rows.map((row) => this.toAccount(row));
+    const counts = await this.loadAccountCounts(
+      bindings,
+      userId,
+      rows.map((row) => row.gmailAddress),
+    );
+    return rows.map((row) =>
+      this.toAccount(row, this.countsFor(counts, row.gmailAddress)),
+    );
   }
 
   async findOne(
@@ -422,7 +518,13 @@ export class GmailService {
     accountId: string,
   ): Promise<GmailAccount | null> {
     const row = await this.findRow(bindings, userId, accountId);
-    return row ? this.toAccount(row) : null;
+    if (!row) {
+      return null;
+    }
+    const counts = await this.loadAccountCounts(bindings, userId, [
+      row.gmailAddress,
+    ]);
+    return this.toAccount(row, this.countsFor(counts, row.gmailAddress));
   }
 
   async disconnect(

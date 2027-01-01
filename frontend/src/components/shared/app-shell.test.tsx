@@ -10,7 +10,7 @@ import {
   Outlet,
   RouterProvider,
 } from "@tanstack/react-router";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockMatchMedia } from "@/test/match-media";
 import { readReturnTo, saveReturnTo } from "@/features/auth/utils";
 import type { PublicUser } from "@/features/auth/api";
@@ -129,6 +129,10 @@ describe("AppShell", () => {
     window.sessionStorage.clear();
   });
 
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it("mounts the desktop shell with one account menu", async () => {
     mockMatchMedia(true);
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(unauthorizedResponse()));
@@ -164,7 +168,6 @@ describe("AppShell", () => {
       "Categories",
       "Scheduled income",
       "Analytics",
-      "Settings",
     ]);
     expect(links.map((link) => link.getAttribute("href"))).toEqual([
       "/",
@@ -172,11 +175,32 @@ describe("AppShell", () => {
       "/categories",
       "/income-schedules",
       "/analytics",
-      "/settings",
     ]);
+    expect(links.every((link) => !link.classList.contains("border-l-2"))).toBe(
+      true,
+    );
     expect(links[0]).toHaveAttribute("aria-current", "page");
     expect(links.slice(1).every((link) => !link.hasAttribute("aria-current")))
       .toBe(true);
+  });
+
+  it("navigates to Settings and shows the build version from the account menu", async () => {
+    mockMatchMedia(true);
+    vi.stubEnv("APP_VERSION", "1.2.3");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(unauthorizedResponse()));
+    const user = userEvent.setup();
+
+    const { router } = renderShell();
+
+    await screen.findByText("Dashboard route");
+    await user.click(screen.getByRole("button", { name: "Account menu" }));
+    expect(await screen.findByTestId("app-version")).toHaveTextContent(
+      "Version 1.2.3",
+    );
+    await user.click(screen.getByRole("menuitem", { name: "Settings" }));
+
+    expect(await screen.findByText("Settings route")).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/settings");
   });
 
   it("marks the matching desktop destination active", async () => {
@@ -216,8 +240,14 @@ describe("AppShell", () => {
     const moreNav = await screen.findByRole("navigation", {
       name: "More navigation",
     });
-    expect(within(moreNav).getAllByRole("link").map((link) => link.textContent))
-      .toEqual(["Scheduled income", "Settings"]);
+    const moreLinks = within(moreNav).getAllByRole("link");
+    expect(moreLinks.map((link) => link.textContent)).toEqual([
+      "Scheduled income",
+      "Settings",
+    ]);
+    expect(
+      moreLinks.every((link) => !link.classList.contains("border-l-2")),
+    ).toBe(true);
 
     await user.click(within(moreNav).getByRole("link", { name: "Settings" }));
 

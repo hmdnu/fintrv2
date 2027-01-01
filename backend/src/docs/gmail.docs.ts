@@ -38,6 +38,8 @@ const gmailAccountSchema = {
     "status",
     "lastAttemptAt",
     "lastSuccessfulSyncAt",
+    "activeImportedTransactionCount",
+    "failedMessageCount",
     "createdAt",
     "updatedAt",
   ],
@@ -49,6 +51,18 @@ const gmailAccountSchema = {
     lastSuccessfulSyncAt: {
       type: ["string", "null"],
       format: "date-time",
+    },
+    activeImportedTransactionCount: {
+      type: "integer",
+      minimum: 0,
+      description:
+        "All-time count of non-deleted transactions linked to raw Gmail events from the currently connected address. Not a latest-run count. Changing the mailbox does not inherit counts from the previous address.",
+    },
+    failedMessageCount: {
+      type: "integer",
+      minimum: 0,
+      description:
+        "All-time count of failed raw Gmail events for the currently connected address, including events whose raw email was purged. Not a latest-run count. Changing the mailbox does not inherit counts from the previous address.",
     },
     createdAt: { type: "string", format: "date-time" },
     updatedAt: { type: "string", format: "date-time" },

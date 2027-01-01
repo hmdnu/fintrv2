@@ -7,6 +7,7 @@ import { ApiError } from "@/lib/api-client";
 import { formatIDR } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { categoriesQueryOptions } from "@/features/categories/api";
+import { CategoryCombobox } from "@/features/categories/components/category-combobox";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { Button } from "@/components/ui/button";
 import {
@@ -18,13 +19,6 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import {
   Sheet,
   SheetContent,
@@ -110,9 +104,15 @@ export function IncomeScheduleForm({
     /^\d+$/.test(amount) && Number.isSafeInteger(Number(amount))
       ? formatIDR(Number(amount))
       : null;
-  const categoryOptions = (categoriesQuery.data ?? []).filter(
-    (category) => category.kind === "income",
-  );
+  const categories = categoriesQuery.data ?? [];
+  const categoryId = watch("categoryId");
+  const unavailableCategoryId =
+    categoryId !== null &&
+    categoryId !== "" &&
+    !categoriesQuery.isPending &&
+    !categories.some((category) => category.id === categoryId)
+      ? categoryId
+      : null;
   const isEditing = schedule !== null;
   const modalTitle = isEditing ? "Edit schedule" : "Add schedule";
   const modalDescription = isEditing
@@ -186,7 +186,7 @@ export function IncomeScheduleForm({
     <div
       className={cn(
         "flex flex-col gap-4",
-        isDesktop ? "max-h-[85vh]" : "h-full",
+        isDesktop ? "max-h-[85vh] min-h-0 flex-1" : "min-h-0 flex-1",
       )}
     >
       <form
@@ -194,7 +194,7 @@ export function IncomeScheduleForm({
         className="flex min-h-0 flex-1 flex-col gap-4"
         noValidate
       >
-        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-0.5">
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 md:px-0.5">
           <div className="flex flex-col gap-2">
             <Label htmlFor="schedule-description">Description</Label>
             <Input
@@ -266,33 +266,21 @@ export function IncomeScheduleForm({
               control={control}
               name="categoryId"
               render={({ field }) => (
-                <Select
-                  value={field.value ?? "none"}
-                  onValueChange={(value) =>
-                    field.onChange(value === "none" ? null : value)
+                <CategoryCombobox
+                  id="schedule-category"
+                  categories={categories}
+                  kind="income"
+                  value={field.value ?? null}
+                  onValueChange={field.onChange}
+                  unavailableCategoryId={unavailableCategoryId}
+                  disabled={categoriesQuery.isPending}
+                  ariaInvalid={Boolean(errors.categoryId)}
+                  ariaDescribedBy={
+                    errors.categoryId
+                      ? "schedule-category-help schedule-category-error"
+                      : "schedule-category-help"
                   }
-                >
-                  <SelectTrigger
-                    id="schedule-category"
-                    className="min-h-11 w-full md:min-h-0"
-                    aria-invalid={Boolean(errors.categoryId)}
-                    aria-describedby={
-                      errors.categoryId
-                        ? "schedule-category-help schedule-category-error"
-                        : "schedule-category-help"
-                    }
-                  >
-                    <SelectValue placeholder="Uncategorized" />
-                  </SelectTrigger>
-                  <SelectContent className="[&_[role=option]]:min-h-11 md:[&_[role=option]]:min-h-0">
-                    <SelectItem value="none">Uncategorized</SelectItem>
-                    {categoryOptions.map((category) => (
-                      <SelectItem key={category.id} value={category.id}>
-                        {category.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                />
               )}
             />
             <p
@@ -396,7 +384,7 @@ export function IncomeScheduleForm({
           ) : null}
         </div>
 
-        <div className="flex gap-2 border-t pt-4">
+        <div className="flex shrink-0 gap-2 border-t pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))] md:pb-0">
           <Button
             type="button"
             variant="outline"

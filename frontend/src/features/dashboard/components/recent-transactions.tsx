@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { ReceiptText } from "lucide-react";
+import { WidgetError } from "@/components/shared/widget-error";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -58,21 +59,12 @@ export function RecentTransactions({
             ))}
           </div>
         ) : transactionsQuery.isError ? (
-          <div className="flex flex-col items-start gap-2">
-            <p className="text-sm text-negative">
-              Unable to load recent transactions
-            </p>
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-11 lg:h-7"
-              onClick={() => {
-                void transactionsQuery.refetch();
-              }}
-            >
-              Retry
-            </Button>
-          </div>
+          <WidgetError
+            message="Unable to load recent transactions"
+            onRetry={() => {
+              void transactionsQuery.refetch();
+            }}
+          />
         ) : transactions.length === 0 ? (
           <div className="flex flex-col items-start gap-2">
             <ReceiptText

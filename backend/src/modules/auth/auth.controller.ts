@@ -8,7 +8,7 @@ import {
   OAUTH_BROWSER_COOKIE_NAME,
   OAUTH_BROWSER_TTL_SECONDS,
   SESSION_COOKIE_NAME,
-} from "../../constants/auth.constants";
+} from "../../constants";
 import { apiResponse } from "../../libs/response.lib";
 import { setSessionCookie } from "../../libs/session-cookie.lib";
 import {

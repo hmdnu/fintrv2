@@ -3,11 +3,11 @@ import { Mail, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
+import { WidgetError } from "@/components/shared/widget-error";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Card,
-  CardAction,
   CardContent,
   CardDescription,
   CardHeader,
@@ -24,7 +24,7 @@ import {
 import { GmailForm } from "./gmail-form";
 
 const STATUS_LABELS: Record<GmailAccount["status"], string> = {
-  ok: "Connected",
+  ok: "Credential saved",
   syncing: "Syncing",
   error: "Needs attention",
 };
@@ -125,10 +125,15 @@ export function GmailAccounts({ timezone }: GmailAccountsProps) {
           Gmail accounts
         </CardTitle>
         <CardDescription>
-          Connected means the credential is saved. It does not mean email has
-          synced yet.
+          A saved credential does not prove a sync. The timestamps below show
+          actual Gmail checks.
         </CardDescription>
-        <CardAction className="flex flex-wrap items-center gap-2">
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="flex flex-wrap gap-2 md:justify-end">
+          <p className="text-sm leading-5 text-muted-foreground text-pretty md:mr-auto md:self-center">
+            Checks Gmail automatically every minute
+          </p>
           <Button
             type="button"
             variant="outline"
@@ -141,7 +146,7 @@ export function GmailAccounts({ timezone }: GmailAccountsProps) {
             }}
           >
             <RefreshCw aria-hidden="true" className="size-4" />
-            Refresh status
+            Check status
           </Button>
           <Button
             type="button"
@@ -151,9 +156,7 @@ export function GmailAccounts({ timezone }: GmailAccountsProps) {
           >
             Connect account
           </Button>
-        </CardAction>
-      </CardHeader>
-      <CardContent>
+        </div>
         {accountsQuery.isPending ? (
           <div className="space-y-2" aria-busy="true">
             {Array.from({ length: 2 }, (_, index) => (
@@ -161,22 +164,12 @@ export function GmailAccounts({ timezone }: GmailAccountsProps) {
             ))}
           </div>
         ) : accountsQuery.isError && accounts.length === 0 ? (
-          <div className="flex flex-col items-start gap-2">
-            <p className="text-sm text-negative">
-              Unable to load Gmail accounts
-            </p>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-11 md:h-7"
-              onClick={() => {
-                void accountsQuery.refetch();
-              }}
-            >
-              Retry
-            </Button>
-          </div>
+          <WidgetError
+            message="Unable to load Gmail accounts"
+            onRetry={() => {
+              void accountsQuery.refetch();
+            }}
+          />
         ) : accounts.length === 0 ? (
           <div className="flex flex-col items-start gap-2">
             <Mail
@@ -185,7 +178,7 @@ export function GmailAccounts({ timezone }: GmailAccountsProps) {
             />
             <p className="text-sm font-medium">No Gmail accounts yet</p>
             <p className="text-sm text-muted-foreground">
-              Connect a Gmail account to import transactions automatically.
+              Connect Gmail to import transactions automatically.
             </p>
             <Button
               type="button"
@@ -215,6 +208,16 @@ export function GmailAccounts({ timezone }: GmailAccountsProps) {
                       {STATUS_LABELS[account.status]}
                     </Badge>
                   </div>
+                  <p
+                    className="text-sm text-muted-foreground"
+                    data-testid={`gmail-counts-${account.id}`}
+                  >
+                    <span className="font-medium text-foreground">
+                      For this address
+                    </span>
+                    {` ${account.activeImportedTransactionCount} active imported · `}
+                    {`${account.failedMessageCount} failed messages (all time)`}
+                  </p>
                   <p className="text-sm text-muted-foreground">
                     Last attempt:{" "}
                     {account.lastAttemptAt

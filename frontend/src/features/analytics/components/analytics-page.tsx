@@ -1,8 +1,14 @@
-import { useQuery, type UseQueryResult } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useQuery,
+  type UseQueryResult,
+} from "@tanstack/react-query";
+import { useNavigate, useSearch } from "@tanstack/react-router";
 import { ChartPie } from "lucide-react";
-import { Suspense, lazy, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useEffect } from "react";
 import { RoutePending } from "@/app/route-state";
-import { Button } from "@/components/ui/button";
+import { PageHeader } from "@/components/shared/page-header";
+import { WidgetError } from "@/components/shared/widget-error";
 import {
   Card,
   CardContent,
@@ -21,6 +27,7 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { currentUserQueryOptions } from "@/features/auth/api";
+import { cn } from "@/lib/utils";
 import {
   formatDateOnly,
   formatIDR,
@@ -32,7 +39,7 @@ import {
   type Report,
   type ReportQuery,
 } from "../api";
-import { getReportRangeErrors } from "../schemas";
+import { getReportRangeErrors, type ReportRangeErrors } from "../schemas";
 
 const ReportChart = lazy(() => import("./report-chart"));
 
@@ -61,17 +68,105 @@ function isRangePreset(value: string): value is RangePreset {
   return RANGE_PRESETS.some((preset) => preset.value === value);
 }
 
-function WidgetSkeleton({ title }: { title: string }) {
+type ReportRangeState =
+  | { status: "ready" }
+  | { status: "waiting" }
+  | { status: "idle"; message: string }
+  | { status: "invalid" };
+
+const INVALID_RANGE_COPY = "Fix the dates to view this report";
+
+function getRangeErrorDescriptionIds(
+  errors: ReportRangeErrors | null,
+): string | undefined {
+  const ids = [
+    errors?.from ? "analytics-from-error" : null,
+    errors?.to ? "analytics-to-error" : null,
+  ].filter((id): id is string => id !== null);
+  return ids.length > 0 ? ids.join(" ") : undefined;
+}
+
+function getReportRangeState(
+  hasUser: boolean,
+  presetDatesMatch: boolean,
+  from: string,
+  to: string,
+  errors: ReportRangeErrors | null,
+): ReportRangeState {
+  if (!hasUser || !presetDatesMatch) return { status: "waiting" };
+  if (from === "" && to === "") {
+    return {
+      status: "idle",
+      message: "Choose a start and end date to view this report",
+    };
+  }
+  if (from === "") {
+    return { status: "idle", message: "Choose a start date to view this report" };
+  }
+  if (to === "") {
+    return { status: "idle", message: "Choose an end date to view this report" };
+  }
+  if (errors !== null) return { status: "invalid" };
+  return { status: "ready" };
+}
+
+function rangeForPreset(
+  preset: RangePreset,
+  timeZone: string,
+): { from: string; to: string } {
+  if (preset === "last-month") return getCalendarMonthRange(timeZone, -1);
+  if (preset === "last-3-months") return getCalendarMonthRange(timeZone, -2, 0);
+  return getCalendarMonthRange(timeZone, 0);
+}
+
+function UpdatingNotice() {
+  return (
+    <p role="status" className="text-xs text-muted-foreground">
+      Updating results…
+    </p>
+  );
+}
+
+function StaleError({
+  message,
+  onRetry,
+}: {
+  message: string;
+  onRetry: () => void;
+}) {
+  return (
+    <p className="text-sm text-negative">
+      {message}{" "}
+      <button
+        type="button"
+        className="-my-3 inline-flex min-h-11 items-center underline underline-offset-2 md:my-0 md:min-h-0"
+        onClick={onRetry}
+      >
+        Retry
+      </button>
+    </p>
+  );
+}
+
+function WidgetSkeleton({
+  title,
+  variant,
+}: {
+  title: string;
+  variant: "trend" | "category";
+}) {
   return (
     <Card aria-busy="true">
       <CardHeader>
         <CardTitle role="heading" aria-level={2}>
           {title}
         </CardTitle>
+        <Skeleton className="h-5 w-40" />
       </CardHeader>
-      <CardContent className="space-y-3">
-        <Skeleton className="h-4 w-40" />
-        <Skeleton className="h-44 w-full" />
+      <CardContent>
+        <Skeleton
+          className={variant === "category" ? "h-[220px] w-full" : "h-64 w-full"}
+        />
       </CardContent>
     </Card>
   );
@@ -79,53 +174,80 @@ function WidgetSkeleton({ title }: { title: string }) {
 
 function SummaryCard({
   title,
+  kind,
   query,
+  rangeState,
+  rangeErrorIds,
   errorCopy,
 }: {
   title: string;
+  kind: "income" | "spending";
   query: UseQueryResult<Report>;
+  rangeState: ReportRangeState;
+  rangeErrorIds?: string;
   errorCopy: string;
 }) {
   const report = query.data;
+  const isUpdating =
+    rangeState.status === "ready" && query.isFetching && report !== undefined;
 
   return (
-    <Card>
+    <Card aria-busy={isUpdating ? true : undefined}>
       <CardHeader>
         <CardTitle role="heading" aria-level={2}>
           {title}
         </CardTitle>
         <CardDescription>
-          {report
+          {rangeState.status === "ready" && report
             ? `${formatDateOnly(report.from)} – ${formatDateOnly(report.to)}`
             : `Total ${title.toLowerCase()} for the selected range`}
         </CardDescription>
       </CardHeader>
       <CardContent>
-        {query.isPending ? (
-          <div className="space-y-2" aria-busy="true">
+        {rangeState.status === "idle" || rangeState.status === "invalid" ? (
+          <p
+            className="text-sm text-muted-foreground"
+            aria-describedby={
+              rangeState.status === "invalid" ? rangeErrorIds : undefined
+            }
+          >
+            {rangeState.status === "idle" ? rangeState.message : INVALID_RANGE_COPY}
+          </p>
+        ) : query.isPending ? (
+          <div aria-busy="true">
             <Skeleton className="h-8 w-40" />
-            <Skeleton className="h-4 w-24" />
           </div>
-        ) : query.isError ? (
-          <div className="flex flex-col items-start gap-2">
-            <p className="text-sm text-negative">{errorCopy}</p>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-11 lg:h-7"
-              onClick={() => {
+        ) : report === undefined ? (
+          query.isError ? (
+            <WidgetError
+              message={errorCopy}
+              onRetry={() => {
                 void query.refetch();
               }}
+            />
+          ) : null
+        ) : (
+          <div className="space-y-2">
+            {query.isError ? (
+              <StaleError
+                message="Unable to refresh this total."
+                onRetry={() => {
+                  void query.refetch();
+                }}
+              />
+            ) : isUpdating ? (
+              <UpdatingNotice />
+            ) : null}
+            <p
+              className={cn(
+                "text-2xl font-semibold tabular-nums",
+                kind === "income" ? "text-income" : "text-negative",
+              )}
             >
-              Retry
-            </Button>
+              {formatIDR(report.total)}
+            </p>
           </div>
-        ) : report ? (
-          <p className="text-2xl font-semibold tabular-nums">
-            {formatIDR(report.total)}
-          </p>
-        ) : null}
+        )}
       </CardContent>
     </Card>
   );
@@ -136,6 +258,8 @@ function ReportWidget({
   kind,
   variant,
   query,
+  rangeState,
+  rangeErrorIds,
   errorCopy,
   emptyCopy,
 }: {
@@ -143,40 +267,12 @@ function ReportWidget({
   kind: "income" | "spending";
   variant: "trend" | "category";
   query: UseQueryResult<Report>;
+  rangeState: ReportRangeState;
+  rangeErrorIds?: string;
   errorCopy: string;
   emptyCopy: string;
 }) {
-  if (query.isPending) return <WidgetSkeleton title={title} />;
-
-  if (query.isError) {
-    return (
-      <Card>
-        <CardHeader>
-          <CardTitle role="heading" aria-level={2}>
-            {title}
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="flex flex-col items-start gap-2">
-          <p className="text-sm text-negative">{errorCopy}</p>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="h-11 lg:h-7"
-            onClick={() => {
-              void query.refetch();
-            }}
-          >
-            Retry
-          </Button>
-        </CardContent>
-      </Card>
-    );
-  }
-
-  if (!query.data) return null;
-
-  if (query.data.total === 0 || query.data.points.length === 0) {
+  if (rangeState.status === "idle" || rangeState.status === "invalid") {
     return (
       <Card>
         <CardHeader>
@@ -184,11 +280,78 @@ function ReportWidget({
             {title}
           </CardTitle>
           <CardDescription>
+            {rangeState.status === "idle"
+              ? "Choose a date range to see this report."
+              : "The selected date range is invalid."}
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <p
+            className="text-sm text-muted-foreground"
+            aria-describedby={
+              rangeState.status === "invalid" ? rangeErrorIds : undefined
+            }
+          >
+            {rangeState.status === "idle" ? rangeState.message : INVALID_RANGE_COPY}
+          </p>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (query.isPending)
+    return <WidgetSkeleton title={title} variant={variant} />;
+
+  if (!query.data) {
+    if (!query.isError) return null;
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle role="heading" aria-level={2}>
+            {title}
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          <WidgetError
+            message={errorCopy}
+            onRetry={() => {
+              void query.refetch();
+            }}
+          />
+        </CardContent>
+      </Card>
+    );
+  }
+
+  const isUpdating = query.isFetching;
+  const reportTitle =
+    variant === "trend" && isTrendGrouping(query.data.groupBy)
+      ? title.replace(/by (day|week|month)$/, `by ${query.data.groupBy}`)
+      : title;
+
+  if (query.data.total === 0 || query.data.points.length === 0) {
+    return (
+      <Card aria-busy={isUpdating ? true : undefined}>
+        <CardHeader>
+          <CardTitle role="heading" aria-level={2}>
+            {reportTitle}
+          </CardTitle>
+          <CardDescription>
             {formatDateOnly(query.data.from)} –{" "}
             {formatDateOnly(query.data.to)}
           </CardDescription>
         </CardHeader>
         <CardContent>
+          {query.isError ? (
+            <StaleError
+              message="Unable to refresh this report."
+              onRetry={() => {
+                void query.refetch();
+              }}
+            />
+          ) : isUpdating ? (
+            <UpdatingNotice />
+          ) : null}
           <div className="flex flex-col items-start gap-2">
             <ChartPie
               aria-hidden="true"
@@ -202,55 +365,120 @@ function ReportWidget({
   }
 
   return (
-    <Suspense fallback={<WidgetSkeleton title={title} />}>
-      <ReportChart
-        title={title}
-        kind={kind}
-        variant={variant}
-        report={query.data}
-      />
-    </Suspense>
+    <div className="space-y-2" aria-busy={isUpdating ? true : undefined}>
+      {query.isError ? (
+        <StaleError
+          message="Unable to refresh this report."
+          onRetry={() => {
+            void query.refetch();
+          }}
+        />
+      ) : isUpdating ? (
+        <UpdatingNotice />
+      ) : null}
+      <Suspense
+        fallback={<WidgetSkeleton title={reportTitle} variant={variant} />}
+      >
+        <ReportChart
+          title={reportTitle}
+          kind={kind}
+          variant={variant}
+          report={query.data}
+        />
+      </Suspense>
+    </div>
   );
 }
 
 export default function AnalyticsPage() {
   const { data: user } = useQuery(currentUserQueryOptions());
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
-  const [groupBy, setGroupBy] = useState<TrendGrouping>("month");
-  const [rangePreset, setRangePreset] = useState<RangePreset>("this-month");
-  const initialized = useRef(false);
+  const search = useSearch({ from: "/authenticated/analytics" });
+  const navigate = useNavigate({ from: "/analytics" });
 
-  useEffect(() => {
-    if (!user || initialized.current) return;
-    const range = getCalendarMonthRange(user.timezone, 0);
-    setFrom(range.from);
-    setTo(range.to);
-    initialized.current = true;
-  }, [user]);
+  const rangePreset: RangePreset = search.range ?? "this-month";
+  const groupBy: TrendGrouping = search.groupBy ?? "month";
+  const from = search.from ?? "";
+  const to = search.to ?? "";
 
   const timezone = user?.timezone ?? "UTC";
+  const canonicalRange =
+    user && rangePreset !== "custom"
+      ? rangeForPreset(rangePreset, user.timezone)
+      : null;
+
+  useEffect(() => {
+    if (!user || rangePreset === "custom") return;
+    const expected = rangeForPreset(rangePreset, user.timezone);
+    if (from === expected.from && to === expected.to) return;
+    void navigate({
+      replace: true,
+      search: (previous) => ({
+        ...previous,
+        range: rangePreset === "this-month" ? undefined : rangePreset,
+        from: expected.from,
+        to: expected.to,
+      }),
+    });
+  }, [from, navigate, rangePreset, to, user]);
 
   function selectRangePreset(value: string) {
-    if (!isRangePreset(value)) return;
-    setRangePreset(value);
-    if (value === "custom") return;
+    if (!isRangePreset(value) || value === rangePreset) return;
 
-    let range: { from: string; to: string };
-    if (value === "last-month") {
-      range = getCalendarMonthRange(timezone, -1);
-    } else if (value === "last-3-months") {
-      range = getCalendarMonthRange(timezone, -2, 0);
-    } else {
-      range = getCalendarMonthRange(timezone, 0);
+    if (value === "custom") {
+      const current = rangeForPreset(rangePreset, timezone);
+      void navigate({
+        search: (previous) => ({
+          ...previous,
+          range: "custom",
+          from: from === "" ? current.from : from,
+          to: to === "" ? current.to : to,
+        }),
+      });
+      return;
     }
-    setFrom(range.from);
-    setTo(range.to);
+
+    const range = rangeForPreset(value, timezone);
+    void navigate({
+      search: (previous) => ({
+        ...previous,
+        range: value === "this-month" ? undefined : value,
+        from: range.from,
+        to: range.to,
+      }),
+    });
+  }
+
+  function selectGrouping(value: string) {
+    if (!isTrendGrouping(value) || value === groupBy) return;
+    void navigate({
+      search: (previous) => ({
+        ...previous,
+        groupBy: value === "month" ? undefined : value,
+      }),
+    });
+  }
+
+  function updateBound(bound: "from" | "to", value: string) {
+    void navigate({
+      search: (previous) => ({
+        ...previous,
+        range: "custom",
+        [bound]: value === "" ? undefined : value,
+      }),
+    });
   }
 
   const rangeErrors = getReportRangeErrors(from, to);
-  const isRangeValid =
-    Boolean(user) && from !== "" && to !== "" && rangeErrors === null;
+  const rangeErrorIds = getRangeErrorDescriptionIds(rangeErrors);
+  const rangeState = getReportRangeState(
+    Boolean(user),
+    canonicalRange === null ||
+      (from === canonicalRange.from && to === canonicalRange.to),
+    from,
+    to,
+    rangeErrors,
+  );
+  const isRangeValid = rangeState.status === "ready";
 
   const trendQuery: ReportQuery = {
     groupBy,
@@ -266,14 +494,17 @@ export default function AnalyticsPage() {
   const incomeQuery = useQuery({
     ...incomeReportQueryOptions(timezone, trendQuery),
     enabled: isRangeValid,
+    placeholderData: keepPreviousData,
   });
   const spendingQuery = useQuery({
     ...spendingReportQueryOptions(timezone, trendQuery),
     enabled: isRangeValid,
+    placeholderData: keepPreviousData,
   });
   const categoryReportQuery = useQuery({
     ...spendingReportQueryOptions(timezone, categoryQuery),
     enabled: isRangeValid,
+    placeholderData: keepPreviousData,
   });
 
   if (!user) return <RoutePending />;
@@ -287,25 +518,23 @@ export default function AnalyticsPage() {
 
   return (
     <div className="space-y-6">
-      <header className="space-y-1">
-        <h1 className="text-2xl font-semibold">Analytics</h1>
-        <p className="text-sm text-muted-foreground">
-          Income and spending over the range you choose.
-        </p>
-      </header>
+      <PageHeader
+        title="Analytics"
+        description="Compare income and spending by period and category."
+      />
 
       <Card>
         <CardHeader>
           <CardTitle role="heading" aria-level={2}>
             Filters
           </CardTitle>
-          <CardDescription>
+          <CardDescription className="text-pretty">
             Dates are inclusive in {timezone}.
           </CardDescription>
         </CardHeader>
         <CardContent>
           <div className="grid gap-4 sm:grid-cols-2">
-            <div className="space-y-1.5">
+            <div className="w-full max-w-xs space-y-1.5">
               <Label htmlFor="analytics-range">Range</Label>
               <Select value={rangePreset} onValueChange={selectRangePreset}>
                 <SelectTrigger
@@ -324,14 +553,9 @@ export default function AnalyticsPage() {
                 </SelectContent>
               </Select>
             </div>
-            <div className="space-y-1.5">
+            <div className="w-full max-w-xs space-y-1.5">
               <Label htmlFor="analytics-grouping">Group by</Label>
-              <Select
-                value={groupBy}
-                onValueChange={(value) => {
-                  if (isTrendGrouping(value)) setGroupBy(value);
-                }}
-              >
+              <Select value={groupBy} onValueChange={selectGrouping}>
                 <SelectTrigger
                   id="analytics-grouping"
                   className="h-11 w-full lg:h-8"
@@ -350,18 +574,19 @@ export default function AnalyticsPage() {
             </div>
             {rangePreset === "custom" ? (
               <>
-                <div className="space-y-1.5">
+                <div className="w-full max-w-xs space-y-1.5">
                   <Label htmlFor="analytics-from">From</Label>
                   <Input
                     id="analytics-from"
                     type="date"
+                    className="min-h-11 md:min-h-0"
                     value={from}
                     aria-invalid={Boolean(rangeErrors?.from)}
                     aria-describedby={
                       rangeErrors?.from ? "analytics-from-error" : undefined
                     }
                     onChange={(event) => {
-                      setFrom(event.target.value);
+                      updateBound("from", event.target.value);
                     }}
                   />
                   {rangeErrors?.from ? (
@@ -373,18 +598,19 @@ export default function AnalyticsPage() {
                     </p>
                   ) : null}
                 </div>
-                <div className="space-y-1.5">
+                <div className="w-full max-w-xs space-y-1.5">
                   <Label htmlFor="analytics-to">To</Label>
                   <Input
                     id="analytics-to"
                     type="date"
+                    className="min-h-11 md:min-h-0"
                     value={to}
                     aria-invalid={Boolean(rangeErrors?.to)}
                     aria-describedby={
                       rangeErrors?.to ? "analytics-to-error" : undefined
                     }
                     onChange={(event) => {
-                      setTo(event.target.value);
+                      updateBound("to", event.target.value);
                     }}
                   />
                   {rangeErrors?.to ? (
@@ -405,12 +631,18 @@ export default function AnalyticsPage() {
       <section aria-label="Totals" className="grid gap-4 sm:grid-cols-2">
         <SummaryCard
           title="Income"
+          kind="income"
           query={incomeQuery}
+          rangeState={rangeState}
+          rangeErrorIds={rangeErrorIds}
           errorCopy="Unable to load income total"
         />
         <SummaryCard
           title="Spending"
+          kind="spending"
           query={spendingQuery}
+          rangeState={rangeState}
+          rangeErrorIds={rangeErrorIds}
           errorCopy="Unable to load spending total"
         />
       </section>
@@ -421,6 +653,8 @@ export default function AnalyticsPage() {
           kind="income"
           variant="trend"
           query={incomeQuery}
+          rangeState={rangeState}
+          rangeErrorIds={rangeErrorIds}
           errorCopy="Unable to load income trend"
           emptyCopy="No income in this range."
         />
@@ -429,6 +663,8 @@ export default function AnalyticsPage() {
           kind="spending"
           variant="trend"
           query={spendingQuery}
+          rangeState={rangeState}
+          rangeErrorIds={rangeErrorIds}
           errorCopy="Unable to load spending trend"
           emptyCopy="No spending in this range."
         />
@@ -440,6 +676,8 @@ export default function AnalyticsPage() {
           kind="spending"
           variant="category"
           query={categoryReportQuery}
+          rangeState={rangeState}
+          rangeErrorIds={rangeErrorIds}
           errorCopy="Unable to load category breakdown"
           emptyCopy="No category spending in this range."
         />

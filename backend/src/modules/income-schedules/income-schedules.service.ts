@@ -1,10 +1,13 @@
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import { createDatabase } from "../../../database/client";
 import { categories } from "../../../database/schema/categories.schema";
 import { incomeSchedules } from "../../../database/schema/income-schedules.schema";
+import { transactions } from "../../../database/schema/transactions.schema";
+import { users } from "../../../database/schema/users.schema";
 import type { AuthBindings } from "../../types/app-env.types";
 import { isoFromEpoch } from "../../libs/time.lib";
 import { categoryKindSchema } from "../categories/categories.dto";
+import { getIncomeScheduleMetadata } from "./income-schedule-occurrence";
 import type {
   CreateIncomeScheduleInput,
   UpdateIncomeScheduleInput,
@@ -34,6 +37,14 @@ export interface IncomeSchedule {
   readonly timeOfDay: string;
   readonly createdAt: string;
   readonly updatedAt: string;
+  readonly nextPostingAt: string | null;
+  readonly missedOccurrenceCount: number;
+}
+
+interface IncomeScheduleContext {
+  readonly nowEpochMs: number;
+  readonly timeZone: string;
+  readonly postedLocalDates: ReadonlyMap<string, ReadonlySet<string>>;
 }
 
 type IncomeScheduleErrorCode =
@@ -59,7 +70,19 @@ export class IncomeSchedulesService {
     return this.createDb(bindings.DB);
   }
 
-  private toIncomeSchedule(row: IncomeScheduleRow): IncomeSchedule {
+  private toIncomeSchedule(
+    row: IncomeScheduleRow,
+    context: IncomeScheduleContext,
+  ): IncomeSchedule {
+    const metadata = getIncomeScheduleMetadata(
+      context.nowEpochMs,
+      context.timeZone,
+      row.dayOfMonth,
+      row.timeOfDay,
+      new Date(row.createdAt).getTime(),
+      new Date(row.updatedAt).getTime(),
+      context.postedLocalDates.get(row.id) ?? new Set<string>(),
+    );
     return {
       id: row.id,
       categoryId: row.categoryId,
@@ -70,7 +93,53 @@ export class IncomeSchedulesService {
       timeOfDay: row.timeOfDay,
       createdAt: new Date(row.createdAt).toISOString(),
       updatedAt: new Date(row.updatedAt).toISOString(),
+      nextPostingAt:
+        metadata.nextPostingEpochMs === null
+          ? null
+          : isoFromEpoch(metadata.nextPostingEpochMs),
+      missedOccurrenceCount: metadata.missedOccurrenceCount,
     };
+  }
+
+  private async loadContext(
+    bindings: AuthBindings,
+    userId: string,
+    nowEpochMs: number,
+    rows: readonly IncomeScheduleRow[],
+  ): Promise<IncomeScheduleContext> {
+    const userRows = await this.db(bindings)
+      .select({ timezone: users.timezone })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    const timeZone = userRows[0]?.timezone;
+    if (!timeZone) {
+      throw new Error("Income schedule owner is missing");
+    }
+
+    const scheduleIds = [...new Set(rows.map((row) => row.id))];
+    const postedLocalDates = new Map<string, Set<string>>();
+    if (scheduleIds.length > 0) {
+      const postedRows = await this.db(bindings)
+        .select({
+          incomeScheduleId: transactions.incomeScheduleId,
+          scheduledFor: transactions.scheduledFor,
+        })
+        .from(transactions)
+        .where(inArray(transactions.incomeScheduleId, scheduleIds));
+      for (const posted of postedRows) {
+        if (posted.incomeScheduleId === null || posted.scheduledFor === null) {
+          continue;
+        }
+        const localDate = posted.scheduledFor.slice(0, 10);
+        const dates =
+          postedLocalDates.get(posted.incomeScheduleId) ?? new Set<string>();
+        dates.add(localDate);
+        postedLocalDates.set(posted.incomeScheduleId, dates);
+      }
+    }
+
+    return { nowEpochMs, timeZone, postedLocalDates };
   }
 
   private async findActiveRow(
@@ -130,7 +199,8 @@ export class IncomeSchedulesService {
       );
     }
 
-    const now = isoFromEpoch(this.now());
+    const nowEpochMs = this.now();
+    const now = isoFromEpoch(nowEpochMs);
     const rows = await this.db(bindings)
       .insert(incomeSchedules)
       .values({
@@ -151,7 +221,10 @@ export class IncomeSchedulesService {
     if (!row) {
       throw new Error("Income schedule insert returned no row");
     }
-    return this.toIncomeSchedule(row);
+    const context = await this.loadContext(bindings, userId, nowEpochMs, [
+      row,
+    ]);
+    return this.toIncomeSchedule(row, context);
   }
 
   async list(
@@ -172,7 +245,9 @@ export class IncomeSchedulesService {
         asc(incomeSchedules.timeOfDay),
         asc(incomeSchedules.id),
       );
-    return rows.map((row) => this.toIncomeSchedule(row));
+    const nowEpochMs = this.now();
+    const context = await this.loadContext(bindings, userId, nowEpochMs, rows);
+    return rows.map((row) => this.toIncomeSchedule(row, context));
   }
 
   async findOne(
@@ -181,7 +256,11 @@ export class IncomeSchedulesService {
     id: string,
   ): Promise<IncomeSchedule | null> {
     const row = await this.findActiveRow(bindings, userId, id);
-    return row ? this.toIncomeSchedule(row) : null;
+    if (!row) {
+      return null;
+    }
+    const context = await this.loadContext(bindings, userId, this.now(), [row]);
+    return this.toIncomeSchedule(row, context);
   }
 
   async update(
@@ -202,8 +281,9 @@ export class IncomeSchedulesService {
       );
     }
 
+    const nowEpochMs = this.now();
     const changes: IncomeScheduleChanges = {
-      updatedAt: isoFromEpoch(this.now()),
+      updatedAt: isoFromEpoch(nowEpochMs),
     };
     if (input.categoryId !== undefined) {
       changes.categoryId = input.categoryId;
@@ -239,7 +319,8 @@ export class IncomeSchedulesService {
     if (!row) {
       throw new IncomeScheduleError("income_schedule_not_found");
     }
-    return this.toIncomeSchedule(row);
+    const context = await this.loadContext(bindings, userId, nowEpochMs, [row]);
+    return this.toIncomeSchedule(row, context);
   }
 
   async remove(

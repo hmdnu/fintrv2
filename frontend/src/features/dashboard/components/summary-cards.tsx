@@ -7,7 +7,9 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
+import { WidgetError } from "@/components/shared/widget-error";
 import {
   Select,
   SelectContent,
@@ -38,28 +40,6 @@ function isCashflowPeriod(value: string): value is CashflowPeriod {
   return PERIODS.some((option) => option.value === value);
 }
 
-function WidgetError({
-  message,
-  onRetry,
-}: {
-  message: string;
-  onRetry: () => void;
-}) {
-  return (
-    <div className="flex flex-col items-start gap-2">
-      <p className="text-sm text-negative">{message}</p>
-      <Button
-        variant="outline"
-        size="sm"
-        className="h-11 lg:h-7"
-        onClick={onRetry}
-      >
-        Retry
-      </Button>
-    </div>
-  );
-}
-
 type SummaryCardsProps = {
   timezone: string;
   period: CashflowPeriod;
@@ -87,31 +67,36 @@ export function SummaryCards({
 
   return (
     <section className="space-y-3" aria-label="Cashflow summary">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-sm font-medium text-muted-foreground">
-          Cashflow period
-        </h2>
-        <Select
-          value={period}
-          onValueChange={(value) => {
-            if (isCashflowPeriod(value)) onPeriodChange(value);
-          }}
-        >
-          <SelectTrigger
-            id="cashflow-period"
-            aria-label="Cashflow period"
-            className="h-11 w-36 lg:h-8"
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="flex items-center gap-2">
+          <Label
+            htmlFor="cashflow-period"
+            className="text-sm font-medium text-muted-foreground"
           >
-            <SelectValue>{periodLabel}</SelectValue>
-          </SelectTrigger>
-          <SelectContent>
-            {PERIODS.map((option) => (
-              <SelectItem key={option.value} value={option.value}>
-                {option.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+            Income &amp; spending period
+          </Label>
+          <Select
+            value={period}
+            onValueChange={(value) => {
+              if (isCashflowPeriod(value)) onPeriodChange(value);
+            }}
+          >
+            <SelectTrigger
+              id="cashflow-period"
+              aria-label="Income & spending period"
+              className="h-11 w-36 lg:h-8"
+            >
+              <SelectValue>{periodLabel}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              {PERIODS.map((option) => (
+                <SelectItem key={option.value} value={option.value}>
+                  {option.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
       </div>
 
       <div className="grid gap-4 sm:grid-cols-3">
@@ -120,7 +105,7 @@ export function SummaryCards({
             <CardTitle role="heading" aria-level={2}>
               Current balance
             </CardTitle>
-            <CardDescription>IDR</CardDescription>
+            <CardDescription>All-time IDR balance</CardDescription>
           </CardHeader>
           <CardContent>
             {balancesQuery.isPending ? (
@@ -214,7 +199,7 @@ export function SummaryCards({
               />
             ) : summary ? (
               <div className="space-y-1">
-                <p className="text-2xl font-semibold tabular-nums">
+                <p className="text-2xl font-semibold tabular-nums text-negative">
                   {formatIDR(summary.spending)}
                 </p>
                 {noCashflowActivity ? (

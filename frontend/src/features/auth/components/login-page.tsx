@@ -59,7 +59,13 @@ export default function LoginPage() {
         className="flex min-h-svh items-center justify-center bg-background px-4 py-10"
       >
         <div className="flex w-full max-w-[368px] flex-col items-center rounded-2xl border border-border bg-card p-5 text-center shadow-sm sm:p-6">
-          <span className="mb-6 text-2xl font-semibold tracking-tight text-primary-text">
+          <span className="mb-6 flex items-center justify-center gap-2 text-2xl font-semibold tracking-tight text-primary-text">
+            <img
+              src="/favicon.svg"
+              alt=""
+              aria-hidden="true"
+              className="size-8"
+            />
             K.A.S
           </span>
           <div className="flex w-full flex-col items-center gap-3">
@@ -80,13 +86,19 @@ export default function LoginPage() {
     <main className="flex min-h-svh items-center justify-center bg-background px-4 py-10">
       <div className="flex w-full max-w-[368px] flex-col items-center rounded-2xl border border-border bg-card p-5 text-center shadow-sm sm:p-6">
         <header className="mb-8 flex flex-col items-center">
-          <span className="mb-6 text-2xl font-semibold tracking-tight text-primary-text">
+          <span className="mb-6 flex items-center justify-center gap-2 text-2xl font-semibold tracking-tight text-primary-text">
+            <img
+              src="/favicon.svg"
+              alt=""
+              aria-hidden="true"
+              className="size-8"
+            />
             K.A.S
           </span>
           <h1 className="text-lg leading-7 font-medium tracking-tight">
             Welcome back
           </h1>
-          <p className="mt-2 max-w-[280px] text-[13px] leading-5 text-muted-foreground">
+          <p className="mt-2 max-w-[280px] text-[13px] leading-5 text-muted-foreground text-pretty">
             Track your income and spending in one place.
           </p>
         </header>
@@ -116,7 +128,7 @@ export default function LoginPage() {
             disabled={pending}
             onClick={() => void beginGoogleSignIn()}
           >
-            {pending ? "Redirecting to Google…" : "Continue with Google SSO"}
+            {pending ? "Redirecting to Google…" : "Continue with Google"}
           </Button>
 
           <div className="flex flex-col gap-1 px-1">
@@ -136,8 +148,8 @@ export default function LoginPage() {
                 Stay logged in
               </Label>
             </div>
-            <p className="pl-6 text-xs leading-4 text-muted-foreground">
-              Keep you signed in on this device for 30 days.
+            <p className="pl-6 text-xs leading-4 text-muted-foreground text-pretty">
+              Stay signed in on this device for 30 days.
             </p>
           </div>
 

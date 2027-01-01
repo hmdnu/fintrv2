@@ -18,14 +18,13 @@ import {
 } from "@/components/ui/card";
 import {
   ChartContainer,
-  ChartLegend,
-  ChartLegendContent,
   ChartTooltip,
   ChartTooltipContent,
   type ChartConfig,
 } from "@/components/ui/chart";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { formatDateOnly, formatIDR } from "@/lib/format";
+import { formatCompactIDR, formatDateOnly, formatIDR } from "@/lib/format";
+import { cn } from "@/lib/utils";
 import type { Report } from "../api";
 
 type ChartView = "chart" | "table";
@@ -90,11 +89,12 @@ export default function ReportChart({
 }: ReportChartProps) {
   const [view, setView] = useState<ChartView>("chart");
   const label = kind === "income" ? "Income" : "Spending";
+  const singlePoint = report.points.length === 1 ? report.points[0] : undefined;
 
   const chartConfig = {
     amount: {
       label,
-      color: kind === "income" ? "var(--chart-2)" : "var(--chart-1)",
+      color: kind === "income" ? "var(--income)" : "var(--negative)",
     },
   } satisfies ChartConfig;
 
@@ -131,6 +131,18 @@ export default function ReportChart({
           </p>
         ) : view === "table" ? (
           <ReportTable title={title} report={report} />
+        ) : variant === "trend" && singlePoint ? (
+          <dl className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+            <dt className="text-sm text-muted-foreground">{singlePoint.label}</dt>
+            <dd
+              className={cn(
+                "text-lg font-semibold tabular-nums",
+                kind === "income" ? "text-income" : "text-negative",
+              )}
+            >
+              {formatIDR(singlePoint.amount)}
+            </dd>
+          </dl>
         ) : variant === "category" ? (
           <ChartContainer
             config={chartConfig}
@@ -201,7 +213,14 @@ export default function ReportChart({
                   value.length > 18 ? `${value.slice(0, 17)}…` : value
                 }
               />
-              <YAxis hide domain={[0, "dataMax"]} />
+              <YAxis
+                width={96}
+                domain={[0, "dataMax"]}
+                tickLine={false}
+                axisLine={false}
+                tick={{ fontSize: 12 }}
+                tickFormatter={(value: number) => formatCompactIDR(value)}
+              />
               <ChartTooltip
                 content={
                   <ChartTooltipContent
@@ -209,7 +228,6 @@ export default function ReportChart({
                   />
                 }
               />
-              <ChartLegend content={<ChartLegendContent />} />
               <Line
                 dataKey="amount"
                 type="monotone"

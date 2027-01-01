@@ -4,8 +4,10 @@ import { getPlatformProxy } from "wrangler";
 import { createDatabase } from "../database/client";
 import { createApp } from "../src/app";
 import { createGmailService } from "../src/app.module";
-import { SESSION_COOKIE_NAME } from "../src/constants/auth.constants";
-import { DEFAULT_USER_TIMEZONE } from "../src/constants/user.constants";
+import {
+  DEFAULT_USER_TIMEZONE,
+  SESSION_COOKIE_NAME,
+} from "../src/constants";
 import type { AppEnv } from "../src/types/app-env.types";
 import { sha256Hex } from "../src/libs/auth.lib";
 import {
@@ -56,6 +58,8 @@ type GmailAccountJson = {
   status: "ok" | "syncing" | "error";
   lastAttemptAt: string | null;
   lastSuccessfulSyncAt: string | null;
+  activeImportedTransactionCount: number;
+  failedMessageCount: number;
   createdAt: string;
   updatedAt: string;
 };
@@ -443,11 +447,15 @@ function assertAccount(
   account: GmailAccountJson,
   expectedEmail: string,
   label: string,
+  expectedActiveImported: number,
+  expectedFailed: number,
 ): void {
   expectJsonEqual(
     Object.keys(account).sort(),
     [
+      "activeImportedTransactionCount",
       "createdAt",
+      "failedMessageCount",
       "gmailAddress",
       "id",
       "lastAttemptAt",
@@ -459,6 +467,16 @@ function assertAccount(
   );
   assert(UUID_PATTERN.test(account.id), `${label} account id is not a UUID`);
   expectEqual(account.gmailAddress, expectedEmail, `${label} account email`);
+  expectEqual(
+    account.activeImportedTransactionCount,
+    expectedActiveImported,
+    `${label} active imported transaction count`,
+  );
+  expectEqual(
+    account.failedMessageCount,
+    expectedFailed,
+    `${label} failed message count`,
+  );
   assert(
     ["ok", "syncing", "error"].includes(account.status),
     `${label} invalid status`,
@@ -1434,7 +1452,7 @@ async function main(): Promise<void> {
       "Primary@Example.Test",
       PRIMARY_PASSWORD,
     );
-    assertAccount(accountA, "primary@example.test", "connected primary");
+    assertAccount(accountA, "primary@example.test", "connected primary", 0, 0);
     expectEqual(accountA.status, "ok", "connected primary status");
     expectEqual(accountA.lastAttemptAt, null, "connected primary last attempt");
     expectEqual(
@@ -1552,7 +1570,7 @@ async function main(): Promise<void> {
       (account) => account.id === accountA.id,
     );
     assert(listedPrimary, "list missing primary account");
-    assertAccount(listedPrimary, "primary@example.test", "listed primary");
+    assertAccount(listedPrimary, "primary@example.test", "listed primary", 0, 0);
 
     const getResponse = await request<GmailAccountData>(
       "GET",
@@ -1565,6 +1583,13 @@ async function main(): Promise<void> {
       getResponse.body.data.account.id,
       accountA.id,
       "get account id",
+    );
+    assertAccount(
+      getResponse.body.data.account,
+      "primary@example.test",
+      "fetched primary account",
+      0,
+      0,
     );
     const crossUserGet = await request<ErrorData>(
       "GET",
@@ -1652,6 +1677,8 @@ async function main(): Promise<void> {
       reconnectChanged.body.data.account,
       "rotated@example.test",
       "reconnected account",
+      0,
+      0,
     );
     expectEqual(reconnectChanged.body.data.account.status, "ok", "reconnect changed status");
     expectEqual(reconnectChanged.body.data.account.lastAttemptAt, null, "reconnect changed last attempt");
@@ -3605,6 +3632,401 @@ async function main(): Promise<void> {
       "race delete parser version",
     );
     assert(raceDeleteRaw.processed_at, "race delete raw processedAt missing");
+
+    stage = "account import counts";
+    const insertFailedRaw = async (options: {
+      userId: string;
+      source: string;
+      externalId: string;
+      createdAt: string;
+    }): Promise<string> => {
+      const id = crypto.randomUUID();
+      await execute(
+        env.DB,
+        "INSERT INTO raw_events (id, user_id, source, external_id, received_at, raw_email, raw_email_purged_at, status, parser_id, parser_version, error_reason, processed_at, created_at) VALUES (?, ?, ?, ?, ?, NULL, ?, 'failed', 'bca-html', NULL, ?, NULL, ?)",
+        id,
+        options.userId,
+        options.source,
+        options.externalId,
+        options.createdAt,
+        options.createdAt,
+        "Synthetic parse failure",
+        options.createdAt,
+      );
+      return id;
+    };
+    const insertCountExpense = async (options: {
+      userId: string;
+      rawEventId: string;
+      externalRef: string;
+      amount: number;
+      deletedAt?: string | null;
+    }): Promise<string> =>
+      insertReplayExpense({
+        userId: options.userId,
+        rawEventId: options.rawEventId,
+        externalRef: options.externalRef,
+        amount: options.amount,
+        createdAt: "2026-03-01T00:00:00.000Z",
+        deletedAt: options.deletedAt ?? null,
+      });
+
+    const countUser = {
+      id: crypto.randomUUID(),
+      googleSub: "gmail-integration-user-counts",
+      email: "gmail-user-counts@example.test",
+    };
+    const countUserToken = "gmail-integration-token-counts";
+    await execute(
+      env.DB,
+      "INSERT INTO users (id, google_sub, email, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+      countUser.id,
+      countUser.googleSub,
+      countUser.email,
+      nowAt,
+      nowAt,
+    );
+    await execute(
+      env.DB,
+      "INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
+      await sha256Hex(countUserToken),
+      countUser.id,
+      isoFromEpoch(now + 3_600_000),
+      nowAt,
+    );
+
+    const zeroAccountList = await request<GmailAccountListData>(
+      "GET",
+      "/gmail/accounts",
+      countUserToken,
+    );
+    expectEqual(zeroAccountList.response.status, 200, "zero account list status");
+    expectJsonEqual(
+      zeroAccountList.body.data?.accounts,
+      [],
+      "zero account list body",
+    );
+
+    const freshSource = "gmail:fresh-count@example.test";
+    const freshRawId = crypto.randomUUID();
+    await insertReplayRaw({
+      id: freshRawId,
+      userId: countUser.id,
+      source: freshSource,
+      externalId: "fresh-count:parsed",
+      rawEmail: bcaEmail({ reference: "COUNT-FRESH-1" }),
+      status: "parsed",
+      parserVersion: "bca-html-v3",
+      processedAt: "2026-03-01T00:00:00.000Z",
+      createdAt: "2026-03-01T00:00:00.000Z",
+    });
+    await insertCountExpense({
+      userId: countUser.id,
+      rawEventId: freshRawId,
+      externalRef: "COUNT-FRESH-1",
+      amount: 21_000,
+    });
+    await insertCountExpense({
+      userId: countUser.id,
+      rawEventId: freshRawId,
+      externalRef: "COUNT-FRESH-2",
+      amount: 22_000,
+      deletedAt: "2026-03-02T00:00:00.000Z",
+    });
+    await insertFailedRaw({
+      userId: countUser.id,
+      source: freshSource,
+      externalId: "fresh-count:failed",
+      createdAt: "2026-03-03T00:00:00.000Z",
+    });
+    await insertFailedRaw({
+      userId: countUser.id,
+      source: freshSource,
+      externalId: "fresh-count:failed-two",
+      createdAt: "2026-03-03T01:00:00.000Z",
+    });
+    const bcaRawId = crypto.randomUUID();
+    await insertReplayRaw({
+      id: bcaRawId,
+      userId: countUser.id,
+      source: "bca",
+      externalId: "fresh-count:bca",
+      rawEmail: bcaEmail({ reference: "COUNT-FRESH-BCA" }),
+      status: "parsed",
+      parserVersion: "bca-html-v3",
+      processedAt: "2026-03-01T00:00:00.000Z",
+      createdAt: "2026-03-01T00:00:00.000Z",
+    });
+    await insertCountExpense({
+      userId: countUser.id,
+      rawEventId: bcaRawId,
+      externalRef: "COUNT-FRESH-BCA",
+      amount: 23_000,
+    });
+
+    const connectedCounts = await connectAccount(
+      countUserToken,
+      "Fresh-Count@Example.Test",
+      "synthetic-counts-password",
+    );
+    assertAccount(
+      connectedCounts,
+      "fresh-count@example.test",
+      "connected counts account",
+      1,
+      2,
+    );
+
+    const reconnectCounts = await request<GmailAccountData>(
+      "POST",
+      `/gmail/accounts/${connectedCounts.id}/reconnect`,
+      countUserToken,
+      {
+        email: "Fresh-Count-Two@Example.Test",
+        appPassword: "synthetic-counts-password-2",
+      },
+    );
+    expectEqual(reconnectCounts.response.status, 200, "counts reconnect status");
+    assert(reconnectCounts.body.data?.account, "counts reconnect missing account");
+    assertAccount(
+      reconnectCounts.body.data.account,
+      "fresh-count-two@example.test",
+      "reconnected counts account",
+      0,
+      0,
+    );
+
+    const secondSource = "gmail:fresh-count-two@example.test";
+    const secondRawId = crypto.randomUUID();
+    await insertReplayRaw({
+      id: secondRawId,
+      userId: countUser.id,
+      source: secondSource,
+      externalId: "fresh-count-two:parsed",
+      rawEmail: bcaEmail({ reference: "COUNT-TWO-1" }),
+      status: "parsed",
+      parserVersion: "bca-html-v3",
+      processedAt: "2026-03-04T00:00:00.000Z",
+      createdAt: "2026-03-04T00:00:00.000Z",
+    });
+    await insertCountExpense({
+      userId: countUser.id,
+      rawEventId: secondRawId,
+      externalRef: "COUNT-TWO-1",
+      amount: 31_000,
+    });
+    await insertCountExpense({
+      userId: countUser.id,
+      rawEventId: secondRawId,
+      externalRef: "COUNT-TWO-2",
+      amount: 32_000,
+      deletedAt: "2026-03-05T00:00:00.000Z",
+    });
+    await insertFailedRaw({
+      userId: countUser.id,
+      source: secondSource,
+      externalId: "fresh-count-two:failed",
+      createdAt: "2026-03-05T00:00:00.000Z",
+    });
+
+    const countedGet = await request<GmailAccountData>(
+      "GET",
+      `/gmail/accounts/${connectedCounts.id}`,
+      countUserToken,
+    );
+    expectEqual(countedGet.response.status, 200, "counts get status");
+    assert(countedGet.body.data?.account, "counts get missing account");
+    assertAccount(
+      countedGet.body.data.account,
+      "fresh-count-two@example.test",
+      "fetched counts account",
+      1,
+      1,
+    );
+    const countedList = await request<GmailAccountListData>(
+      "GET",
+      "/gmail/accounts",
+      countUserToken,
+    );
+    expectEqual(countedList.response.status, 200, "counts list status");
+    expectEqual(countedList.body.data?.accounts.length, 1, "counts list size");
+    const countedListAccount = countedList.body.data?.accounts[0];
+    assert(countedListAccount, "counts list missing account");
+    assertAccount(
+      countedListAccount,
+      "fresh-count-two@example.test",
+      "listed counts account",
+      1,
+      1,
+    );
+
+    const isolationSource = "gmail:user-b@example.test";
+    const isolationRawId = crypto.randomUUID();
+    await insertReplayRaw({
+      id: isolationRawId,
+      userId: userB.id,
+      source: isolationSource,
+      externalId: "isolation:user-b:parsed",
+      rawEmail: bcaEmail({ reference: "COUNT-B-ACTIVE" }),
+      status: "parsed",
+      parserVersion: "bca-html-v3",
+      processedAt: "2026-03-06T00:00:00.000Z",
+      createdAt: "2026-03-06T00:00:00.000Z",
+    });
+    await insertCountExpense({
+      userId: userB.id,
+      rawEventId: isolationRawId,
+      externalRef: "COUNT-B-ACTIVE",
+      amount: 41_000,
+    });
+    await insertCountExpense({
+      userId: userB.id,
+      rawEventId: isolationRawId,
+      externalRef: "COUNT-B-DELETED",
+      amount: 42_000,
+      deletedAt: "2026-03-07T00:00:00.000Z",
+    });
+    await insertFailedRaw({
+      userId: userB.id,
+      source: isolationSource,
+      externalId: "isolation:user-b:failed",
+      createdAt: "2026-03-07T00:00:00.000Z",
+    });
+
+    const foreignRawId = crypto.randomUUID();
+    await insertReplayRaw({
+      id: foreignRawId,
+      userId: userA.id,
+      source: isolationSource,
+      externalId: "isolation:user-a:parsed",
+      rawEmail: bcaEmail({ reference: "COUNT-A-FOREIGN" }),
+      status: "parsed",
+      parserVersion: "bca-html-v3",
+      processedAt: "2026-03-08T00:00:00.000Z",
+      createdAt: "2026-03-08T00:00:00.000Z",
+    });
+    await insertCountExpense({
+      userId: userA.id,
+      rawEventId: foreignRawId,
+      externalRef: "COUNT-A-FOREIGN",
+      amount: 51_000,
+    });
+    await insertFailedRaw({
+      userId: userA.id,
+      source: isolationSource,
+      externalId: "isolation:user-a:failed",
+      createdAt: "2026-03-08T00:00:00.000Z",
+    });
+
+    const uppercaseRawId = crypto.randomUUID();
+    await insertReplayRaw({
+      id: uppercaseRawId,
+      userId: userB.id,
+      source: "gmail:USER-B@Example.Test",
+      externalId: "isolation:uppercase:parsed",
+      rawEmail: bcaEmail({ reference: "COUNT-B-UPPER" }),
+      status: "parsed",
+      parserVersion: "bca-html-v3",
+      processedAt: "2026-03-09T00:00:00.000Z",
+      createdAt: "2026-03-09T00:00:00.000Z",
+    });
+    await insertCountExpense({
+      userId: userB.id,
+      rawEventId: uppercaseRawId,
+      externalRef: "COUNT-B-UPPER",
+      amount: 52_000,
+    });
+
+    const nonGmailRawId = crypto.randomUUID();
+    await insertReplayRaw({
+      id: nonGmailRawId,
+      userId: userB.id,
+      source: "bca",
+      externalId: "isolation:bca:parsed",
+      rawEmail: bcaEmail({ reference: "COUNT-B-BCA" }),
+      status: "parsed",
+      parserVersion: "bca-html-v3",
+      processedAt: "2026-03-10T00:00:00.000Z",
+      createdAt: "2026-03-10T00:00:00.000Z",
+    });
+    await insertCountExpense({
+      userId: userB.id,
+      rawEventId: nonGmailRawId,
+      externalRef: "COUNT-B-BCA",
+      amount: 53_000,
+    });
+
+    const userBListCounts = await request<GmailAccountListData>(
+      "GET",
+      "/gmail/accounts",
+      tokenB,
+    );
+    expectEqual(userBListCounts.response.status, 200, "isolation list status");
+    expectEqual(userBListCounts.body.data?.accounts.length, 1, "isolation list size");
+    const userBListAccount = userBListCounts.body.data?.accounts[0];
+    assert(userBListAccount, "isolation list missing account");
+    assertAccount(
+      userBListAccount,
+      "user-b@example.test",
+      "isolated user B account",
+      1,
+      1,
+    );
+
+    const userAListBefore = await request<GmailAccountListData>(
+      "GET",
+      "/gmail/accounts",
+      tokenA,
+    );
+    expectEqual(userAListBefore.response.status, 200, "old address list status");
+    const currentBefore = userAListBefore.body.data?.accounts.find(
+      (account) => account.gmailAddress === "fetch-a@example.test",
+    );
+    assert(currentBefore, "old address list missing current account");
+    const oldAddressRawId = crypto.randomUUID();
+    await insertReplayRaw({
+      id: oldAddressRawId,
+      userId: userA.id,
+      source: "gmail:primary@example.test",
+      externalId: "old-address:parsed",
+      rawEmail: bcaEmail({ reference: "COUNT-OLD-ADDRESS" }),
+      status: "parsed",
+      parserVersion: "bca-html-v3",
+      processedAt: "2026-03-11T00:00:00.000Z",
+      createdAt: "2026-03-11T00:00:00.000Z",
+    });
+    await insertCountExpense({
+      userId: userA.id,
+      rawEventId: oldAddressRawId,
+      externalRef: "COUNT-OLD-ADDRESS",
+      amount: 61_000,
+    });
+    await insertFailedRaw({
+      userId: userA.id,
+      source: "gmail:primary@example.test",
+      externalId: "old-address:failed",
+      createdAt: "2026-03-11T00:00:00.000Z",
+    });
+    const userAListAfter = await request<GmailAccountListData>(
+      "GET",
+      "/gmail/accounts",
+      tokenA,
+    );
+    expectEqual(userAListAfter.response.status, 200, "old address list after status");
+    const currentAfter = userAListAfter.body.data?.accounts.find(
+      (account) => account.gmailAddress === "fetch-a@example.test",
+    );
+    assert(currentAfter, "old address list missing current account after");
+    expectEqual(
+      currentAfter.activeImportedTransactionCount,
+      currentBefore.activeImportedTransactionCount,
+      "old address transactions were inherited",
+    );
+    expectEqual(
+      currentAfter.failedMessageCount,
+      currentBefore.failedMessageCount,
+      "old address failures were inherited",
+    );
 
     stage = "response redaction";
     const storedCiphertexts = await queryAll<{ app_password_enc: string | null }>(

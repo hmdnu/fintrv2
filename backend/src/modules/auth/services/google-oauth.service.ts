@@ -10,7 +10,7 @@ import {
   GOOGLE_ENDPOINTS,
   OAUTH_FLOW_TTL_MS,
   type GoogleEndpoints,
-} from "../../../constants/auth.constants";
+} from "../../../constants";
 import {
   googleClaimsSchema,
   googleConfigSchema,

@@ -13,13 +13,16 @@ import { createIncomePostingService } from "../src/app.module";
 import {
   SESSION_COOKIE_NAME,
   SESSION_TTL_MS,
-} from "../src/constants/auth.constants";
+} from "../src/constants";
 import type { AppEnv } from "../src/types/app-env.types";
 import { sha256Hex } from "../src/libs/auth.lib";
 import { isoFromEpoch, nowIso } from "../src/libs/time.lib";
 import {
   getDueIncomeOccurrence,
+  getIncomeScheduleMetadata,
+  INCOME_MISSED_GRACE_MS,
   type IncomeOccurrence,
+  type IncomeScheduleMetadata,
 } from "../src/modules/income-schedules/income-schedule-occurrence";
 import { unusedImapClient } from "./imap-client.stub";
 
@@ -63,6 +66,27 @@ function expectOccurrence(
     isoFromEpoch(actual.postedAtEpochMs),
     isoFromEpoch(expected.postedAtEpochMs),
     `${message} posted instant`,
+  );
+}
+
+function expectMetadata(
+  actual: IncomeScheduleMetadata,
+  expected: IncomeScheduleMetadata,
+  message: string,
+): void {
+  expectEqual(
+    actual.nextPostingEpochMs === null
+      ? null
+      : isoFromEpoch(actual.nextPostingEpochMs),
+    expected.nextPostingEpochMs === null
+      ? null
+      : isoFromEpoch(expected.nextPostingEpochMs),
+    `${message} next posting`,
+  );
+  expectEqual(
+    actual.missedOccurrenceCount,
+    expected.missedOccurrenceCount,
+    `${message} missed count`,
   );
 }
 
@@ -225,6 +249,212 @@ expectOccurrence(
   "DST fall overlap uses earlier instant",
 );
 
+expectEqual(
+  INCOME_MISSED_GRACE_MS,
+  5 * 60 * 1000,
+  "Missed grace window",
+);
+
+expectMetadata(
+  getIncomeScheduleMetadata(
+    Date.parse("2026-02-28T03:00:00.000Z"),
+    TZ,
+    31,
+    "09:15",
+    Date.parse("2026-02-27T00:00:00.000Z"),
+    Date.parse("2026-02-01T00:00:00.000Z"),
+    new Set(),
+  ),
+  {
+    nextPostingEpochMs: Date.parse("2026-02-28T02:15:00.000Z"),
+    missedOccurrenceCount: 1,
+  },
+  "Current-day due occurrence stays next posting",
+);
+expectMetadata(
+  getIncomeScheduleMetadata(
+    Date.parse("2026-02-28T03:00:00.000Z"),
+    TZ,
+    31,
+    "09:15",
+    Date.parse("2026-02-27T00:00:00.000Z"),
+    Date.parse("2026-02-01T00:00:00.000Z"),
+    new Set(["2026-02-28"]),
+  ),
+  {
+    nextPostingEpochMs: Date.parse("2026-03-31T02:15:00.000Z"),
+    missedOccurrenceCount: 0,
+  },
+  "Posted current day advances one month",
+);
+expectMetadata(
+  getIncomeScheduleMetadata(
+    Date.parse("2026-02-28T02:15:00.000Z"),
+    TZ,
+    31,
+    "09:15",
+    Date.parse("2026-02-27T00:00:00.000Z"),
+    Date.parse("2026-02-01T00:00:00.000Z"),
+    new Set(),
+  ),
+  {
+    nextPostingEpochMs: Date.parse("2026-02-28T02:15:00.000Z"),
+    missedOccurrenceCount: 0,
+  },
+  "Occurrence exactly at now",
+);
+expectMetadata(
+  getIncomeScheduleMetadata(
+    Date.parse("2026-02-28T02:20:00.000Z"),
+    TZ,
+    31,
+    "09:15",
+    Date.parse("2026-02-27T00:00:00.000Z"),
+    Date.parse("2026-02-01T00:00:00.000Z"),
+    new Set(),
+  ),
+  {
+    nextPostingEpochMs: Date.parse("2026-02-28T02:15:00.000Z"),
+    missedOccurrenceCount: 0,
+  },
+  "Exactly five minutes is not missed",
+);
+expectMetadata(
+  getIncomeScheduleMetadata(
+    Date.parse("2026-02-28T02:20:00.001Z"),
+    TZ,
+    31,
+    "09:15",
+    Date.parse("2026-02-27T00:00:00.000Z"),
+    Date.parse("2026-02-01T00:00:00.000Z"),
+    new Set(),
+  ),
+  {
+    nextPostingEpochMs: Date.parse("2026-02-28T02:15:00.000Z"),
+    missedOccurrenceCount: 1,
+  },
+  "More than five minutes is missed",
+);
+expectMetadata(
+  getIncomeScheduleMetadata(
+    Date.parse("2026-04-30T03:00:00.000Z"),
+    TZ,
+    31,
+    "09:15",
+    Date.parse("2026-03-01T00:00:00.000Z"),
+    Date.parse("2026-04-01T00:00:00.000Z"),
+    new Set(),
+  ),
+  {
+    nextPostingEpochMs: Date.parse("2026-04-30T02:15:00.000Z"),
+    missedOccurrenceCount: 1,
+  },
+  "Short-month clamp keeps the clamped day",
+);
+expectMetadata(
+  getIncomeScheduleMetadata(
+    Date.parse("2026-03-08T08:00:00.000Z"),
+    NEW_YORK,
+    8,
+    "02:30",
+    Date.parse("2026-03-01T00:00:00.000Z"),
+    Date.parse("2026-03-01T00:00:00.000Z"),
+    new Set(),
+  ),
+  {
+    nextPostingEpochMs: Date.parse("2026-03-08T07:30:00.000Z"),
+    missedOccurrenceCount: 1,
+  },
+  "DST gap uses compatible disambiguation",
+);
+expectMetadata(
+  getIncomeScheduleMetadata(
+    Date.parse("2026-02-28T03:00:00.000Z"),
+    TZ,
+    31,
+    "09:15",
+    Date.parse("2026-02-28T03:00:00.000Z"),
+    Date.parse("2026-02-28T03:00:00.000Z"),
+    new Set(),
+  ),
+  {
+    nextPostingEpochMs: Date.parse("2026-03-31T02:15:00.000Z"),
+    missedOccurrenceCount: 0,
+  },
+  "Creation gate skips today's past occurrence",
+);
+expectMetadata(
+  getIncomeScheduleMetadata(
+    Date.parse("2026-02-20T03:00:00.000Z"),
+    TZ,
+    15,
+    "09:15",
+    Date.parse("2026-01-01T00:00:00.000Z"),
+    Date.parse("2026-02-01T00:00:00.000Z"),
+    new Set(),
+  ),
+  {
+    nextPostingEpochMs: Date.parse("2026-03-15T02:15:00.000Z"),
+    missedOccurrenceCount: 1,
+  },
+  "Earlier clamped day is not due now",
+);
+expectMetadata(
+  getIncomeScheduleMetadata(
+    Date.parse("2026-03-20T03:00:00.000Z"),
+    TZ,
+    15,
+    "09:15",
+    Date.parse("2026-01-01T00:00:00.000Z"),
+    Date.parse("2026-03-16T00:00:00.000Z"),
+    new Set(),
+  ),
+  {
+    nextPostingEpochMs: Date.parse("2026-04-15T02:15:00.000Z"),
+    missedOccurrenceCount: 0,
+  },
+  "Occurrences before the update are excluded",
+);
+expectMetadata(
+  getIncomeScheduleMetadata(
+    Date.parse("2026-02-02T03:00:00.000Z"),
+    TZ,
+    1,
+    "09:00",
+    Date.parse("2026-01-01T00:00:00.000Z"),
+    Date.parse("2026-02-01T00:00:00.000Z"),
+    new Set(["2026-03-01", "2026-04-01"]),
+  ),
+  {
+    nextPostingEpochMs: Date.parse("2026-05-01T02:00:00.000Z"),
+    missedOccurrenceCount: 1,
+  },
+  "Posted months consume the candidate window",
+);
+
+const blockedLocalDates = new Set<string>();
+for (let month = 3; month <= 12; month += 1) {
+  blockedLocalDates.add(`2026-${String(month).padStart(2, "0")}-01`);
+}
+blockedLocalDates.add("2027-01-01");
+blockedLocalDates.add("2027-02-01");
+expectMetadata(
+  getIncomeScheduleMetadata(
+    Date.parse("2026-02-02T03:00:00.000Z"),
+    TZ,
+    1,
+    "09:00",
+    Date.parse("2026-01-01T00:00:00.000Z"),
+    Date.parse("2026-02-01T00:00:00.000Z"),
+    blockedLocalDates,
+  ),
+  {
+    nextPostingEpochMs: Date.parse("2027-03-01T02:00:00.000Z"),
+    missedOccurrenceCount: 1,
+  },
+  "Candidate evaluation is bounded by posted dates",
+);
+
 type Envelope<T> = {
   code: number;
   message: string;
@@ -271,6 +501,8 @@ type ScheduleJson = {
   readonly timeOfDay: string;
   readonly createdAt: string;
   readonly updatedAt: string;
+  readonly nextPostingAt: string | null;
+  readonly missedOccurrenceCount: number;
 };
 
 type ScheduleData = { readonly schedule: ScheduleJson };
@@ -280,6 +512,7 @@ type Schema = {
   readonly type?: string | string[];
   readonly required?: string[];
   readonly pattern?: string;
+  readonly minimum?: number;
   readonly minProperties?: number;
   readonly properties?: Record<string, Schema>;
   readonly items?: Schema;
@@ -620,6 +853,8 @@ async function runCrudTest(): Promise<void> {
         "dayOfMonth",
         "description",
         "id",
+        "missedOccurrenceCount",
+        "nextPostingAt",
         "timeOfDay",
         "updatedAt",
       ],
@@ -1018,6 +1253,7 @@ type ScheduleSeed = {
   readonly dayOfMonth: number;
   readonly timeOfDay: string;
   readonly createdAt: string;
+  readonly updatedAt?: string;
   readonly deletedAt?: string | null;
 };
 
@@ -1036,7 +1272,7 @@ async function insertSchedule(
     dayOfMonth: seed.dayOfMonth,
     timeOfDay: seed.timeOfDay,
     createdAt: seed.createdAt,
-    updatedAt: seed.createdAt,
+    updatedAt: seed.updatedAt ?? seed.createdAt,
     deletedAt: seed.deletedAt ?? null,
   });
   return id;
@@ -1548,6 +1784,339 @@ async function runAggregateTest(): Promise<void> {
   });
 }
 
+async function runMetadataTest(): Promise<void> {
+  const fixedNow = Date.parse("2026-02-28T03:00:00.000Z");
+  const executionTimestamp = isoFromEpoch(fixedNow);
+  const occurrenceCreatedAt = "2026-02-27T00:00:00.000Z";
+
+  await withApp(fixedNow, async (context) => {
+    const userA = await createUser(context, "metadata-a");
+    const userB = await createUser(context, "metadata-b", NEW_YORK);
+    const dueScheduleId = await insertSchedule(context, {
+      id: "metadata-due-schedule",
+      userId: userA.id,
+      dayOfMonth: 31,
+      timeOfDay: "09:15",
+      createdAt: occurrenceCreatedAt,
+    });
+    const legacyScheduleId = await insertSchedule(context, {
+      id: "metadata-legacy-schedule",
+      userId: userA.id,
+      dayOfMonth: 28,
+      timeOfDay: "09:15",
+      createdAt: occurrenceCreatedAt,
+    });
+    const deletedScheduleId = await insertSchedule(context, {
+      id: "metadata-deleted-schedule",
+      userId: userA.id,
+      dayOfMonth: 28,
+      timeOfDay: "09:15",
+      createdAt: "2026-02-01T00:00:00.000Z",
+    });
+    const otherScheduleId = await insertSchedule(context, {
+      id: "metadata-other-schedule",
+      userId: userB.id,
+      dayOfMonth: 31,
+      timeOfDay: "09:15",
+      createdAt: occurrenceCreatedAt,
+    });
+
+    await context.db.insert(transactions).values({
+      id: "metadata-legacy-transaction",
+      userId: userA.id,
+      categoryId: null,
+      rawEventId: null,
+      incomeScheduleId: legacyScheduleId,
+      kind: "income",
+      amount: 125000,
+      currency: "IDR",
+      merchant: null,
+      postedAt: "2026-02-28T02:15:00.000Z",
+      origin: "scheduled",
+      parserId: null,
+      externalRef: null,
+      scheduledFor: "2026-02-28T00:00:00.000Z",
+      createdAt: executionTimestamp,
+      updatedAt: executionTimestamp,
+      deletedAt: null,
+    });
+    await context.db.insert(transactions).values({
+      id: "metadata-deleted-transaction",
+      userId: userA.id,
+      categoryId: null,
+      rawEventId: null,
+      incomeScheduleId: deletedScheduleId,
+      kind: "income",
+      amount: 125000,
+      currency: "IDR",
+      merchant: null,
+      postedAt: "2026-02-28T02:15:00.000Z",
+      origin: "scheduled",
+      parserId: null,
+      externalRef: null,
+      scheduledFor: "2026-02-28",
+      createdAt: executionTimestamp,
+      updatedAt: executionTimestamp,
+      deletedAt: executionTimestamp,
+    });
+
+    const list = await request<ScheduleListData>(
+      context,
+      "/income-schedules",
+      userA.token,
+    );
+    expectEqual(list.response.status, 200, "Metadata list status");
+    const byId = new Map(
+      list.body.data.schedules.map((schedule) => [schedule.id, schedule]),
+    );
+    const dueSchedule = byId.get(dueScheduleId);
+    expectJsonEqual(
+      dueSchedule?.nextPostingAt,
+      "2026-02-28T02:15:00.000Z",
+      "Due now next posting",
+    );
+    expectEqual(
+      dueSchedule?.missedOccurrenceCount,
+      1,
+      "Due now missed count",
+    );
+    expectJsonEqual(
+      byId.get(legacyScheduleId)?.nextPostingAt,
+      "2026-03-28T02:15:00.000Z",
+      "Legacy scheduledFor next posting",
+    );
+    expectEqual(
+      byId.get(legacyScheduleId)?.missedOccurrenceCount,
+      0,
+      "Legacy scheduledFor missed count",
+    );
+    expectEqual(
+      byId.get(deletedScheduleId)?.missedOccurrenceCount,
+      0,
+      "Deleted transaction history missed count",
+    );
+    expectJsonEqual(
+      dueSchedule ? Object.keys(dueSchedule).sort() : null,
+      [
+        "amount",
+        "amountFormatted",
+        "categoryId",
+        "createdAt",
+        "currency",
+        "dayOfMonth",
+        "description",
+        "id",
+        "missedOccurrenceCount",
+        "nextPostingAt",
+        "timeOfDay",
+        "updatedAt",
+      ],
+      "Metadata list keys",
+    );
+
+    const otherList = await request<ScheduleListData>(
+      context,
+      "/income-schedules",
+      userB.token,
+    );
+    expectJsonEqual(
+      otherList.body.data.schedules.map((schedule) => schedule.id),
+      [otherScheduleId],
+      "Metadata tenant isolation",
+    );
+    expectJsonEqual(
+      otherList.body.data.schedules[0]?.nextPostingAt,
+      "2026-02-28T14:15:00.000Z",
+      "Metadata uses the owner timezone",
+    );
+    expectEqual(
+      otherList.body.data.schedules[0]?.missedOccurrenceCount,
+      0,
+      "Metadata tenant missed count",
+    );
+
+    const found = await request<ScheduleData>(
+      context,
+      `/income-schedules/${dueScheduleId}`,
+      userA.token,
+    );
+    expectEqual(found.response.status, 200, "Metadata findOne status");
+    expectJsonEqual(
+      found.body.data.schedule.nextPostingAt,
+      "2026-02-28T02:15:00.000Z",
+      "Metadata findOne next posting",
+    );
+    expectEqual(
+      found.body.data.schedule.missedOccurrenceCount,
+      1,
+      "Metadata findOne missed count",
+    );
+
+    const created = await request<ScheduleData>(
+      context,
+      "/income-schedules",
+      userA.token,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          amount: 1000,
+          description: "Fresh schedule",
+          dayOfMonth: 31,
+          timeOfDay: "09:15",
+        }),
+      },
+    );
+    expectEqual(created.response.status, 201, "Metadata create status");
+    expectJsonEqual(
+      created.body.data.schedule.nextPostingAt,
+      "2026-03-31T02:15:00.000Z",
+      "Metadata create next posting",
+    );
+    expectEqual(
+      created.body.data.schedule.missedOccurrenceCount,
+      0,
+      "Metadata create missed count",
+    );
+
+    const updated = await request<ScheduleData>(
+      context,
+      `/income-schedules/${dueScheduleId}`,
+      userA.token,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ timeOfDay: "10:45" }),
+      },
+    );
+    expectEqual(updated.response.status, 200, "Metadata update status");
+    expectJsonEqual(
+      updated.body.data.schedule.nextPostingAt,
+      "2026-02-28T03:45:00.000Z",
+      "Metadata update next posting",
+    );
+    expectEqual(
+      updated.body.data.schedule.missedOccurrenceCount,
+      0,
+      "Metadata update resets missed count",
+    );
+  });
+
+  await withApp(
+    Date.parse("2026-02-20T03:00:00.000Z"),
+    async (context) => {
+      const user = await createUser(context, "metadata-earlier-day");
+      await insertSchedule(context, {
+        id: "metadata-day-fifteen",
+        userId: user.id,
+        dayOfMonth: 15,
+        timeOfDay: "09:15",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-02-01T00:00:00.000Z",
+      });
+      const list = await request<ScheduleListData>(
+        context,
+        "/income-schedules",
+        user.token,
+      );
+      const schedule = list.body.data.schedules[0];
+      expectJsonEqual(
+        schedule?.nextPostingAt,
+        "2026-03-15T02:15:00.000Z",
+        "Earlier clamped day is not due now",
+      );
+      expectEqual(
+        schedule?.missedOccurrenceCount,
+        1,
+        "Earlier clamped day missed count",
+      );
+    },
+  );
+
+  await withApp(
+    Date.parse("2026-03-20T03:00:00.000Z"),
+    async (context) => {
+      const user = await createUser(context, "metadata-edit-window");
+      await insertSchedule(context, {
+        id: "metadata-edit-window-schedule",
+        userId: user.id,
+        dayOfMonth: 15,
+        timeOfDay: "09:15",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-03-16T00:00:00.000Z",
+      });
+      const list = await request<ScheduleListData>(
+        context,
+        "/income-schedules",
+        user.token,
+      );
+      const schedule = list.body.data.schedules[0];
+      expectJsonEqual(
+        schedule?.nextPostingAt,
+        "2026-04-15T02:15:00.000Z",
+        "Edited rule next posting",
+      );
+      expectEqual(
+        schedule?.missedOccurrenceCount,
+        0,
+        "Edit excludes occurrences before updatedAt",
+      );
+    },
+  );
+
+  await withApp(fixedNow, async (context) => {
+    const user = await createUser(context, "metadata-cron");
+    const scheduleId = await insertSchedule(context, {
+      id: "metadata-cron-schedule",
+      userId: user.id,
+      dayOfMonth: 31,
+      timeOfDay: "09:15",
+      createdAt: occurrenceCreatedAt,
+    });
+    const beforeRun = await request<ScheduleListData>(
+      context,
+      "/income-schedules",
+      user.token,
+    );
+    expectJsonEqual(
+      beforeRun.body.data.schedules[0]?.nextPostingAt,
+      "2026-02-28T02:15:00.000Z",
+      "Cron pending next posting",
+    );
+    expectEqual(
+      beforeRun.body.data.schedules[0]?.missedOccurrenceCount,
+      1,
+      "Cron pending missed count",
+    );
+
+    const posting = createIncomePostingService({
+      imapClient: unusedImapClient,
+      now: () => fixedNow,
+    });
+    const summary = await posting.postDue(context.env);
+    expectEqual(summary.posted, 1, "Cron posted the due occurrence");
+
+    const afterRun = await request<ScheduleListData>(
+      context,
+      "/income-schedules",
+      user.token,
+    );
+    expectJsonEqual(
+      afterRun.body.data.schedules[0]?.nextPostingAt,
+      "2026-03-31T02:15:00.000Z",
+      "Cron run advances next posting",
+    );
+    expectEqual(
+      afterRun.body.data.schedules[0]?.missedOccurrenceCount,
+      0,
+      "Cron run clears missed count",
+    );
+    expectEqual(
+      afterRun.body.data.schedules[0]?.id,
+      scheduleId,
+      "Cron schedule identity",
+    );
+  });
+}
+
 async function runDocsTest(): Promise<void> {
   await withApp(
     Date.parse("2026-02-28T03:00:00.000Z"),
@@ -1661,6 +2230,31 @@ async function runDocsTest(): Promise<void> {
         true,
         "Schedule time required",
       );
+      expectEqual(
+        scheduleSchema?.required?.includes("nextPostingAt"),
+        true,
+        "Schedule next posting required",
+      );
+      expectEqual(
+        scheduleSchema?.required?.includes("missedOccurrenceCount"),
+        true,
+        "Schedule missed count required",
+      );
+      expectJsonEqual(
+        scheduleSchema?.properties?.nextPostingAt?.type,
+        ["string", "null"],
+        "Schedule next posting nullable",
+      );
+      expectEqual(
+        scheduleSchema?.properties?.missedOccurrenceCount?.type,
+        "integer",
+        "Schedule missed count type",
+      );
+      expectEqual(
+        scheduleSchema?.properties?.missedOccurrenceCount?.minimum,
+        0,
+        "Schedule missed count minimum",
+      );
     },
   );
 }
@@ -1669,5 +2263,6 @@ await runMigrationTest();
 await runCrudTest();
 await runPostingTest();
 await runAggregateTest();
+await runMetadataTest();
 await runDocsTest();
 console.log("income schedules integration passed");

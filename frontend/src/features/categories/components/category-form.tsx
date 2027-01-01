@@ -307,7 +307,7 @@ export function CategoryForm({
     <div
       className={cn(
         "flex flex-col gap-4",
-        isDesktop ? "max-h-[85vh]" : "h-full",
+        isDesktop ? "max-h-[85vh] min-h-0 flex-1" : "min-h-0 flex-1",
       )}
     >
       <form
@@ -315,7 +315,7 @@ export function CategoryForm({
         className="flex min-h-0 flex-1 flex-col gap-4"
         noValidate
       >
-        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-0.5">
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 md:px-0.5">
           <div className="flex flex-col gap-2">
             <Label htmlFor="category-name">Name</Label>
             <Input
@@ -443,7 +443,7 @@ export function CategoryForm({
           ) : null}
         </div>
 
-        <div className="flex gap-2 border-t pt-4">
+        <div className="flex shrink-0 gap-2 border-t pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))] md:pb-0">
           <Button
             type="button"
             variant="outline"

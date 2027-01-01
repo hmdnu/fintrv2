@@ -41,7 +41,6 @@ const desktopNavItems = [
   { to: "/categories", label: "Categories", icon: Tags },
   { to: "/income-schedules", label: "Scheduled income", icon: CalendarClock },
   { to: "/analytics", label: "Analytics", icon: ChartPie },
-  { to: "/settings", label: "Settings", icon: Settings },
 ] as const;
 
 const mobileNavItems = [
@@ -111,6 +110,20 @@ function UserMenu({ user }: { user: PublicUser }) {
           </span>
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
+        <DropdownMenuItem
+          onSelect={() => {
+            void navigate({ to: "/settings" });
+          }}
+        >
+          <Settings aria-hidden="true" className="size-[18px]" />
+          Settings
+        </DropdownMenuItem>
+        <DropdownMenuLabel
+          data-testid="app-version"
+          className="font-normal text-muted-foreground"
+        >
+          Version {import.meta.env.APP_VERSION}
+        </DropdownMenuLabel>
         {error ? (
           <p role="alert" className="px-2 py-1.5 text-xs text-destructive">
             {error}
@@ -143,7 +156,13 @@ export function AppShell({ user }: { user: PublicUser }) {
     <div className="min-h-svh bg-background">
       {isDesktop ? (
         <aside className="fixed inset-y-0 left-0 z-30 flex w-60 flex-col border-r border-border bg-sidebar">
-          <div className="flex h-16 items-center px-6 text-lg font-semibold tracking-tight">
+          <div className="flex h-16 items-center gap-2 px-6 text-lg font-semibold tracking-tight">
+            <img
+              src="/favicon.svg"
+              alt=""
+              aria-hidden="true"
+              className="size-8"
+            />
             K.A.S
           </div>
           <nav
@@ -157,9 +176,9 @@ export function AppShell({ user }: { user: PublicUser }) {
                   key={item.to}
                   to={item.to}
                   className={cn(
-                    "flex min-h-11 items-center gap-3 rounded-md border-l-2 px-3 text-[13px] font-medium transition-colors",
+                    "flex min-h-11 items-center gap-3 rounded-md border px-3 text-[13px] font-medium transition-colors",
                     active
-                      ? "border-primary bg-sidebar-accent text-sidebar-accent-foreground"
+                      ? "border-primary-subtle-border bg-sidebar-accent text-sidebar-accent-foreground"
                       : "border-transparent text-muted-foreground hover:bg-muted hover:text-foreground",
                   )}
                 >
@@ -176,7 +195,15 @@ export function AppShell({ user }: { user: PublicUser }) {
         </aside>
       ) : (
         <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-2 border-b border-border bg-background px-4">
-          <span className="text-base font-semibold tracking-tight">K.A.S</span>
+          <span className="flex items-center gap-2 text-base font-semibold tracking-tight">
+            <img
+              src="/favicon.svg"
+              alt=""
+              aria-hidden="true"
+              className="size-6"
+            />
+            K.A.S
+          </span>
           <div className="min-w-0 max-w-[60vw]">
             <UserMenu user={user} />
           </div>
@@ -263,9 +290,9 @@ export function AppShell({ user }: { user: PublicUser }) {
                       to={item.to}
                       onClick={() => setMoreOpen(false)}
                       className={cn(
-                        "flex min-h-11 items-center gap-3 rounded-md border-l-2 px-3 text-[13px] font-medium transition-colors",
+                        "flex min-h-11 items-center gap-3 rounded-md border px-3 text-[13px] font-medium transition-colors",
                         active
-                          ? "border-primary bg-muted text-foreground"
+                          ? "border-primary-subtle-border bg-sidebar-accent text-sidebar-accent-foreground"
                           : "border-transparent text-muted-foreground hover:bg-muted hover:text-foreground",
                       )}
                     >

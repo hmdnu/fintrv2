@@ -1,5 +1,4 @@
-import { SESSION_COOKIE_NAME } from "../constants/auth.constants";
-import { APP_VERSION } from "../constants/app.constants";
+import { APP_VERSION, SESSION_COOKIE_NAME } from "../constants";
 import type { ScalarDocument } from "./docs.types";
 import { authDocs } from "./auth.docs";
 import { balancesDocs } from "./balances.docs";

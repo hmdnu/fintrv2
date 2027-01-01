@@ -27,7 +27,7 @@ For the planned BCA Gmail import, `../bca-expense.eml` is the expense email exam
 | Path | Purpose |
 |---|---|
 | `src/modules/<feature>/` | Feature routes, controllers, `<feature>.dto.ts` Zod schemas, services, and additional flows under `services/`. Currently `auth/`. |
-| `src/constants/` | Shared constants used across the project, grouped by context in `<context>.constants.ts`. |
+| `src/constants/` | Shared constants used across the project in `index.ts`. |
 | `src/types/` | Type declarations shared across the project, grouped by context in `<context>.types.ts`. |
 | `src/middlewares/` | Hono middleware. |
 | `src/libs/` | Utilities and module-owned helpers. |
@@ -61,7 +61,7 @@ No build, test, lint, or format script exists. Typecheck uses `tsc --noEmit`. Ru
 - **Naming:** Use kebab-case filenames with role suffixes such as `.module.ts`, `.controller.ts`, `.dto.ts`, `.service.ts`, `.docs.ts`, `.constants.ts`, and `.types.ts`. Use PascalCase for classes, camelCase for functions and methods, and upper snake case for constants.
 - **Modules:** Modules register routes. Controllers validate input and return HTTP responses. Services own business logic. Put additional flows in `services/`.
 - **DTOs:** Define feature DTO schemas in `src/modules/<feature>/<feature>.dto.ts` using Zod. Export the schemas and inferred TypeScript types; controllers and services import them instead of declaring schemas inline.
-- **Constants:** Put constants shared across modules in `src/constants/<context>.constants.ts`. Use upper snake case names. Keep module-private constants with their owning module.
+- **Constants:** Put constants shared across modules in `src/constants/index.ts`. Use upper snake case names. Keep module-private constants with their owning module.
 - **Types:** Put project-wide type declarations in `src/types/<context>.types.ts`. Keep feature- or utility-owned types with their owning module, even when another module imports them.
 - **Dependency injection:** Construct dependencies in `src/app.ts` and inject them through `private readonly` constructor properties. Do not add a container, decorators, base classes, or repositories without a concrete need.
 - **Responses:** Use `apiResponse` from `src/libs/response.lib.ts` for every JSON API response. The body must be `{ code, message, data }`: `code` is the numeric HTTP status, `message` is a human-readable message, and `data` is an object, array, detailed error, or `null`. Do not return ad-hoc `c.json` payloads. Scalar HTML and OpenAPI documents are exempt.
@@ -83,7 +83,7 @@ No build, test, lint, or format script exists. Typecheck uses `tsc --noEmit`. Ru
 | `docs/parser-plugins.md` | Parser contract, ownership rules, and author workflow. |
 | `src/modules/auth/auth.controller.ts` | Auth validation and HTTP responses. |
 | `src/modules/auth/auth.dto.ts` | Auth Zod DTO schemas and inferred types. |
-| `src/constants/auth.constants.ts` | Shared auth endpoints, cookie names, and TTL constants. |
+| `src/constants/index.ts` | Shared app, auth, date, and user constants. |
 | `src/libs/response.lib.ts` | Shared `{ code, message, data }` response envelope helper. |
 | `src/libs/spa.lib.ts` | API detection, static asset forwarding, and SPA fallback. |
 | `src/types/app-env.types.ts` | Worker binding and request environment types. |
@@ -108,7 +108,7 @@ No build, test, lint, or format script exists. Typecheck uses `tsc --noEmit`. Ru
 
 ### Versioning
 
-- `backend/package.json` is canonical. `APP_VERSION` in `src/constants/app.constants.ts` is derived from it and must feed health and OpenAPI `info.version`; never duplicate the literal in runtime handlers or OpenAPI composition. Update documentation examples when the release version changes.
+- `backend/package.json` is canonical. `APP_VERSION` in `src/constants/index.ts` is derived from it and must feed health and OpenAPI `info.version`; never duplicate the literal in runtime handlers or OpenAPI composition. Update documentation examples when the release version changes.
 - Use SemVer `MAJOR.MINOR.PATCH`: major for breaking contracts, minor for backward-compatible features and additive fields, and patch for backward-compatible fixes. Bump once per release, not per commit.
 
 #### Release decision rules

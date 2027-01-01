@@ -8,7 +8,7 @@ import {
   OAUTH_BROWSER_COOKIE_NAME,
   SESSION_COOKIE_NAME,
   STAY_LOGGED_IN_TTL_MS,
-} from "../src/constants/auth.constants";
+} from "../src/constants";
 import { base64UrlEncode, sha256Hex } from "../src/libs/auth.lib";
 import { isoFromEpoch, nowIso } from "../src/libs/time.lib";
 import { unusedImapClient } from "./imap-client.stub";

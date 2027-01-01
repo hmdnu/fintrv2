@@ -61,6 +61,8 @@ const scheduleSchema = {
     "timeOfDay",
     "createdAt",
     "updatedAt",
+    "nextPostingAt",
+    "missedOccurrenceCount",
   ],
   properties: {
     id: { type: "string", format: "uuid" },
@@ -73,6 +75,18 @@ const scheduleSchema = {
     timeOfDay: timeOfDaySchema,
     createdAt: { type: "string", format: "date-time" },
     updatedAt: { type: "string", format: "date-time" },
+    nextPostingAt: {
+      type: ["string", "null"],
+      format: "date-time",
+      description:
+        "Current local day's unposted occurrence, even when its instant is already due now, or the first future unposted occurrence when today is already posted or not the schedule day. Null when the bounded monthly search finds no candidate. A current-day due occurrence remains postable on the next cron run.",
+    },
+    missedOccurrenceCount: {
+      type: "integer",
+      minimum: 0,
+      description:
+        "Occurrences from the schedule update forward that are strictly more than five minutes old and have no matching posted transaction. Today's due payout can still post on the next cron run; earlier-day history is report-only with no catch-up.",
+    },
   },
 } satisfies SchemaObject;
 

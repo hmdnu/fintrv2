@@ -2,6 +2,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
 import { RoutePending } from "@/app/route-state";
+import { PageHeader } from "@/components/shared/page-header";
+import { WidgetError } from "@/components/shared/widget-error";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -47,15 +49,14 @@ function ProfileCard({ user }: { user: PublicUser }) {
         </CardTitle>
         <CardDescription>Your sign-in account.</CardDescription>
       </CardHeader>
-      <CardContent className="flex flex-col gap-2">
-        <Label htmlFor="settings-email">Email</Label>
-        <Input
-          id="settings-email"
-          type="email"
-          value={user.email}
-          readOnly
-          className="min-h-11 md:min-h-0"
-        />
+      <CardContent className="flex flex-col gap-1">
+        <dl className="flex flex-col gap-1">
+          <dt className="text-sm font-medium">Email</dt>
+          <dd className="text-sm break-all">{user.email}</dd>
+        </dl>
+        <p className="text-sm leading-5 text-muted-foreground text-pretty">
+          Managed by Google sign-in
+        </p>
       </CardContent>
     </Card>
   );
@@ -232,22 +233,12 @@ function StarterBalanceCard() {
             <Skeleton className="h-11 w-full" />
           </div>
         ) : balancesQuery.isError ? (
-          <div className="flex flex-col items-start gap-2">
-            <p className="text-sm text-negative">
-              Unable to load starter balance
-            </p>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-11 md:h-7"
-              onClick={() => {
-                void balancesQuery.refetch();
-              }}
-            >
-              Retry
-            </Button>
-          </div>
+          <WidgetError
+            message="Unable to load starter balance"
+            onRetry={() => {
+              void balancesQuery.refetch();
+            }}
+          />
         ) : (
           <form
             className="flex flex-col gap-4"
@@ -319,15 +310,10 @@ export default function SettingsPage() {
 
   return (
     <div className="mx-auto w-full max-w-3xl space-y-6">
-      <header className="space-y-1">
-        <h1 className="text-2xl font-semibold">Settings</h1>
-        <p className="text-sm text-muted-foreground">
-          Manage your profile, balance, and Gmail import.
-        </p>
-        <p data-testid="app-version" className="text-xs text-muted-foreground">
-          Version {import.meta.env.APP_VERSION}
-        </p>
-      </header>
+      <PageHeader
+        title="Settings"
+        description="Manage your profile, balance, and Gmail import."
+      />
 
       <ProfileCard user={user} />
       <TimezoneCard user={user} />

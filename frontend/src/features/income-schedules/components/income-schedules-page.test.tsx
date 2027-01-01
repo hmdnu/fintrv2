@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppToaster } from "@/components/shared/app-toaster";
 import { ThemeProvider } from "@/components/shared/theme-provider";
 import type { IncomeSchedule } from "../api";
@@ -14,8 +14,17 @@ vi.mock("sonner", () => ({
   Toaster: () => null,
 }));
 
+const MISSED_TOOLTIP =
+  "Due occurrences older than five minutes without a transaction, since the last schedule update. Today's due payout can still post on the next cron run; earlier-day history is report-only with no catch-up.";
+
 beforeEach(() => {
   toastSuccess.mockClear();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-12-27T12:00:00.000Z"));
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 const USER = {
@@ -44,6 +53,8 @@ const SCHEDULES: readonly IncomeSchedule[] = [
     description: "Monthly salary",
     dayOfMonth: 25,
     timeOfDay: "08:00",
+    nextPostingAt: "2026-12-25T01:00:00.000Z",
+    missedOccurrenceCount: 0,
     createdAt: "2026-12-01T00:00:00Z",
     updatedAt: "2026-12-01T00:00:00Z",
   },
@@ -56,10 +67,34 @@ const SCHEDULES: readonly IncomeSchedule[] = [
     description: "Side project",
     dayOfMonth: 1,
     timeOfDay: "09:00",
+    nextPostingAt: null,
+    missedOccurrenceCount: 2,
     createdAt: "2026-12-01T00:00:00Z",
     updatedAt: "2026-12-01T00:00:00Z",
   },
 ];
+
+const FUTURE_SCHEDULE: IncomeSchedule = {
+  id: "sched-3",
+  categoryId: "cat-salary",
+  amount: 4000000,
+  amountFormatted: "Rp 4.000.000",
+  currency: "IDR",
+  description: "Quarterly bonus",
+  dayOfMonth: 25,
+  timeOfDay: "08:00",
+  nextPostingAt: "2027-01-25T01:00:00.000Z",
+  missedOccurrenceCount: 0,
+  createdAt: "2026-12-01T00:00:00Z",
+  updatedAt: "2026-12-01T00:00:00Z",
+};
+
+const NOW_SCHEDULE: IncomeSchedule = {
+  ...FUTURE_SCHEDULE,
+  id: "sched-4",
+  description: "Due right now",
+  nextPostingAt: "2026-12-27T12:00:00.000Z",
+};
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -195,6 +230,62 @@ describe("IncomeSchedulesPage", () => {
     expect(deleteButton).toBeVisible();
     expect(deleteButton).toHaveAttribute("title", "Delete Monthly salary");
     expect(deleteButton.querySelector("svg")).not.toBeNull();
+  });
+
+  it("renders ghost edit and negative delete row actions", async () => {
+    installFetch();
+    renderPage();
+    await screen.findByText("Monthly salary");
+
+    const editButton = screen.getByRole("button", {
+      name: "Edit Monthly salary",
+    });
+    const deleteButton = screen.getByRole("button", {
+      name: "Delete Monthly salary",
+    });
+    expect(editButton).toHaveAttribute("data-variant", "ghost");
+    expect(editButton).toHaveClass("size-11", "md:size-8");
+    expect(editButton).not.toHaveClass("bg-primary");
+    expect(deleteButton).toHaveAttribute("data-variant", "ghost");
+    expect(deleteButton).toHaveClass("text-negative", "size-11", "md:size-8");
+  });
+
+  it("renders Due now for a past or current-day payout", async () => {
+    installFetch({ schedules: [SCHEDULES[0]!, NOW_SCHEDULE] });
+    renderPage();
+
+    expect(await screen.findByText("Monthly salary")).toBeVisible();
+    expect(screen.getAllByText("Due now")).toHaveLength(2);
+    expect(screen.queryByText(/^Next: /)).not.toBeInTheDocument();
+  });
+
+  it("renders a future payout with the user's timezone", async () => {
+    installFetch({ schedules: [FUTURE_SCHEDULE] });
+    renderPage();
+
+    expect(await screen.findByText("Quarterly bonus")).toBeVisible();
+    expect(screen.getByText("Next: 25 Jan 2027, 08:00")).toBeVisible();
+    expect(screen.queryByText("Due now")).not.toBeInTheDocument();
+  });
+
+  it("renders Next payout unavailable when the next payout is null", async () => {
+    installFetch({ schedules: [SCHEDULES[1]!] });
+    renderPage();
+
+    expect(await screen.findByText("Side project")).toBeVisible();
+    expect(screen.getByText("Next payout unavailable")).toBeVisible();
+  });
+
+  it("renders a destructive missed badge with the grace-period tooltip", async () => {
+    installFetch({ schedules: [SCHEDULES[0]!, SCHEDULES[1]!] });
+    renderPage();
+
+    await screen.findByText("Monthly salary");
+    const badge = screen.getByText("2 missed since last update");
+    expect(badge).toBeVisible();
+    expect(badge).toHaveAttribute("data-variant", "destructive");
+    expect(badge).toHaveAttribute("title", MISSED_TOOLTIP);
+    expect(screen.getAllByText(/missed since last update/)).toHaveLength(1);
   });
 
   it("falls back to Uncategorized without blanking the list when categories fail", async () => {

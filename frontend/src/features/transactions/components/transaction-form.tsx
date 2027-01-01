@@ -7,6 +7,7 @@ import { ApiError } from "@/lib/api-client";
 import { formatCurrency, formatIDR } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { categoriesQueryOptions } from "@/features/categories/api";
+import { CategoryCombobox } from "@/features/categories/components/category-combobox";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { Button } from "@/components/ui/button";
 import {
@@ -18,13 +19,6 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import {
   Sheet,
   SheetContent,
@@ -162,9 +156,6 @@ export function TransactionForm({
     }
   }, [categoryList, categoryId, kind, setValue]);
 
-  const categoryOptions = categories.filter(
-    (category) => category.kind === kind,
-  );
   const amountPreview =
     /^\d+$/.test(amount) && Number.isSafeInteger(Number(amount))
       ? currency === "IDR"
@@ -250,7 +241,7 @@ export function TransactionForm({
     <div
       className={cn(
         "flex flex-col gap-4",
-        isDesktop ? "max-h-[85vh]" : "h-full",
+        isDesktop ? "max-h-[85vh] min-h-0 flex-1" : "min-h-0 flex-1",
       )}
     >
       <form
@@ -258,7 +249,7 @@ export function TransactionForm({
         className="flex min-h-0 flex-1 flex-col gap-4"
         noValidate
       >
-        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-0.5">
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 md:px-0.5">
           <div className="flex flex-col gap-2">
             <Label id="transaction-kind-label">Kind</Label>
             <Controller
@@ -411,38 +402,21 @@ export function TransactionForm({
                 control={control}
                 name="categoryId"
                 render={({ field }) => (
-                  <Select
-                    value={field.value ?? "none"}
-                    onValueChange={(value) =>
-                      field.onChange(value === "none" ? null : value)
+                  <CategoryCombobox
+                    id="transaction-category"
+                    categories={categories}
+                    kind={isIncome ? "income" : "expense"}
+                    value={field.value ?? null}
+                    onValueChange={field.onChange}
+                    unavailableCategoryId={unavailableCategoryId}
+                    disabled={categoriesQuery.isPending}
+                    ariaInvalid={Boolean(errors.categoryId)}
+                    ariaDescribedBy={
+                      errors.categoryId
+                        ? "transaction-category-help transaction-category-error"
+                        : "transaction-category-help"
                     }
-                  >
-                    <SelectTrigger
-                      id="transaction-category"
-                      className="min-h-11 w-full md:min-h-0"
-                      aria-invalid={Boolean(errors.categoryId)}
-                      aria-describedby={
-                        errors.categoryId
-                          ? "transaction-category-help transaction-category-error"
-                          : "transaction-category-help"
-                      }
-                    >
-                      <SelectValue placeholder="Uncategorized" />
-                    </SelectTrigger>
-                    <SelectContent className="[&_[role=option]]:min-h-11 md:[&_[role=option]]:min-h-0">
-                      <SelectItem value="none">Uncategorized</SelectItem>
-                      {unavailableCategoryId !== null ? (
-                        <SelectItem value={unavailableCategoryId}>
-                          Unavailable category
-                        </SelectItem>
-                      ) : null}
-                      {categoryOptions.map((category) => (
-                        <SelectItem key={category.id} value={category.id}>
-                          {category.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  />
                 )}
               />
               <p
@@ -555,7 +529,7 @@ export function TransactionForm({
           ) : null}
         </div>
 
-        <div className="flex gap-2 border-t pt-4">
+        <div className="flex shrink-0 gap-2 border-t pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))] md:pb-0">
           <Button
             type="button"
             variant="outline"

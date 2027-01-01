@@ -1,12 +1,12 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Pencil, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { ApiError } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
 import { useMediaQuery } from "@/hooks/use-media-query";
+import { RowActions } from "@/components/shared/row-actions";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -219,7 +219,7 @@ export function MerchantRulesDialog({
     <div
       className={cn(
         "flex flex-col gap-4",
-        isDesktop ? "max-h-[85vh]" : "h-full",
+        isDesktop ? "max-h-[85vh] min-h-0 flex-1" : "min-h-0 flex-1",
       )}
     >
       <form
@@ -227,7 +227,7 @@ export function MerchantRulesDialog({
         className="flex min-h-0 flex-1 flex-col gap-4"
         noValidate
       >
-        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-0.5">
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 md:px-0.5">
           <div className="flex flex-col gap-2">
             <Label htmlFor="merchant-rule-merchant">Merchant</Label>
             <Input
@@ -298,34 +298,16 @@ export function MerchantRulesDialog({
                       <span className="truncate text-sm font-medium">
                         {rule.merchant}
                       </span>
-                      <div className="flex shrink-0 justify-end gap-1">
-                        <Button
-                          type="button"
-                          variant="default"
-                          size="icon"
-                          className="size-11 md:size-8"
-                          aria-label={`Edit ${rule.merchant}`}
-                          title={`Edit ${rule.merchant}`}
-                          onClick={() => {
-                            startEdit(rule);
-                          }}
-                        >
-                          <Pencil aria-hidden="true" />
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="destructive"
-                          size="icon"
-                          className="size-11 md:size-8"
-                          aria-label={`Delete ${rule.merchant}`}
-                          title={`Delete ${rule.merchant}`}
-                          onClick={() => {
-                            startDelete(rule);
-                          }}
-                        >
-                          <Trash2 aria-hidden="true" />
-                        </Button>
-                      </div>
+                      <RowActions
+                        editLabel={`Edit ${rule.merchant}`}
+                        onEdit={() => {
+                          startEdit(rule);
+                        }}
+                        deleteLabel={`Delete ${rule.merchant}`}
+                        onDelete={() => {
+                          startDelete(rule);
+                        }}
+                      />
                     </div>
 
                     {deleteTargetId === rule.id ? (
@@ -372,7 +354,7 @@ export function MerchantRulesDialog({
           </div>
         </div>
 
-        <div className="flex gap-2 border-t pt-4">
+        <div className="flex shrink-0 gap-2 border-t pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))] md:pb-0">
           {isEditing ? (
             <Button
               type="button"

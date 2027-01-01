@@ -1,6 +1,6 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Report } from "../api";
 import ReportChart from "./report-chart";
 
@@ -27,6 +27,28 @@ const TREND_REPORT: Report = {
   ],
 };
 
+const ONE_POINT_REPORT: Report = {
+  currency: "IDR",
+  groupBy: "month",
+  from: "2026-12-01",
+  to: "2026-12-31",
+  total: 2_000_000,
+  totalFormatted: "Rp 2.000.000",
+  points: [
+    {
+      key: "2026-12-01",
+      label: "Dec 1",
+      amount: 2_000_000,
+      amountFormatted: "Rp 2.000.000",
+    },
+  ],
+};
+
+function mockChartSize(): void {
+  vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(640);
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(240);
+}
+
 const CATEGORY_REPORT: Report = {
   currency: "IDR",
   groupBy: "category",
@@ -46,6 +68,7 @@ const CATEGORY_REPORT: Report = {
 
 describe("ReportChart", () => {
   it("switches a trend chart to an equivalent accessible table", async () => {
+    mockChartSize();
     const user = userEvent.setup();
     render(
       <ReportChart
@@ -62,9 +85,17 @@ describe("ReportChart", () => {
         level: 2,
       }),
     ).toBeVisible();
-    expect(
-      screen.getByRole("img", { name: "Income trend by month chart" }),
-    ).toBeVisible();
+    const chart = screen.getByRole("img", {
+      name: "Income trend by month chart",
+    });
+    expect(chart).toBeVisible();
+    expect(chart.querySelector(".recharts-legend-wrapper")).toBeNull();
+    expect(screen.queryByText("Income")).not.toBeInTheDocument();
+    const axisLabels = Array.from(chart.querySelectorAll("text")).map(
+      (node) => node.textContent ?? "",
+    );
+    expect(axisLabels.some((label) => /^Rp\s*\d/.test(label))).toBe(true);
+    expect(within(chart).getByText("Dec 1")).toBeVisible();
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("radio", { name: "Table" }));
@@ -90,6 +121,35 @@ describe("ReportChart", () => {
       screen.getByRole("img", { name: "Income trend by month chart" }),
     ).toBeVisible();
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  });
+
+  it("summarizes a single-point trend without a line chart", async () => {
+    const user = userEvent.setup();
+    render(
+      <ReportChart
+        title="Income trend by month"
+        kind="income"
+        variant="trend"
+        report={ONE_POINT_REPORT}
+      />,
+    );
+
+    expect(screen.getByText("Dec 1")).toBeVisible();
+    expect(screen.getByText("Rp 2.000.000")).toHaveClass("text-income");
+    expect(
+      screen.queryByRole("img", { name: "Income trend by month chart" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Income")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("radio", { name: "Table" }));
+
+    const table = screen.getByRole("table", {
+      name: /Income trend by month/,
+    });
+    expect(within(table).getByRole("rowheader", { name: "Dec 1" })).toBeVisible();
+    expect(
+      screen.queryByRole("img", { name: "Income trend by month chart" }),
+    ).not.toBeInTheDocument();
   });
 
   it("gives the category breakdown the same chart and table equivalence", async () => {

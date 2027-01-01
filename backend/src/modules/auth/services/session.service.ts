@@ -8,7 +8,7 @@ import {
   SESSION_TTL_MS,
   STAY_LOGGED_IN_RENEWAL_INTERVAL_MS,
   STAY_LOGGED_IN_TTL_MS,
-} from "../../../constants/auth.constants";
+} from "../../../constants";
 import {
   randomBase64Url,
   sha256Hex,

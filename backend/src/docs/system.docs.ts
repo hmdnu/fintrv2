@@ -1,4 +1,4 @@
-import { APP_VERSION } from "../constants/app.constants";
+import { APP_VERSION } from "../constants";
 import type { DocsModule } from "./docs.types";
 import { responseEnvelopeSchema } from "./response.docs";
 

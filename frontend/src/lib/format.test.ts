@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   currentLocalDate,
+  formatCompactIDR,
   formatCurrency,
   formatDate,
   formatDateOnly,
@@ -17,6 +18,13 @@ const normalizeWhitespace = (value: string) =>
 describe("format helpers", () => {
   it("formats IDR with Indonesian grouping", () => {
     expect(normalizeWhitespace(formatIDR(12500000))).toBe("Rp 12.500.000");
+  });
+
+  it("formats compact IDR axis values with normalized spaces", () => {
+    expect(formatCompactIDR(2_000_000)).toBe("Rp 2 jt");
+    expect(formatCompactIDR(2_150_000)).toBe("Rp 2,2 jt");
+    expect(formatCompactIDR(150_000)).toBe("Rp 150 rb");
+    expect(formatCompactIDR(12_500_000)).toBe("Rp 12,5 jt");
   });
 
   it("formats non-IDR currencies with narrow symbols and normalized spaces", () => {

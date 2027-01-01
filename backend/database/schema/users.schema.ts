@@ -1,5 +1,5 @@
 import { sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
-import { DEFAULT_USER_TIMEZONE } from "../../src/constants/user.constants";
+import { DEFAULT_USER_TIMEZONE } from "../../src/constants";
 
 export const users = sqliteTable(
   "users",

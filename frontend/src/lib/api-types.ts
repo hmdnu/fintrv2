@@ -1115,6 +1115,10 @@ export interface operations {
                                 lastAttemptAt: string | null;
                                 /** Format: date-time */
                                 lastSuccessfulSyncAt: string | null;
+                                /** @description All-time count of non-deleted transactions linked to raw Gmail events from the currently connected address. Not a latest-run count. Changing the mailbox does not inherit counts from the previous address. */
+                                activeImportedTransactionCount: number;
+                                /** @description All-time count of failed raw Gmail events for the currently connected address, including events whose raw email was purged. Not a latest-run count. Changing the mailbox does not inherit counts from the previous address. */
+                                failedMessageCount: number;
                                 /** Format: date-time */
                                 createdAt: string;
                                 /** Format: date-time */
@@ -1205,6 +1209,10 @@ export interface operations {
                                 lastAttemptAt: string | null;
                                 /** Format: date-time */
                                 lastSuccessfulSyncAt: string | null;
+                                /** @description All-time count of non-deleted transactions linked to raw Gmail events from the currently connected address. Not a latest-run count. Changing the mailbox does not inherit counts from the previous address. */
+                                activeImportedTransactionCount: number;
+                                /** @description All-time count of failed raw Gmail events for the currently connected address, including events whose raw email was purged. Not a latest-run count. Changing the mailbox does not inherit counts from the previous address. */
+                                failedMessageCount: number;
                                 /** Format: date-time */
                                 createdAt: string;
                                 /** Format: date-time */
@@ -1348,6 +1356,10 @@ export interface operations {
                                 lastAttemptAt: string | null;
                                 /** Format: date-time */
                                 lastSuccessfulSyncAt: string | null;
+                                /** @description All-time count of non-deleted transactions linked to raw Gmail events from the currently connected address. Not a latest-run count. Changing the mailbox does not inherit counts from the previous address. */
+                                activeImportedTransactionCount: number;
+                                /** @description All-time count of failed raw Gmail events for the currently connected address, including events whose raw email was purged. Not a latest-run count. Changing the mailbox does not inherit counts from the previous address. */
+                                failedMessageCount: number;
                                 /** Format: date-time */
                                 createdAt: string;
                                 /** Format: date-time */
@@ -1539,6 +1551,10 @@ export interface operations {
                                 lastAttemptAt: string | null;
                                 /** Format: date-time */
                                 lastSuccessfulSyncAt: string | null;
+                                /** @description All-time count of non-deleted transactions linked to raw Gmail events from the currently connected address. Not a latest-run count. Changing the mailbox does not inherit counts from the previous address. */
+                                activeImportedTransactionCount: number;
+                                /** @description All-time count of failed raw Gmail events for the currently connected address, including events whose raw email was purged. Not a latest-run count. Changing the mailbox does not inherit counts from the previous address. */
+                                failedMessageCount: number;
                                 /** Format: date-time */
                                 createdAt: string;
                                 /** Format: date-time */
@@ -1705,6 +1721,13 @@ export interface operations {
                                 createdAt: string;
                                 /** Format: date-time */
                                 updatedAt: string;
+                                /**
+                                 * Format: date-time
+                                 * @description Current local day's unposted occurrence, even when its instant is already due now, or the first future unposted occurrence when today is already posted or not the schedule day. Null when the bounded monthly search finds no candidate. A current-day due occurrence remains postable on the next cron run.
+                                 */
+                                nextPostingAt: string | null;
+                                /** @description Occurrences from the schedule update forward that are strictly more than five minutes old and have no matching posted transaction. Today's due payout can still post on the next cron run; earlier-day history is report-only with no catch-up. */
+                                missedOccurrenceCount: number;
                             }[];
                         };
                     };
@@ -1804,6 +1827,13 @@ export interface operations {
                                 createdAt: string;
                                 /** Format: date-time */
                                 updatedAt: string;
+                                /**
+                                 * Format: date-time
+                                 * @description Current local day's unposted occurrence, even when its instant is already due now, or the first future unposted occurrence when today is already posted or not the schedule day. Null when the bounded monthly search finds no candidate. A current-day due occurrence remains postable on the next cron run.
+                                 */
+                                nextPostingAt: string | null;
+                                /** @description Occurrences from the schedule update forward that are strictly more than five minutes old and have no matching posted transaction. Today's due payout can still post on the next cron run; earlier-day history is report-only with no catch-up. */
+                                missedOccurrenceCount: number;
                             };
                         };
                     };
@@ -1905,6 +1935,13 @@ export interface operations {
                                 createdAt: string;
                                 /** Format: date-time */
                                 updatedAt: string;
+                                /**
+                                 * Format: date-time
+                                 * @description Current local day's unposted occurrence, even when its instant is already due now, or the first future unposted occurrence when today is already posted or not the schedule day. Null when the bounded monthly search finds no candidate. A current-day due occurrence remains postable on the next cron run.
+                                 */
+                                nextPostingAt: string | null;
+                                /** @description Occurrences from the schedule update forward that are strictly more than five minutes old and have no matching posted transaction. Today's due payout can still post on the next cron run; earlier-day history is report-only with no catch-up. */
+                                missedOccurrenceCount: number;
                             };
                         };
                     };
@@ -2137,6 +2174,13 @@ export interface operations {
                                 createdAt: string;
                                 /** Format: date-time */
                                 updatedAt: string;
+                                /**
+                                 * Format: date-time
+                                 * @description Current local day's unposted occurrence, even when its instant is already due now, or the first future unposted occurrence when today is already posted or not the schedule day. Null when the bounded monthly search finds no candidate. A current-day due occurrence remains postable on the next cron run.
+                                 */
+                                nextPostingAt: string | null;
+                                /** @description Occurrences from the schedule update forward that are strictly more than five minutes old and have no matching posted transaction. Today's due payout can still post on the next cron run; earlier-day history is report-only with no catch-up. */
+                                missedOccurrenceCount: number;
                             };
                         };
                     };

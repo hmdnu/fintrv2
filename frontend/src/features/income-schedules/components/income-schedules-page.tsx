@@ -1,14 +1,18 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CalendarClock, Pencil, Plus, Trash2 } from "lucide-react";
+import { CalendarClock, Plus } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { RoutePending } from "@/app/route-state";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
+import { PageHeader } from "@/components/shared/page-header";
+import { RowActions } from "@/components/shared/row-actions";
+import { WidgetError } from "@/components/shared/widget-error";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ApiError } from "@/lib/api-client";
-import { formatIDR } from "@/lib/format";
+import { formatDate, formatIDR, formatTime } from "@/lib/format";
 import { currentUserQueryOptions } from "@/features/auth/api";
 import { categoriesQueryOptions } from "@/features/categories/api";
 import {
@@ -24,6 +28,21 @@ function scheduleCategoryName(
 ): string {
   if (schedule.categoryId === null) return "Uncategorized";
   return categoryNames.get(schedule.categoryId) ?? "Uncategorized";
+}
+
+const MISSED_TOOLTIP =
+  "Due occurrences older than five minutes without a transaction, since the last schedule update. Today's due payout can still post on the next cron run; earlier-day history is report-only with no catch-up.";
+
+function nextPostingLabel(
+  schedule: IncomeSchedule,
+  timezone: string,
+  nowEpochMs: number,
+): string {
+  if (schedule.nextPostingAt === null) return "Next payout unavailable";
+  const instant = Date.parse(schedule.nextPostingAt);
+  if (Number.isNaN(instant)) return "Next payout unavailable";
+  if (instant <= nowEpochMs) return "Due now";
+  return `Next: ${formatDate(schedule.nextPostingAt, timezone)}, ${formatTime(schedule.nextPostingAt, timezone)}`;
 }
 
 type IncomeSchedulesViewProps = {
@@ -85,21 +104,20 @@ function IncomeSchedulesView({ timezone }: IncomeSchedulesViewProps) {
   }
 
   const schedules = schedulesQuery.data ?? [];
+  const [nowEpochMs] = useState(() => Date.now());
 
   return (
     <div className="space-y-6">
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div className="space-y-1">
-          <h1 className="text-2xl font-semibold">Scheduled income</h1>
-          <p className="text-sm text-muted-foreground">
-            Automate recurring income postings.
-          </p>
-        </div>
-        <Button className="h-11 lg:h-9" onClick={openCreate}>
-          <Plus aria-hidden="true" className="size-4" />
-          Add schedule
-        </Button>
-      </header>
+      <PageHeader
+        title="Scheduled income"
+        description="Automate recurring income postings."
+        actions={
+          <Button className="h-11 lg:h-9" onClick={openCreate}>
+            <Plus aria-hidden="true" className="size-4" />
+            Add schedule
+          </Button>
+        }
+      />
 
       <Card>
         <CardContent className="pt-6">
@@ -110,20 +128,12 @@ function IncomeSchedulesView({ timezone }: IncomeSchedulesViewProps) {
               ))}
             </div>
           ) : schedulesQuery.isError && schedules.length === 0 ? (
-            <div className="flex flex-col items-start gap-2">
-              <p className="text-sm text-negative">Unable to load schedules</p>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-11 md:h-7"
-                onClick={() => {
-                  void schedulesQuery.refetch();
-                }}
-              >
-                Retry
-              </Button>
-            </div>
+            <WidgetError
+              message="Unable to load schedules"
+              onRetry={() => {
+                void schedulesQuery.refetch();
+              }}
+            />
           ) : schedules.length === 0 ? (
             <div className="flex flex-col items-start gap-2">
               <CalendarClock
@@ -158,39 +168,36 @@ function IncomeSchedulesView({ timezone }: IncomeSchedulesViewProps) {
                       {scheduleCategoryName(schedule, categoryNames)} · Day{" "}
                       {schedule.dayOfMonth} at {schedule.timeOfDay}
                     </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-sm text-muted-foreground">
+                        {nextPostingLabel(schedule, timezone, nowEpochMs)}
+                      </p>
+                      {schedule.missedOccurrenceCount > 0 ? (
+                        <Badge
+                          variant="destructive"
+                          className="h-auto"
+                          title={MISSED_TOOLTIP}
+                        >
+                          {schedule.missedOccurrenceCount} missed since last
+                          update
+                        </Badge>
+                      ) : null}
+                    </div>
                   </div>
                   <div className="flex items-center justify-between gap-2 md:justify-end">
                     <span className="font-medium tabular-nums text-income">
                       +{formatIDR(schedule.amount)}
                     </span>
-                    <div className="flex shrink-0 justify-end gap-1">
-                      <Button
-                        type="button"
-                        variant="default"
-                        size="icon"
-                        className="size-11 md:size-8"
-                        aria-label={`Edit ${schedule.description}`}
-                        title={`Edit ${schedule.description}`}
-                        onClick={() => {
-                          openEdit(schedule);
-                        }}
-                      >
-                        <Pencil aria-hidden="true" />
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="destructive"
-                        size="icon"
-                        className="size-11 md:size-8"
-                        aria-label={`Delete ${schedule.description}`}
-                        title={`Delete ${schedule.description}`}
-                        onClick={() => {
-                          openDelete(schedule);
-                        }}
-                      >
-                        <Trash2 aria-hidden="true" />
-                      </Button>
-                    </div>
+                    <RowActions
+                      editLabel={`Edit ${schedule.description}`}
+                      onEdit={() => {
+                        openEdit(schedule);
+                      }}
+                      deleteLabel={`Delete ${schedule.description}`}
+                      onDelete={() => {
+                        openDelete(schedule);
+                      }}
+                    />
                   </div>
                 </li>
               ))}

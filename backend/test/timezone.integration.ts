@@ -7,10 +7,10 @@ import { transactions } from "../database/schema/transactions.schema";
 import { users } from "../database/schema/users.schema";
 import { createApp } from "../src/app";
 import {
+  DEFAULT_USER_TIMEZONE,
   SESSION_COOKIE_NAME,
   SESSION_TTL_MS,
-} from "../src/constants/auth.constants";
-import { DEFAULT_USER_TIMEZONE } from "../src/constants/user.constants";
+} from "../src/constants";
 import type { AppEnv } from "../src/types/app-env.types";
 import { sha256Hex } from "../src/libs/auth.lib";
 import { unusedImapClient } from "./imap-client.stub";

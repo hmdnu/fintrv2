@@ -14,8 +14,10 @@ import type {
   ImapFetchBatch,
   ImapFetchOptions,
 } from "../src/modules/gmail/engine/services/imap-client.service";
-import { SESSION_COOKIE_NAME } from "../src/constants/auth.constants";
-import { DEFAULT_USER_TIMEZONE } from "../src/constants/user.constants";
+import {
+  DEFAULT_USER_TIMEZONE,
+  SESSION_COOKIE_NAME,
+} from "../src/constants";
 import { sha256Hex } from "../src/libs/auth.lib";
 import {
   decryptSecret,

@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { ChartColumn } from "lucide-react";
 import { Bar, BarChart, LabelList, XAxis, YAxis } from "recharts";
+import { WidgetError } from "@/components/shared/widget-error";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -22,7 +23,7 @@ import { spendingByCategoryQueryOptions } from "../api";
 const chartConfig = {
   amount: {
     label: "Spending",
-    color: "var(--chart-1)",
+    color: "var(--negative)",
   },
 } satisfies ChartConfig;
 
@@ -62,25 +63,16 @@ export default function SpendingCategoryChart({
             <Skeleton className="h-44 w-full" />
           </div>
         ) : reportQuery.isError ? (
-          <div className="flex flex-col items-start gap-2">
-            <p className="text-sm text-negative">
-              Unable to load spending report
-            </p>
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-11 lg:h-7"
-              onClick={() => {
-                void reportQuery.refetch();
-              }}
-            >
-              Retry
-            </Button>
-          </div>
+          <WidgetError
+            message="Unable to load spending report"
+            onRetry={() => {
+              void reportQuery.refetch();
+            }}
+          />
         ) : points.length === 0 || !report ? (
           <div className="flex flex-col items-start gap-2">
             <ChartColumn aria-hidden="true" className="size-5 text-muted-foreground" />
-            <p className="text-sm font-medium">No spending this month</p>
+            <p className="text-sm font-medium">No spending in the current month</p>
             <p className="text-sm text-muted-foreground">
               Spending you record this month shows up here by category.
             </p>
