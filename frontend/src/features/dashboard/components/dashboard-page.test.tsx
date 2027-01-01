@@ -242,7 +242,11 @@ describe("DashboardPage", () => {
       expect(calls.cashflow).toBe(1);
     });
 
-    await userEvent.click(screen.getByText("Week"));
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("combobox", { name: "Cashflow period" }),
+    );
+    await user.click(await screen.findByRole("option", { name: "Week" }));
 
     await waitFor(() => {
       expect(calls.cashflow).toBe(2);
@@ -253,6 +257,41 @@ describe("DashboardPage", () => {
 
     const cashflowUrls = urls.filter((url) => url.startsWith("/cashflow"));
     expect(cashflowUrls[1]).toContain("period=week");
+  });
+
+  it("offers All and refetches only cashflow", async () => {
+    const { calls, urls } = installFetch();
+    renderDashboard();
+
+    await screen.findAllByText("Seed 01");
+    await waitFor(() => {
+      expect(calls.cashflow).toBe(1);
+    });
+
+    const user = userEvent.setup();
+    const trigger = screen.getByRole("combobox", {
+      name: "Cashflow period",
+    });
+    expect(trigger).toHaveTextContent("Month");
+    await user.click(trigger);
+    for (const label of ["All", "Today", "Week", "Month"]) {
+      expect(
+        await screen.findByRole("option", { name: label }),
+      ).toBeVisible();
+    }
+    await user.click(await screen.findByRole("option", { name: "All" }));
+
+    await waitFor(() => {
+      expect(calls.cashflow).toBe(2);
+    });
+    expect(calls.balances).toBe(1);
+    expect(calls.reports).toBe(1);
+    expect(calls.transactions).toBe(1);
+
+    const cashflowUrls = urls.filter((url) => url.startsWith("/cashflow"));
+    expect(cashflowUrls[0]).toContain("period=month");
+    expect(cashflowUrls[1]).toContain("period=all");
+    expect(await screen.findAllByText("All through now")).toHaveLength(2);
   });
 
   it("links to the full transactions page from View all", async () => {

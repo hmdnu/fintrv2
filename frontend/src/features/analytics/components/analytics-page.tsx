@@ -21,7 +21,11 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { currentUserQueryOptions } from "@/features/auth/api";
-import { formatDateOnly, formatIDR, getCurrentMonthRange } from "@/lib/format";
+import {
+  formatDateOnly,
+  formatIDR,
+  getCalendarMonthRange,
+} from "@/lib/format";
 import {
   incomeReportQueryOptions,
   spendingReportQueryOptions,
@@ -42,6 +46,19 @@ type TrendGrouping = (typeof TREND_GROUPINGS)[number]["value"];
 
 function isTrendGrouping(value: string): value is TrendGrouping {
   return TREND_GROUPINGS.some((grouping) => grouping.value === value);
+}
+
+const RANGE_PRESETS = [
+  { value: "this-month", label: "This month" },
+  { value: "last-month", label: "Last month" },
+  { value: "last-3-months", label: "Last 3 months" },
+  { value: "custom", label: "Custom range" },
+] as const;
+
+type RangePreset = (typeof RANGE_PRESETS)[number]["value"];
+
+function isRangePreset(value: string): value is RangePreset {
+  return RANGE_PRESETS.some((preset) => preset.value === value);
 }
 
 function WidgetSkeleton({ title }: { title: string }) {
@@ -201,17 +218,36 @@ export default function AnalyticsPage() {
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [groupBy, setGroupBy] = useState<TrendGrouping>("month");
+  const [rangePreset, setRangePreset] = useState<RangePreset>("this-month");
   const initialized = useRef(false);
 
   useEffect(() => {
     if (!user || initialized.current) return;
-    const range = getCurrentMonthRange(user.timezone);
+    const range = getCalendarMonthRange(user.timezone, 0);
     setFrom(range.from);
     setTo(range.to);
     initialized.current = true;
   }, [user]);
 
   const timezone = user?.timezone ?? "UTC";
+
+  function selectRangePreset(value: string) {
+    if (!isRangePreset(value)) return;
+    setRangePreset(value);
+    if (value === "custom") return;
+
+    let range: { from: string; to: string };
+    if (value === "last-month") {
+      range = getCalendarMonthRange(timezone, -1);
+    } else if (value === "last-3-months") {
+      range = getCalendarMonthRange(timezone, -2, 0);
+    } else {
+      range = getCalendarMonthRange(timezone, 0);
+    }
+    setFrom(range.from);
+    setTo(range.to);
+  }
+
   const rangeErrors = getReportRangeErrors(from, to);
   const isRangeValid =
     Boolean(user) && from !== "" && to !== "" && rangeErrors === null;
@@ -242,6 +278,9 @@ export default function AnalyticsPage() {
 
   if (!user) return <RoutePending />;
 
+  const rangeLabel =
+    RANGE_PRESETS.find((preset) => preset.value === rangePreset)?.label ??
+    "This month";
   const groupingLabel =
     TREND_GROUPINGS.find((grouping) => grouping.value === groupBy)?.label ??
     "Month";
@@ -265,46 +304,25 @@ export default function AnalyticsPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="grid gap-4 sm:grid-cols-3">
+          <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
-              <Label htmlFor="analytics-from">From</Label>
-              <Input
-                id="analytics-from"
-                type="date"
-                value={from}
-                aria-invalid={Boolean(rangeErrors?.from)}
-                aria-describedby={
-                  rangeErrors?.from ? "analytics-from-error" : undefined
-                }
-                onChange={(event) => {
-                  setFrom(event.target.value);
-                }}
-              />
-              {rangeErrors?.from ? (
-                <p id="analytics-from-error" className="text-sm text-negative">
-                  {rangeErrors.from}
-                </p>
-              ) : null}
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="analytics-to">To</Label>
-              <Input
-                id="analytics-to"
-                type="date"
-                value={to}
-                aria-invalid={Boolean(rangeErrors?.to)}
-                aria-describedby={
-                  rangeErrors?.to ? "analytics-to-error" : undefined
-                }
-                onChange={(event) => {
-                  setTo(event.target.value);
-                }}
-              />
-              {rangeErrors?.to ? (
-                <p id="analytics-to-error" className="text-sm text-negative">
-                  {rangeErrors.to}
-                </p>
-              ) : null}
+              <Label htmlFor="analytics-range">Range</Label>
+              <Select value={rangePreset} onValueChange={selectRangePreset}>
+                <SelectTrigger
+                  id="analytics-range"
+                  className="h-11 w-full lg:h-8"
+                  aria-label="Range"
+                >
+                  <SelectValue>{rangeLabel}</SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  {RANGE_PRESETS.map((preset) => (
+                    <SelectItem key={preset.value} value={preset.value}>
+                      {preset.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="analytics-grouping">Group by</Label>
@@ -316,7 +334,7 @@ export default function AnalyticsPage() {
               >
                 <SelectTrigger
                   id="analytics-grouping"
-                  className="w-full"
+                  className="h-11 w-full lg:h-8"
                   aria-label="Group by"
                 >
                   <SelectValue>{groupingLabel}</SelectValue>
@@ -330,6 +348,56 @@ export default function AnalyticsPage() {
                 </SelectContent>
               </Select>
             </div>
+            {rangePreset === "custom" ? (
+              <>
+                <div className="space-y-1.5">
+                  <Label htmlFor="analytics-from">From</Label>
+                  <Input
+                    id="analytics-from"
+                    type="date"
+                    value={from}
+                    aria-invalid={Boolean(rangeErrors?.from)}
+                    aria-describedby={
+                      rangeErrors?.from ? "analytics-from-error" : undefined
+                    }
+                    onChange={(event) => {
+                      setFrom(event.target.value);
+                    }}
+                  />
+                  {rangeErrors?.from ? (
+                    <p
+                      id="analytics-from-error"
+                      className="text-sm text-negative"
+                    >
+                      {rangeErrors.from}
+                    </p>
+                  ) : null}
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="analytics-to">To</Label>
+                  <Input
+                    id="analytics-to"
+                    type="date"
+                    value={to}
+                    aria-invalid={Boolean(rangeErrors?.to)}
+                    aria-describedby={
+                      rangeErrors?.to ? "analytics-to-error" : undefined
+                    }
+                    onChange={(event) => {
+                      setTo(event.target.value);
+                    }}
+                  />
+                  {rangeErrors?.to ? (
+                    <p
+                      id="analytics-to-error"
+                      className="text-sm text-negative"
+                    >
+                      {rangeErrors.to}
+                    </p>
+                  ) : null}
+                </div>
+              </>
+            ) : null}
           </div>
         </CardContent>
       </Card>

@@ -5,7 +5,7 @@ import { isoFromEpoch } from "../../libs/time.lib";
 import type { AuthBindings } from "../../types/app-env.types";
 import { transactionKindSchema } from "../transactions/transactions.dto";
 import { getCashflowPeriodRange } from "./cashflow-period";
-import type { CashflowPeriod } from "./cashflow-period";
+import type { CashflowPeriodFilter } from "./cashflow-period";
 
 interface CashflowSummary {
   readonly currency: string;
@@ -44,11 +44,14 @@ export class CashflowService {
     bindings: AuthBindings,
     userId: string,
     timeZone: string,
-    period: CashflowPeriod,
+    period: CashflowPeriodFilter,
     currency: string,
   ): Promise<CashflowSummary> {
     const nowEpoch = this.now();
-    const range = getCashflowPeriodRange(period, nowEpoch, timeZone);
+    const range =
+      period === "all"
+        ? null
+        : getCashflowPeriodRange(period, nowEpoch, timeZone);
     const rows = await this.db(bindings)
       .select({
         kind: transactions.kind,
@@ -60,8 +63,15 @@ export class CashflowService {
           eq(transactions.userId, userId),
           eq(transactions.currency, currency),
           isNull(transactions.deletedAt),
-          gte(transactions.postedAt, isoFromEpoch(range.startEpochMs)),
-          lt(transactions.postedAt, isoFromEpoch(range.endEpochMs)),
+          ...(range
+            ? [
+                gte(
+                  transactions.postedAt,
+                  isoFromEpoch(range.startEpochMs),
+                ),
+                lt(transactions.postedAt, isoFromEpoch(range.endEpochMs)),
+              ]
+            : []),
           lte(transactions.postedAt, isoFromEpoch(nowEpoch)),
         ),
       )

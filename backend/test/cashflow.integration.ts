@@ -15,7 +15,7 @@ import { isoFromEpoch } from "../src/libs/time.lib";
 import { formatMoney } from "../src/libs/money.lib";
 import { cashflowSummaryQuerySchema } from "../src/modules/cashflow/cashflow.dto";
 import { getCashflowPeriodRange } from "../src/modules/cashflow/cashflow-period";
-import type { CashflowPeriod } from "../src/modules/cashflow/cashflow-period";
+import type { CashflowPeriodFilter } from "../src/modules/cashflow/cashflow-period";
 import { unusedImapClient } from "./imap-client.stub";
 
 type CashflowSummaryJson = {
@@ -101,6 +101,7 @@ const MIGRATIONS = [
 ] as const;
 
 const PERIODS = ["today", "week", "month"] as const;
+const PERIOD_FILTERS = ["all", ...PERIODS] as const;
 const FIXED_NOW = Date.parse("2026-12-26T12:00:00+07:00");
 const FIXED_NOW_ISO = isoFromEpoch(FIXED_NOW);
 const CURRENCY_PATTERN = /^[A-Z]{3}$/;
@@ -315,7 +316,7 @@ async function main(): Promise<void> {
 
     const getSummary = async (
       token: string,
-      period: CashflowPeriod,
+      period: CashflowPeriodFilter,
       currency: string | null,
       expected: Totals,
       label: string,
@@ -389,7 +390,7 @@ async function main(): Promise<void> {
     }
 
     stage = "unauthorized routes";
-    for (const period of PERIODS) {
+    for (const period of PERIOD_FILTERS) {
       for (const token of [undefined, "invalid-session"]) {
         const { response, body } = await request<null>(
           `/cashflow?period=${period}&currency=IDR`,
@@ -412,7 +413,7 @@ async function main(): Promise<void> {
     );
 
     stage = "empty ledger";
-    for (const period of PERIODS) {
+    for (const period of PERIOD_FILTERS) {
       await getSummary(
         tokenA,
         period,
@@ -448,7 +449,7 @@ async function main(): Promise<void> {
     );
 
     stage = "removed period routes";
-    for (const period of PERIODS) {
+    for (const period of PERIOD_FILTERS) {
       const { response, body } = await request<null>(
         `/cashflow/${period}?currency=IDR`,
         tokenA,
@@ -699,6 +700,27 @@ async function main(): Promise<void> {
       { income: 300, spending: 30 },
       "default currency",
     );
+    await getSummary(
+      tokenA,
+      "all",
+      "IDR",
+      { income: 300, spending: 31 },
+      "all IDR boundaries",
+    );
+    await getSummary(
+      tokenA,
+      "all",
+      "USD",
+      { income: 300, spending: 31 },
+      "all USD boundaries",
+    );
+    await getSummary(
+      tokenA,
+      "all",
+      "EUR",
+      { income: 300, spending: 71 },
+      "all EUR boundaries",
+    );
 
     stage = "soft deletion";
     await env.DB.prepare(
@@ -712,6 +734,13 @@ async function main(): Promise<void> {
       "IDR",
       { income: 300, spending: 10 },
       "soft-deleted expense",
+    );
+    await getSummary(
+      tokenA,
+      "all",
+      "IDR",
+      { income: 300, spending: 11 },
+      "all IDR after soft deletion",
     );
 
     stage = "tenant isolation";
@@ -732,6 +761,20 @@ async function main(): Promise<void> {
       { income: 0, spending: 99_999 },
       "tenant B totals",
     );
+    await getSummary(
+      tokenA,
+      "all",
+      "IDR",
+      { income: 300, spending: 11 },
+      "all tenant A unchanged",
+    );
+    await getSummary(
+      tokenB,
+      "all",
+      "IDR",
+      { income: 0, spending: 99_999 },
+      "all tenant B totals",
+    );
 
     stage = "out of range";
     await seedTransaction(
@@ -745,21 +788,27 @@ async function main(): Promise<void> {
       userId: userB.id,
     });
     const transactionsBeforeOverflowRead = await countTransactions(userB.id);
-    const overflow = await request<ErrorData>(
-      "/cashflow?period=today&currency=XTS",
-      tokenB,
-    );
-    expectEqual(overflow.response.status, 409, "Overflow status mismatch");
-    expectEqual(
-      overflow.body.message,
-      "Cashflow total is outside the supported integer range",
-      "Overflow message mismatch",
-    );
-    expectEqual(
-      overflow.body.data?.reason,
-      "cashflow_out_of_range",
-      "Overflow reason mismatch",
-    );
+    for (const period of ["today", "all"] as const) {
+      const overflow = await request<ErrorData>(
+        `/cashflow?period=${period}&currency=XTS`,
+        tokenB,
+      );
+      expectEqual(
+        overflow.response.status,
+        409,
+        `${period} overflow status mismatch`,
+      );
+      expectEqual(
+        overflow.body.message,
+        "Cashflow total is outside the supported integer range",
+        `${period} overflow message mismatch`,
+      );
+      expectEqual(
+        overflow.body.data?.reason,
+        "cashflow_out_of_range",
+        `${period} overflow reason mismatch`,
+      );
+    }
     expectEqual(
       await countTransactions(userB.id),
       transactionsBeforeOverflowRead,
@@ -814,6 +863,13 @@ async function main(): Promise<void> {
       { income: 300, spending: 1_010 },
       "wallet principal and admin fee",
     );
+    await getSummary(
+      tokenA,
+      "all",
+      "IDR",
+      { income: 300, spending: 1_011 },
+      "all wallet principal and admin fee",
+    );
 
     stage = "docs";
     const docsResponse = await app.fetch(
@@ -827,7 +883,12 @@ async function main(): Promise<void> {
       { path: "/cashflow", id: "getCashflow" },
     ] as const;
     const statuses = ["200", "400", "401", "409", "500"] as const;
-    for (const path of ["/cashflow/today", "/cashflow/week", "/cashflow/month"]) {
+    for (const path of [
+      "/cashflow/today",
+      "/cashflow/week",
+      "/cashflow/month",
+      "/cashflow/all",
+    ]) {
       expectEqual(document.paths?.[path], undefined, `${path} remains in docs`);
     }
 
@@ -890,7 +951,7 @@ async function main(): Promise<void> {
       );
       expectJsonEqual(
         periodParameter?.schema?.enum,
-        ["today", "week", "month"],
+        ["all", "today", "week", "month"],
         `${item.id} period enum mismatch`,
       );
       expectEqual(

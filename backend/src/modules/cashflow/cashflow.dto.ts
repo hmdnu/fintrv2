@@ -11,6 +11,6 @@ const currencyQuerySchema = z.preprocess(
 );
 
 export const cashflowSummaryQuerySchema = z.object({
-  period: z.enum(["today", "week", "month"]),
+  period: z.enum(["all", "today", "week", "month"]),
   currency: currencyQuerySchema,
 });

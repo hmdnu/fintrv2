@@ -6,7 +6,7 @@ import {
   formatDateOnly,
   formatIDR,
   formatTime,
-  getCurrentMonthRange,
+  getCalendarMonthRange,
   toLocalDateTime,
   toPostedAtIso,
 } from "./format";
@@ -56,18 +56,40 @@ describe("format helpers", () => {
     }
   });
 
-  it("gets the inclusive current month in the user's timezone", () => {
+  it("gets inclusive calendar month ranges in the user's timezone", () => {
     const now = vi
       .spyOn(Date, "now")
       .mockReturnValue(Date.parse("2026-03-01T00:30:00Z"));
     try {
-      expect(getCurrentMonthRange("Asia/Jakarta")).toEqual({
+      expect(getCalendarMonthRange("Asia/Jakarta", 0)).toEqual({
         from: "2026-03-01",
         to: "2026-03-31",
       });
-      expect(getCurrentMonthRange("America/New_York")).toEqual({
+      expect(getCalendarMonthRange("Asia/Jakarta", -1)).toEqual({
         from: "2026-02-01",
         to: "2026-02-28",
+      });
+      expect(getCalendarMonthRange("Asia/Jakarta", -2, 0)).toEqual({
+        from: "2026-01-01",
+        to: "2026-03-31",
+      });
+      expect(getCalendarMonthRange("America/New_York", 0)).toEqual({
+        from: "2026-02-01",
+        to: "2026-02-28",
+      });
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("rolls calendar month offsets across years", () => {
+    const now = vi
+      .spyOn(Date, "now")
+      .mockReturnValue(Date.parse("2026-01-15T12:00:00Z"));
+    try {
+      expect(getCalendarMonthRange("Asia/Jakarta", -1)).toEqual({
+        from: "2025-12-01",
+        to: "2025-12-31",
       });
     } finally {
       now.mockRestore();

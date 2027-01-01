@@ -975,7 +975,7 @@ export interface operations {
     getCashflow: {
         parameters: {
             query: {
-                period: "today" | "week" | "month";
+                period: "all" | "today" | "week" | "month";
                 currency?: string;
             };
             header?: never;
@@ -984,7 +984,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Income and spending totals for the current period in the authenticated user's IANA timezone. Own-wallet transfer principal is excluded; admin-fee expenses are included. */
+            /** @description Income and spending totals for the selected period in the authenticated user's IANA timezone. All includes activity through now. Own-wallet transfer principal is excluded; admin-fee expenses are included. */
             200: {
                 headers: {
                     [name: string]: unknown;

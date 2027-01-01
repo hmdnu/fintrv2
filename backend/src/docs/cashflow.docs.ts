@@ -76,8 +76,8 @@ const periodParameter = {
   required: true,
   schema: {
     type: "string",
-    enum: ["today", "week", "month"],
-    description: "Cashflow calendar period.",
+    enum: ["all", "today", "week", "month"],
+    description: "Cashflow calendar period, or all for activity through now.",
   },
 } satisfies ParameterObject;
 
@@ -96,7 +96,7 @@ const currencyParameter = {
 const responses = {
   "200": {
     description:
-      "Income and spending totals for the current period in the authenticated user's IANA timezone. Own-wallet transfer principal is excluded; admin-fee expenses are included.",
+      "Income and spending totals for the selected period in the authenticated user's IANA timezone. All includes activity through now. Own-wallet transfer principal is excluded; admin-fee expenses are included.",
     content: json(cashflowResponseSchema),
   },
   "400": {

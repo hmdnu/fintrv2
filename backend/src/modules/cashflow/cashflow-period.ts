@@ -7,6 +7,7 @@ import {
 } from "../../libs/zoned-date.lib";
 
 export type CashflowPeriod = "today" | "week" | "month";
+export type CashflowPeriodFilter = CashflowPeriod | "all";
 
 interface CashflowPeriodRange {
   readonly startEpochMs: number;

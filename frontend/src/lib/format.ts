@@ -73,16 +73,20 @@ export function toLocalDateTime(value: string, timeZone: string): string {
     .slice(0, 16);
 }
 
-export function getCurrentMonthRange(timeZone: string): {
-  from: string;
-  to: string;
-} {
-  const currentDate = Temporal.Instant.fromEpochMilliseconds(Date.now())
+export function getCalendarMonthRange(
+  timeZone: string,
+  fromMonthOffset: number,
+  toMonthOffset = fromMonthOffset,
+): { from: string; to: string } {
+  const currentMonth = Temporal.Instant.fromEpochMilliseconds(Date.now())
     .toZonedDateTimeISO(timeZone)
-    .toPlainDate();
+    .toPlainDate()
+    .with({ day: 1 });
+  const fromMonth = currentMonth.add({ months: fromMonthOffset });
+  const toMonth = currentMonth.add({ months: toMonthOffset });
   return {
-    from: currentDate.with({ day: 1 }).toString(),
-    to: currentDate.with({ day: currentDate.daysInMonth }).toString(),
+    from: fromMonth.toString(),
+    to: toMonth.with({ day: toMonth.daysInMonth }).toString(),
   };
 }
 

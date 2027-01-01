@@ -8,26 +8,34 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { formatIDR } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { balancesQueryOptions } from "@/features/balances/api";
 import { cashflowQueryOptions, type CashflowPeriod } from "../api";
 
 const PERIODS: { readonly value: CashflowPeriod; readonly label: string }[] = [
+  { value: "all", label: "All" },
   { value: "today", label: "Today" },
   { value: "week", label: "Week" },
   { value: "month", label: "Month" },
 ];
 
 const PERIOD_DESCRIPTIONS: Record<CashflowPeriod, string> = {
+  all: "All through now",
   today: "Today",
   week: "This week",
   month: "This month",
 };
 
 function isCashflowPeriod(value: string): value is CashflowPeriod {
-  return value === "today" || value === "week" || value === "month";
+  return PERIODS.some((option) => option.value === value);
 }
 
 function WidgetError({
@@ -74,6 +82,8 @@ export function SummaryCards({
   const summary = cashflowQuery.data;
   const noCashflowActivity =
     summary !== undefined && summary.income === 0 && summary.spending === 0;
+  const periodLabel =
+    PERIODS.find((option) => option.value === period)?.label ?? "Month";
 
   return (
     <section className="space-y-3" aria-label="Cashflow summary">
@@ -81,25 +91,27 @@ export function SummaryCards({
         <h2 className="text-sm font-medium text-muted-foreground">
           Cashflow period
         </h2>
-        <ToggleGroup
-          type="single"
-          variant="outline"
+        <Select
           value={period}
-          aria-label="Cashflow period"
           onValueChange={(value) => {
             if (isCashflowPeriod(value)) onPeriodChange(value);
           }}
         >
-          {PERIODS.map((option) => (
-            <ToggleGroupItem
-              key={option.value}
-              value={option.value}
-              className="h-11 px-4 lg:h-8"
-            >
-              {option.label}
-            </ToggleGroupItem>
-          ))}
-        </ToggleGroup>
+          <SelectTrigger
+            id="cashflow-period"
+            aria-label="Cashflow period"
+            className="h-11 w-36 lg:h-8"
+          >
+            <SelectValue>{periodLabel}</SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            {PERIODS.map((option) => (
+              <SelectItem key={option.value} value={option.value}>
+                {option.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
       </div>
 
       <div className="grid gap-4 sm:grid-cols-3">

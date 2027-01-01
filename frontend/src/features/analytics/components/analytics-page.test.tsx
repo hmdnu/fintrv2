@@ -152,6 +152,12 @@ function reportUrls(urls: readonly string[]): string[] {
   return urls.filter((url) => url.startsWith("/reports/"));
 }
 
+async function selectRange(name: string): Promise<void> {
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("combobox", { name: "Range" }));
+  await user.click(await screen.findByRole("option", { name }));
+}
+
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date("2026-12-27T12:00:00Z"));
@@ -170,14 +176,78 @@ describe("AnalyticsPage", () => {
       expect(reportUrls(urls)).toHaveLength(3);
     });
 
-    expect(screen.getByLabelText("From")).toHaveValue("2026-12-01");
-    expect(screen.getByLabelText("To")).toHaveValue("2026-12-31");
+    expect(screen.getByRole("combobox", { name: "Range" })).toHaveTextContent(
+      "This month",
+    );
+    expect(screen.queryByLabelText("From")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("To")).not.toBeInTheDocument();
     expect(reportUrls(urls)).toEqual(
       expect.arrayContaining([
         "/reports/income?groupBy=month&currency=IDR&from=2026-12-01&to=2026-12-31",
         "/reports/spending?groupBy=month&currency=IDR&from=2026-12-01&to=2026-12-31",
       ]),
     );
+  });
+
+  it("applies the last month preset to every report", async () => {
+    const { urls } = installFetch();
+    renderPage();
+
+    await waitFor(() => {
+      expect(reportUrls(urls)).toHaveLength(3);
+    });
+
+    await selectRange("Last month");
+
+    await waitFor(() => {
+      expect(reportUrls(urls)).toHaveLength(6);
+    });
+    expect(reportUrls(urls).slice(3)).toEqual(
+      expect.arrayContaining([
+        "/reports/income?groupBy=month&currency=IDR&from=2026-11-01&to=2026-11-30",
+        "/reports/spending?groupBy=month&currency=IDR&from=2026-11-01&to=2026-11-30",
+        "/reports/spending?groupBy=category&currency=IDR&from=2026-11-01&to=2026-11-30",
+      ]),
+    );
+    expect(screen.queryByLabelText("From")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("To")).not.toBeInTheDocument();
+  });
+
+  it("applies the last 3 months preset to every report", async () => {
+    const { urls } = installFetch();
+    renderPage();
+
+    await waitFor(() => {
+      expect(reportUrls(urls)).toHaveLength(3);
+    });
+
+    await selectRange("Last 3 months");
+
+    await waitFor(() => {
+      expect(reportUrls(urls)).toHaveLength(6);
+    });
+    expect(reportUrls(urls).slice(3)).toEqual(
+      expect.arrayContaining([
+        "/reports/income?groupBy=month&currency=IDR&from=2026-10-01&to=2026-12-31",
+        "/reports/spending?groupBy=month&currency=IDR&from=2026-10-01&to=2026-12-31",
+        "/reports/spending?groupBy=category&currency=IDR&from=2026-10-01&to=2026-12-31",
+      ]),
+    );
+  });
+
+  it("reveals custom dates without refetching an unchanged range", async () => {
+    const { urls } = installFetch();
+    renderPage();
+
+    await waitFor(() => {
+      expect(reportUrls(urls)).toHaveLength(3);
+    });
+
+    await selectRange("Custom range");
+
+    expect(screen.getByLabelText("From")).toHaveValue("2026-12-01");
+    expect(screen.getByLabelText("To")).toHaveValue("2026-12-31");
+    expect(reportUrls(urls)).toHaveLength(3);
   });
 
   it("sends exact query params, including literal category grouping", async () => {
@@ -232,6 +302,8 @@ describe("AnalyticsPage", () => {
     });
     const requestCount = reportUrls(urls).length;
 
+    await selectRange("Custom range");
+
     fireEvent.change(screen.getByLabelText("To"), {
       target: { value: "" },
     });
@@ -268,6 +340,8 @@ describe("AnalyticsPage", () => {
     });
     const requestCount = reportUrls(urls).length;
 
+    await selectRange("Custom range");
+
     fireEvent.change(screen.getByLabelText("To"), {
       target: { value: "2026-11-30" },
     });
@@ -292,6 +366,8 @@ describe("AnalyticsPage", () => {
     await waitFor(() => {
       expect(reportUrls(urls)).toHaveLength(3);
     });
+
+    await selectRange("Custom range");
 
     fireEvent.change(screen.getByLabelText("To"), {
       target: { value: "2027-01-02" },
@@ -345,6 +421,7 @@ describe("AnalyticsPage", () => {
     expect(
       (await screen.findAllByText(/Rp\s*150\.000/)).length,
     ).toBeGreaterThan(0);
+    await selectRange("Custom range");
     expect(screen.getByLabelText("From")).toHaveValue("2026-12-01");
     expect(screen.getByLabelText("To")).toHaveValue("2026-12-31");
   });

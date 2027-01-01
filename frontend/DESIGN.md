@@ -143,11 +143,11 @@ The callback page presents OAuth progress and failure states. Successful callbac
 
 The Dashboard header includes an **Add transaction** action. Its content is composed of:
 
-1. `SummaryCards` with a cash-flow period toggle and cards for **Current balance**, **Income**, and **Spending**. Current balance is explicitly labeled IDR. Each card handles loading, request failure, and empty data independently.
+1. `SummaryCards` with a cash-flow period dropdown and cards for **Current balance**, **Income**, and **Spending**. Current balance is explicitly labeled IDR. Each card handles loading, request failure, and empty data independently.
 2. `SpendingCategoryChart` for the category breakdown, with its own loading and empty presentation.
 3. `RecentTransactions` for a compact view of latest activity and a path into the full transaction page.
 
-The period control changes the summary query without changing the page's visual structure. Add transaction opens the shared transaction form.
+The period dropdown offers **All**, **Today**, **Week**, and **Month**, with **Month** as the default. **All** includes matching activity through now and excludes future-dated rows. The period control changes the summary query without changing the page's visual structure. Add transaction opens the shared transaction form.
 
 ### `/transactions`
 
@@ -194,8 +194,9 @@ The Add/Edit schedule form uses a responsive Dialog/Sheet with **Description**, 
 
 The Analytics header explains that the report covers the selected range. Controls include:
 
-- **From** and **To** date inputs, initialized to the current month in the user's timezone.
+- **Range**, with **This month**, **Last month**, **Last 3 months**, and **Custom range**. This month is the default. Last 3 months includes the current calendar month and previous two in the user's timezone.
 - **Group by**, with Day, Week, and Month trend grouping.
+- **From** and **To** date inputs, shown only for **Custom range**. Custom preserves the current dates.
 
 Invalid or incomplete ranges disable report queries and show field-level errors. The range schema requires valid dates, a valid ordering, and a maximum range of 366 days.
 

@@ -6,7 +6,7 @@ import {
   type Transaction,
 } from "@/features/transactions/api";
 
-export type CashflowPeriod = "today" | "week" | "month";
+export type CashflowPeriod = "all" | "today" | "week" | "month";
 
 type CashflowData =
   paths["/cashflow"]["get"]["responses"][200]["content"]["application/json"]["data"];
