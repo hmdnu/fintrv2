@@ -17,6 +17,15 @@ K.A.S does not move money or connect directly to a bank account. It records fina
 
 The current email parser supports **BCA notification emails**. Other senders are ignored until a parser plugin is registered for them.
 
+## Latest release: v1.2.0
+
+[Read the `v1.2.0` release notes on GitHub](https://github.com/hmdnu/kas/releases/tag/v1.2.0).
+
+- Added All time analytics, transaction date ordering, and selectable trend and category chart types.
+- Applied the Dashboard period filter to **Spending by category** and restored the desktop **Settings** link.
+- Added `period` (`all`, `today`, `week`, `month`) to `GET /reports/income` and `GET /reports/spending`, and `order` (`asc` or `desc`) to `GET /transactions`.
+- Normalized transfer `categoryId` values to `null` and displayed transfers as **Uncategorized**.
+
 ## How it works
 
 ```mermaid
