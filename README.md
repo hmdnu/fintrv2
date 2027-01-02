@@ -217,7 +217,7 @@ The workflow in `.github/workflows/ci-cd.yml` runs on pull requests, pushes to `
 
 - **Verify:** installs both projects, runs frontend typecheck/lint/tests, backend typecheck, builds the frontend, runs backend integration scripts, and validates the Worker bundle. Tag runs also validate the release tag before building.
 - **Deploy production:** runs only for pushed semantic-version tags after Verify. It revalidates the tag, builds the frontend, and passes the tag to `wrangler deploy --tag`. Pushes to `main` and manual dispatches do not deploy. It uses the `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` GitHub Actions secrets.
-- **Release tags:** bump both package manifests to the same `MAJOR.MINOR.PATCH`, commit the change, and push a tag such as `v1.1.0`. `bun run verify:release` requires the tag and both manifest versions to match exactly.
+- **Release tags:** bump both package manifests to the same `MAJOR.MINOR.PATCH`, commit the change, and push a tag such as `v1.2.0`. `bun run verify:release` requires the tag and both manifest versions to match exactly.
 - **Approval:** the workflow uses the `production` GitHub environment. Configure required reviewers in GitHub repository settings when manual release approval is wanted.
 - **Migrations:** not part of the workflow. Run and review them separately.
 
