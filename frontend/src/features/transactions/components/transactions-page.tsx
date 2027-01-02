@@ -20,6 +20,13 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { ApiError } from "@/lib/api-client";
 import { currentLocalDate, formatDateOnly } from "@/lib/format";
 import { currentUserQueryOptions } from "@/features/auth/api";
@@ -37,6 +44,15 @@ import {
 } from "../api";
 import { TransactionForm } from "./transaction-form";
 import { TransactionCollection } from "./transaction-shared";
+
+const DATE_ORDER_LABELS = {
+  desc: "Descending (newest first)",
+  asc: "Ascending (oldest first)",
+} as const;
+const DATE_ORDER_OPTIONS = [
+  { value: "desc", label: DATE_ORDER_LABELS.desc },
+  { value: "asc", label: DATE_ORDER_LABELS.asc },
+] as const;
 
 const INVALIDATION_KEYS: readonly (readonly string[])[] = [
   ["transactions"],
@@ -64,6 +80,7 @@ function TransactionsView({ timezone }: TransactionsViewProps) {
   const normalizedSearch = normalizeSearch(urlSearch);
   const today = currentLocalDate(timezone);
   const date = filters.date ?? today;
+  const dateOrder = filters.order ?? "desc";
   const isToday = date === today;
   const [searchInput, setSearchInput] = useState(urlSearch);
   const committedSearch = useRef(urlSearch);
@@ -154,6 +171,7 @@ function TransactionsView({ timezone }: TransactionsViewProps) {
       null,
       date || null,
       normalizedSearch,
+      dateOrder,
     ),
     queryFn: ({ pageParam }) =>
       fetchTransactions({
@@ -161,6 +179,7 @@ function TransactionsView({ timezone }: TransactionsViewProps) {
         offset: pageParam,
         date: date || undefined,
         search: normalizedSearch,
+        order: dateOrder === "desc" ? undefined : dateOrder,
       }),
     initialPageParam: 0,
     placeholderData: keepPreviousData,
@@ -214,6 +233,18 @@ function TransactionsView({ timezone }: TransactionsViewProps) {
     void navigate({
       to: "/transactions",
       search: (previous) => ({ ...previous, date: undefined }),
+      replace: false,
+    });
+  }
+
+  function changeDateOrder(value: string) {
+    if (value !== "asc" && value !== "desc") return;
+    void navigate({
+      to: "/transactions",
+      search: (previous) => ({
+        ...previous,
+        order: value === "desc" ? undefined : value,
+      }),
       replace: false,
     });
   }
@@ -331,6 +362,25 @@ function TransactionsView({ timezone }: TransactionsViewProps) {
                 value={searchInput}
                 onChange={(event) => setSearchInput(event.target.value)}
               />
+            </div>
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="transactions-order">Date order</Label>
+              <Select value={dateOrder} onValueChange={changeDateOrder}>
+                <SelectTrigger
+                  id="transactions-order"
+                  className="w-full sm:w-48"
+                  aria-label="Date order"
+                >
+                  <SelectValue>{DATE_ORDER_LABELS[dateOrder]}</SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  {DATE_ORDER_OPTIONS.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
             <div className="flex flex-wrap gap-2">
               {!isAllDates || hasSearch ? (

@@ -1,4 +1,14 @@
-import { and, eq, gte, isNull, lt, lte } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  gt,
+  gte,
+  isNull,
+  lt,
+  lte,
+  or,
+} from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import { createDatabase } from "../../../database/client";
 import { categories } from "../../../database/schema/categories.schema";
@@ -9,6 +19,8 @@ import type { ReportGroupBy, ReportsQuery } from "./reports.dto";
 import {
   getTimeBucketKey,
   listTimeBucketKeys,
+  resolveAllReportRange,
+  resolvePeriodRange,
   resolveReportRange,
   type ResolvedReportRange,
 } from "./reports-period";
@@ -38,6 +50,11 @@ export class ReportError extends Error {
   }
 }
 
+interface ReportCursor {
+  readonly id: string;
+  readonly postedAt: string;
+}
+
 interface TimeRow {
   readonly postedAt: string;
   readonly amount: number;
@@ -54,7 +71,18 @@ interface CategoryAccumulator {
   readonly amount: bigint;
 }
 
+interface TimeAccumulator {
+  readonly totals: Map<string, bigint>;
+  total: bigint;
+}
+
+interface CategoryReportAccumulator {
+  readonly totals: Map<string, CategoryAccumulator>;
+  total: bigint;
+}
+
 const SAFE_INTEGER_MAX = BigInt(Number.MAX_SAFE_INTEGER);
+const REPORT_BATCH_SIZE = 250;
 
 function requireSafeReportAmount(value: bigint): number {
   if (value > SAFE_INTEGER_MAX) {
@@ -67,7 +95,7 @@ function reportConditions(
   userId: string,
   kind: ReportKind,
   currency: string,
-  range: ResolvedReportRange,
+  range: ResolvedReportRange | null,
   nowEpochMs: number,
 ): SQL[] {
   return [
@@ -75,10 +103,109 @@ function reportConditions(
     eq(transactions.kind, kind),
     eq(transactions.currency, currency),
     isNull(transactions.deletedAt),
-    gte(transactions.postedAt, isoFromEpoch(range.startEpochMs)),
-    lt(transactions.postedAt, isoFromEpoch(range.endEpochMs)),
+    ...(range
+      ? [
+          gte(transactions.postedAt, isoFromEpoch(range.startEpochMs)),
+          lt(transactions.postedAt, isoFromEpoch(range.endEpochMs)),
+        ]
+      : []),
     lte(transactions.postedAt, isoFromEpoch(nowEpochMs)),
   ];
+}
+
+function reportBatchConditions(
+  conditions: SQL[],
+  cursor: ReportCursor | null,
+): SQL[] {
+  if (cursor === null) return conditions;
+  const cursorCondition = or(
+    gt(transactions.postedAt, cursor.postedAt),
+    and(
+      eq(transactions.postedAt, cursor.postedAt),
+      gt(transactions.id, cursor.id),
+    ),
+  );
+  return cursorCondition === undefined
+    ? conditions
+    : [...conditions, cursorCondition];
+}
+
+async function scanReportRows<TRow extends ReportCursor>(
+  fetchPage: (cursor: ReportCursor | null) => Promise<TRow[]>,
+  visit: (row: TRow, postedAtEpochMs: number) => void,
+): Promise<string | undefined> {
+  let cursor: ReportCursor | null = null;
+  let earliestPostedAt: string | undefined;
+  let earliestEpochMs: number | undefined;
+  while (true) {
+    const rows = await fetchPage(cursor);
+    for (const row of rows) {
+      const postedAtEpochMs = Date.parse(row.postedAt);
+      if (
+        earliestEpochMs === undefined ||
+        postedAtEpochMs < earliestEpochMs
+      ) {
+        earliestEpochMs = postedAtEpochMs;
+        earliestPostedAt = row.postedAt;
+      }
+      visit(row, postedAtEpochMs);
+    }
+    if (rows.length < REPORT_BATCH_SIZE) return earliestPostedAt;
+    const lastRow = rows[rows.length - 1];
+    cursor = { id: lastRow.id, postedAt: lastRow.postedAt };
+  }
+}
+
+function createTimeAccumulator(
+  keys: readonly string[] = [],
+): TimeAccumulator {
+  const totals = new Map<string, bigint>();
+  for (const key of keys) totals.set(key, 0n);
+  return { totals, total: 0n };
+}
+
+function addTimeRow(
+  accumulator: TimeAccumulator,
+  row: TimeRow,
+  groupBy: "day" | "week" | "month",
+  timeZone: string,
+  allowNewBucket: boolean,
+  postedAtEpochMs = Date.parse(row.postedAt),
+): void {
+  const key = getTimeBucketKey(groupBy, postedAtEpochMs, timeZone);
+  const amount = BigInt(row.amount);
+  const current = accumulator.totals.get(key);
+  if (current === undefined) {
+    if (!allowNewBucket) {
+      throw new Error("Report bucket key outside resolved range");
+    }
+    accumulator.totals.set(key, amount);
+  } else {
+    accumulator.totals.set(key, current + amount);
+  }
+  accumulator.total += amount;
+}
+
+function finishTimeReport(
+  groupBy: "day" | "week" | "month",
+  currency: string,
+  range: ResolvedReportRange,
+  accumulator: TimeAccumulator,
+  keys: readonly string[],
+): ReportResult {
+  const points = keys.map((key) => ({
+    key,
+    label: key,
+    amount: requireSafeReportAmount(accumulator.totals.get(key) ?? 0n),
+  }));
+  return {
+    currency,
+    groupBy,
+    from: range.from,
+    to: range.to,
+    total: requireSafeReportAmount(accumulator.total),
+    points,
+  };
 }
 
 function buildTimeReport(
@@ -88,63 +215,46 @@ function buildTimeReport(
   rows: readonly TimeRow[],
   timeZone: string,
 ): ReportResult {
-  const totals = new Map<string, bigint>();
-  for (const key of listTimeBucketKeys(groupBy, range, timeZone)) {
-    totals.set(key, 0n);
-  }
-
-  let total = 0n;
+  const keys = listTimeBucketKeys(groupBy, range, timeZone);
+  const accumulator = createTimeAccumulator(keys);
   for (const row of rows) {
-    const key = getTimeBucketKey(groupBy, Date.parse(row.postedAt), timeZone);
-    const current = totals.get(key);
-    if (current === undefined) {
-      throw new Error("Report bucket key outside resolved range");
-    }
-    const amount = BigInt(row.amount);
-    totals.set(key, current + amount);
-    total += amount;
+    addTimeRow(accumulator, row, groupBy, timeZone, false);
   }
-
-  const points = [...totals.entries()].map(([key, amount]) => ({
-    key,
-    label: key,
-    amount: requireSafeReportAmount(amount),
-  }));
-  return {
-    currency,
-    groupBy,
-    from: range.from,
-    to: range.to,
-    total: requireSafeReportAmount(total),
-    points,
-  };
+  return finishTimeReport(groupBy, currency, range, accumulator, keys);
 }
 
-function buildCategoryReport(
+function createCategoryReportAccumulator(): CategoryReportAccumulator {
+  return { totals: new Map<string, CategoryAccumulator>(), total: 0n };
+}
+
+function addCategoryRow(
+  accumulator: CategoryReportAccumulator,
+  row: CategoryRow,
+): void {
+  const key = row.categoryId ?? "uncategorized";
+  const label =
+    row.categoryId === null
+      ? "Uncategorized"
+      : (row.categoryName ?? "Uncategorized");
+  const amount = BigInt(row.amount);
+  const current = accumulator.totals.get(key);
+  if (current === undefined) {
+    accumulator.totals.set(key, { label, amount });
+  } else {
+    accumulator.totals.set(key, {
+      label: current.label,
+      amount: current.amount + amount,
+    });
+  }
+  accumulator.total += amount;
+}
+
+function finishCategoryReport(
   currency: string,
   range: ResolvedReportRange,
-  rows: readonly CategoryRow[],
+  accumulator: CategoryReportAccumulator,
 ): ReportResult {
-  const totals = new Map<string, CategoryAccumulator>();
-  let total = 0n;
-
-  for (const row of rows) {
-    const key = row.categoryId ?? "uncategorized";
-    const label =
-      row.categoryId === null
-        ? "Uncategorized"
-        : (row.categoryName ?? "Uncategorized");
-    const amount = BigInt(row.amount);
-    const current = totals.get(key);
-    if (current === undefined) {
-      totals.set(key, { label, amount });
-    } else {
-      totals.set(key, { label: current.label, amount: current.amount + amount });
-    }
-    total += amount;
-  }
-
-  const points = [...totals.entries()]
+  const points = [...accumulator.totals.entries()]
     .map(([key, value]) => ({
       key,
       label: value.label,
@@ -168,9 +278,19 @@ function buildCategoryReport(
     groupBy: "category",
     from: range.from,
     to: range.to,
-    total: requireSafeReportAmount(total),
+    total: requireSafeReportAmount(accumulator.total),
     points,
   };
+}
+
+function buildCategoryReport(
+  currency: string,
+  range: ResolvedReportRange,
+  rows: readonly CategoryRow[],
+): ReportResult {
+  const accumulator = createCategoryReportAccumulator();
+  for (const row of rows) addCategoryRow(accumulator, row);
+  return finishCategoryReport(currency, range, accumulator);
 }
 
 export class ReportsService {
@@ -183,6 +303,93 @@ export class ReportsService {
     return this.createDb(bindings.DB);
   }
 
+  private async getAllTimeReport(
+    bindings: AuthBindings,
+    userId: string,
+    timeZone: string,
+    kind: ReportKind,
+    query: ReportsQuery,
+    nowEpochMs: number,
+  ): Promise<ReportResult> {
+    const conditions = reportConditions(
+      userId,
+      kind,
+      query.currency,
+      null,
+      nowEpochMs,
+    );
+    const groupBy = query.groupBy;
+
+    if (groupBy === "category") {
+      const accumulator = createCategoryReportAccumulator();
+      const fetchPage = async (cursor: ReportCursor | null) => {
+        const batchConditions = reportBatchConditions(conditions, cursor);
+        return this.db(bindings)
+          .select({
+            id: transactions.id,
+            postedAt: transactions.postedAt,
+            amount: transactions.amount,
+            categoryId: transactions.categoryId,
+            categoryName: categories.name,
+          })
+          .from(transactions)
+          .leftJoin(
+            categories,
+            and(
+              eq(transactions.categoryId, categories.id),
+              eq(categories.userId, userId),
+            ),
+          )
+          .where(and(...batchConditions))
+          .orderBy(asc(transactions.postedAt), asc(transactions.id))
+          .limit(REPORT_BATCH_SIZE);
+      };
+      const earliestPostedAt = await scanReportRows(fetchPage, (row) => {
+        addCategoryRow(accumulator, row);
+      });
+      const range = resolveAllReportRange(
+        earliestPostedAt,
+        nowEpochMs,
+        timeZone,
+      );
+      return finishCategoryReport(query.currency, range, accumulator);
+    }
+
+    const accumulator = createTimeAccumulator();
+    const fetchPage = async (cursor: ReportCursor | null) => {
+      const batchConditions = reportBatchConditions(conditions, cursor);
+      return this.db(bindings)
+        .select({
+          id: transactions.id,
+          postedAt: transactions.postedAt,
+          amount: transactions.amount,
+        })
+        .from(transactions)
+        .where(and(...batchConditions))
+        .orderBy(asc(transactions.postedAt), asc(transactions.id))
+        .limit(REPORT_BATCH_SIZE);
+    };
+    const earliestPostedAt = await scanReportRows(
+      fetchPage,
+      (row, postedAtEpochMs) => {
+        addTimeRow(accumulator, row, groupBy, timeZone, true, postedAtEpochMs);
+      },
+    );
+    const range = resolveAllReportRange(
+      earliestPostedAt,
+      nowEpochMs,
+      timeZone,
+    );
+    const keys = [...accumulator.totals.keys()].sort();
+    return finishTimeReport(
+      groupBy,
+      query.currency,
+      range,
+      accumulator,
+      keys,
+    );
+  }
+
   async getReport(
     bindings: AuthBindings,
     userId: string,
@@ -191,7 +398,21 @@ export class ReportsService {
     query: ReportsQuery,
   ): Promise<ReportResult> {
     const nowEpochMs = this.now();
-    const range = resolveReportRange(query.from, query.to, nowEpochMs, timeZone);
+    if (query.period === "all") {
+      return this.getAllTimeReport(
+        bindings,
+        userId,
+        timeZone,
+        kind,
+        query,
+        nowEpochMs,
+      );
+    }
+
+    const range =
+      query.period !== undefined
+        ? resolvePeriodRange(query.period, nowEpochMs, timeZone)
+        : resolveReportRange(query.from, query.to, nowEpochMs, timeZone);
     const groupBy = query.groupBy;
     const conditions = reportConditions(
       userId,

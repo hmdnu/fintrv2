@@ -704,7 +704,7 @@ describe("TransactionForm editing", () => {
     ).toHaveTextContent("Later Gmail syncs will not overwrite this row.");
     expect(screen.getByLabelText("Transfer amount")).toHaveValue("250000");
     expect(
-      screen.getByText("Transfer rows cannot have a category."),
+      screen.getByText("Transfer rows default to Uncategorized."),
     ).toBeVisible();
     expect(screen.queryByRole("combobox", { name: /category/i })).toBeNull();
     expect(screen.getByRole("radio", { name: "Transfer" })).toBeChecked();
@@ -722,6 +722,37 @@ describe("TransactionForm editing", () => {
     );
     expect(patchRequestBody(fetchMock, "gmail-tx-1")).toEqual({
       amount: 300000,
+    });
+  });
+
+  it("clears a legacy transfer category on save", async () => {
+    const legacyTransfer: EditableTransaction = {
+      ...GMAIL_TRANSACTION,
+      categoryId: "cat-legacy",
+    };
+    const fetchMock = stubFetch((url) => {
+      if (url === "/categories") return categoriesResponse();
+      if (url === "/transactions/gmail-tx-1") {
+        return updatedResponse(legacyTransfer);
+      }
+      return jsonResponse(
+        { code: 404, message: "Not found", data: null },
+        404,
+      );
+    });
+    const user = userEvent.setup();
+    renderForm(legacyTransfer);
+    await openForm(user);
+
+    expect(screen.queryByRole("combobox", { name: /category/i })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(toastSuccess).toHaveBeenCalledWith("Transaction updated"),
+    );
+    expect(patchRequestBody(fetchMock, "gmail-tx-1")).toEqual({
+      amount: 250000,
+      categoryId: null,
     });
   });
 
@@ -753,7 +784,7 @@ describe("TransactionForm editing", () => {
     expect(screen.getByLabelText("Merchant")).toHaveValue("Wallet top up");
     await user.click(screen.getByRole("radio", { name: "Transfer" }));
     expect(
-      screen.getByText("Transfer rows cannot have a category."),
+      screen.getByText("Transfer rows default to Uncategorized."),
     ).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Save" }));
 

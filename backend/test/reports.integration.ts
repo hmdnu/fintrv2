@@ -71,6 +71,19 @@ type ExpectedReport = {
 
 type TestUser = { readonly id: string; readonly token: string };
 
+type SeedTransactionInput = {
+  userId: string;
+  kind: "income" | "expense" | "transfer";
+  amount: number;
+  postedAt: string;
+  currency?: string;
+  categoryId?: string | null;
+  deletedAt?: string | null;
+  origin?: "manual" | "gmail" | "scheduled";
+  rawEventId?: string | null;
+  externalRef?: string | null;
+};
+
 const MIGRATIONS = [
   "database/migrations/0000_initial_schema.sql",
   "database/migrations/0001_google_oauth.sql",
@@ -284,40 +297,48 @@ async function main(): Promise<void> {
       return { status: response.status, body };
     };
 
-    const seedTransaction = async (options: {
-      userId: string;
-      kind: "income" | "expense" | "transfer";
-      amount: number;
-      postedAt: string;
-      currency?: string;
-      categoryId?: string | null;
-      deletedAt?: string | null;
-      origin?: "manual" | "gmail" | "scheduled";
-      rawEventId?: string | null;
-      externalRef?: string | null;
-    }): Promise<string> => {
+    const buildTransactionStatement = (
+      options: SeedTransactionInput,
+    ): { readonly id: string; readonly statement: D1PreparedStatement } => {
       const id = crypto.randomUUID();
-      await env.DB.prepare(
+      const statement = env.DB.prepare(
         "INSERT INTO transactions (id, user_id, category_id, raw_event_id, income_schedule_id, kind, amount, currency, merchant, posted_at, origin, parser_id, external_ref, scheduled_for, created_at, updated_at, deleted_at) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, NULL, ?, ?, ?, ?, NULL, ?, ?, ?)",
-      )
-        .bind(
-          id,
-          options.userId,
-          options.categoryId ?? null,
-          options.rawEventId ?? null,
-          options.kind,
-          options.amount,
-          options.currency ?? "IDR",
-          options.postedAt,
-          options.origin ?? "manual",
-          (options.origin ?? "manual") === "gmail" ? "bca" : null,
-          options.externalRef ?? null,
-          realNowAt,
-          realNowAt,
-          options.deletedAt ?? null,
-        )
-        .run();
+      ).bind(
+        id,
+        options.userId,
+        options.categoryId ?? null,
+        options.rawEventId ?? null,
+        options.kind,
+        options.amount,
+        options.currency ?? "IDR",
+        options.postedAt,
+        options.origin ?? "manual",
+        (options.origin ?? "manual") === "gmail" ? "bca" : null,
+        options.externalRef ?? null,
+        realNowAt,
+        realNowAt,
+        options.deletedAt ?? null,
+      );
+      return { id, statement };
+    };
+
+    const seedTransaction = async (
+      options: SeedTransactionInput,
+    ): Promise<string> => {
+      const { id, statement } = buildTransactionStatement(options);
+      await statement.run();
       return id;
+    };
+
+    const seedTransactions = async (
+      rows: readonly SeedTransactionInput[],
+    ): Promise<void> => {
+      const statements = rows.map(
+        (row) => buildTransactionStatement(row).statement,
+      );
+      for (let index = 0; index < statements.length; index += 100) {
+        await env.DB.batch(statements.slice(index, index + 100));
+      }
     };
 
     const seedTransfer = async (
@@ -585,6 +606,70 @@ async function main(): Promise<void> {
       },
     );
 
+    await expectReport(
+      dailySpender.token,
+      "spending",
+      "groupBy=day&period=today",
+      "today day period",
+      {
+        groupBy: "day",
+        from: "2026-12-26",
+        to: "2026-12-26",
+        total: 4_000,
+        points: [{ key: "2026-12-26", label: "2026-12-26", amount: 4_000 }],
+      },
+    );
+
+    await expectReport(
+      dailySpender.token,
+      "spending",
+      "groupBy=day&period=week",
+      "week day period",
+      {
+        groupBy: "day",
+        from: "2026-12-21",
+        to: "2026-12-27",
+        total: 7_000,
+        points: [
+          { key: "2026-12-21", label: "2026-12-21", amount: 0 },
+          { key: "2026-12-22", label: "2026-12-22", amount: 0 },
+          { key: "2026-12-23", label: "2026-12-23", amount: 0 },
+          { key: "2026-12-24", label: "2026-12-24", amount: 0 },
+          { key: "2026-12-25", label: "2026-12-25", amount: 3_000 },
+          { key: "2026-12-26", label: "2026-12-26", amount: 4_000 },
+          { key: "2026-12-27", label: "2026-12-27", amount: 0 },
+        ],
+      },
+    );
+
+    await expectReport(
+      dailySpender.token,
+      "spending",
+      "groupBy=week&period=week",
+      "week of week period",
+      {
+        groupBy: "week",
+        from: "2026-12-21",
+        to: "2026-12-27",
+        total: 7_000,
+        points: [{ key: "2026-12-21", label: "2026-12-21", amount: 7_000 }],
+      },
+    );
+
+    await expectReport(
+      dailySpender.token,
+      "spending",
+      "groupBy=month&period=month",
+      "month of month period",
+      {
+        groupBy: "month",
+        from: "2026-12-01",
+        to: "2026-12-31",
+        total: 7_000,
+        points: [{ key: "2026-12", label: "2026-12", amount: 7_000 }],
+      },
+    );
+
     stage = "partial weeks";
     const weekSpender = await createUser("week-spending");
     for (const [date, amount] of [
@@ -654,6 +739,251 @@ async function main(): Promise<void> {
           { key: "2026-10", label: "2026-10", amount: 300 },
           { key: "2026-11", label: "2026-11", amount: 700 },
           { key: "2026-12", label: "2026-12", amount: 1_100 },
+        ],
+      },
+    );
+
+    await expectReport(
+      monthSpender.token,
+      "spending",
+      "groupBy=month&period=all",
+      "all-time monthly trend",
+      {
+        groupBy: "month",
+        from: "2026-10-14",
+        to: "2026-12-26",
+        total: 4_100,
+        points: [
+          { key: "2026-10", label: "2026-10", amount: 1_300 },
+          { key: "2026-11", label: "2026-11", amount: 700 },
+          { key: "2026-12", label: "2026-12", amount: 2_100 },
+        ],
+      },
+    );
+
+    stage = "all-time history";
+    const historySpender = await createUser("all-time-history");
+    const catHistory = await seedCategory({
+      userId: historySpender.id,
+      name: "History",
+      kind: "expense",
+    });
+    for (const [date, amount, categoryId] of [
+      ["2024-03-15", 100, catHistory],
+      ["2024-12-31", 200, catHistory],
+      ["2025-06-30", 300, null],
+      ["2026-01-01", 400, catHistory],
+      ["2026-12-25", 500, catHistory],
+    ] as const) {
+      await seedTransaction({
+        userId: historySpender.id,
+        kind: "expense",
+        amount,
+        postedAt: noon(date),
+        categoryId,
+      });
+    }
+    await seedTransaction({
+      userId: historySpender.id,
+      kind: "income",
+      amount: 6_500,
+      postedAt: noon("2026-12-20"),
+    });
+    await seedTransfer(historySpender.id, 7_000, noon("2026-12-20"), "history");
+    await seedTransaction({
+      userId: historySpender.id,
+      kind: "expense",
+      amount: 8_000,
+      currency: "USD",
+      postedAt: noon("2026-12-20"),
+    });
+    await seedTransaction({
+      userId: historySpender.id,
+      kind: "expense",
+      amount: 8_500,
+      postedAt: noon("2026-12-20"),
+      deletedAt: FIXED_NOW_ISO,
+    });
+    await seedTransaction({
+      userId: historySpender.id,
+      kind: "expense",
+      amount: 9_000,
+      postedAt: noon("2026-12-27"),
+    });
+    await seedTransaction({
+      userId: outsider.id,
+      kind: "expense",
+      amount: 9_500,
+      postedAt: noon("2026-12-20"),
+    });
+
+    await expectReport(
+      historySpender.token,
+      "spending",
+      "groupBy=day&period=all",
+      "all-time sparse days",
+      {
+        groupBy: "day",
+        from: "2024-03-15",
+        to: "2026-12-26",
+        total: 1_500,
+        points: [
+          { key: "2024-03-15", label: "2024-03-15", amount: 100 },
+          { key: "2024-12-31", label: "2024-12-31", amount: 200 },
+          { key: "2025-06-30", label: "2025-06-30", amount: 300 },
+          { key: "2026-01-01", label: "2026-01-01", amount: 400 },
+          { key: "2026-12-25", label: "2026-12-25", amount: 500 },
+        ],
+      },
+    );
+
+    await expectReport(
+      historySpender.token,
+      "spending",
+      "groupBy=week&period=all",
+      "all-time sparse weeks",
+      {
+        groupBy: "week",
+        from: "2024-03-15",
+        to: "2026-12-26",
+        total: 1_500,
+        points: [
+          { key: "2024-03-11", label: "2024-03-11", amount: 100 },
+          { key: "2024-12-30", label: "2024-12-30", amount: 200 },
+          { key: "2025-06-30", label: "2025-06-30", amount: 300 },
+          { key: "2025-12-29", label: "2025-12-29", amount: 400 },
+          { key: "2026-12-21", label: "2026-12-21", amount: 500 },
+        ],
+      },
+    );
+
+    await expectReport(
+      historySpender.token,
+      "spending",
+      "groupBy=month&period=all",
+      "all-time sparse months",
+      {
+        groupBy: "month",
+        from: "2024-03-15",
+        to: "2026-12-26",
+        total: 1_500,
+        points: [
+          { key: "2024-03", label: "2024-03", amount: 100 },
+          { key: "2024-12", label: "2024-12", amount: 200 },
+          { key: "2025-06", label: "2025-06", amount: 300 },
+          { key: "2026-01", label: "2026-01", amount: 400 },
+          { key: "2026-12", label: "2026-12", amount: 500 },
+        ],
+      },
+    );
+
+    await expectReport(
+      historySpender.token,
+      "spending",
+      "groupBy=category&period=all",
+      "all-time categories",
+      {
+        groupBy: "category",
+        from: "2024-03-15",
+        to: "2026-12-26",
+        total: 1_500,
+        points: [
+          { key: catHistory, label: "History", amount: 1_200 },
+          { key: "uncategorized", label: "Uncategorized", amount: 300 },
+        ],
+      },
+    );
+
+    await expectReport(
+      historySpender.token,
+      "income",
+      "groupBy=day&period=all",
+      "all-time income days",
+      {
+        groupBy: "day",
+        from: "2026-12-20",
+        to: "2026-12-26",
+        total: 6_500,
+        points: [{ key: "2026-12-20", label: "2026-12-20", amount: 6_500 }],
+      },
+    );
+
+    stage = "all-time future rows";
+    const futureSpender = await createUser("all-time-future");
+    await seedTransaction({
+      userId: futureSpender.id,
+      kind: "expense",
+      amount: 5_000,
+      postedAt: noon("2026-12-27"),
+    });
+    await seedTransaction({
+      userId: futureSpender.id,
+      kind: "expense",
+      amount: 6_000,
+      postedAt: "2027-06-01T05:00:00.000Z",
+    });
+    await expectReport(
+      futureSpender.token,
+      "spending",
+      "groupBy=day&period=all",
+      "all-time future-only days",
+      {
+        groupBy: "day",
+        from: "2026-12-26",
+        to: "2026-12-26",
+        total: 0,
+        points: [],
+      },
+    );
+
+    stage = "all-time keyset pagination";
+    const pagedSpender = await createUser("all-time-keyset");
+    const pagedTimestamp = noon("2026-12-20");
+    const pagedTotal = 253;
+    await seedTransactions(
+      Array.from({ length: pagedTotal }, (_, index) => ({
+        userId: pagedSpender.id,
+        kind: "expense" as const,
+        amount: 1,
+        postedAt: index === 250 ? noon("2026-12-21") : pagedTimestamp,
+      })),
+    );
+    await expectReport(
+      pagedSpender.token,
+      "spending",
+      "groupBy=day&period=all",
+      "all-time mixed timestamps across keyset pages",
+      {
+        groupBy: "day",
+        from: "2026-12-20",
+        to: "2026-12-26",
+        total: pagedTotal,
+        points: [
+          {
+            key: "2026-12-20",
+            label: "2026-12-20",
+            amount: pagedTotal - 1,
+          },
+          {
+            key: "2026-12-21",
+            label: "2026-12-21",
+            amount: 1,
+          },
+        ],
+      },
+    );
+    await expectReport(
+      pagedSpender.token,
+      "spending",
+      "groupBy=category&period=all",
+      "all-time equal timestamp categories",
+      {
+        groupBy: "category",
+        from: "2026-12-20",
+        to: "2026-12-26",
+        total: pagedTotal,
+        points: [
+          { key: "uncategorized", label: "Uncategorized", amount: pagedTotal },
         ],
       },
     );
@@ -786,6 +1116,73 @@ async function main(): Promise<void> {
           { key: catDeleted, label: "Duplicate", amount: 8_000 },
           { key: catLive, label: "Duplicate", amount: 7_000 },
           { key: "uncategorized", label: "Uncategorized", amount: 6_000 },
+          { key: catOld, label: "Old", amount: 5_000 },
+          { key: catTransport, label: "Transport", amount: 4_000 },
+          { key: catFood, label: "Food", amount: 3_000 },
+        ],
+      },
+    );
+
+    await expectReport(
+      categorySpender.token,
+      "spending",
+      "groupBy=category&period=today",
+      "category today period",
+      {
+        groupBy: "category",
+        from: "2026-12-26",
+        to: "2026-12-26",
+        total: 0,
+        points: [],
+      },
+    );
+    await expectReport(
+      categorySpender.token,
+      "spending",
+      "groupBy=category&period=week",
+      "category week period",
+      {
+        groupBy: "category",
+        from: "2026-12-21",
+        to: "2026-12-27",
+        total: 3_000,
+        points: [{ key: catFood, label: "Food", amount: 3_000 }],
+      },
+    );
+    await expectReport(
+      categorySpender.token,
+      "spending",
+      "groupBy=category&period=month",
+      "category month period",
+      {
+        groupBy: "category",
+        from: "2026-12-01",
+        to: "2026-12-31",
+        total: 33_000,
+        points: [
+          { key: catDeleted, label: "Duplicate", amount: 8_000 },
+          { key: catLive, label: "Duplicate", amount: 7_000 },
+          { key: "uncategorized", label: "Uncategorized", amount: 6_000 },
+          { key: catOld, label: "Old", amount: 5_000 },
+          { key: catTransport, label: "Transport", amount: 4_000 },
+          { key: catFood, label: "Food", amount: 3_000 },
+        ],
+      },
+    );
+    await expectReport(
+      categorySpender.token,
+      "spending",
+      "groupBy=category&period=all",
+      "category all period",
+      {
+        groupBy: "category",
+        from: "2026-11-30",
+        to: "2026-12-26",
+        total: 34_000,
+        points: [
+          { key: catDeleted, label: "Duplicate", amount: 8_000 },
+          { key: catLive, label: "Duplicate", amount: 7_000 },
+          { key: "uncategorized", label: "Uncategorized", amount: 7_000 },
           { key: catOld, label: "Old", amount: 5_000 },
           { key: catTransport, label: "Transport", amount: 4_000 },
           { key: catFood, label: "Food", amount: 3_000 },
@@ -1151,6 +1548,71 @@ async function main(): Promise<void> {
     );
     await expectReport(
       emptyUser.token,
+      "spending",
+      "groupBy=category&period=all",
+      "empty all category report",
+      {
+        groupBy: "category",
+        from: "2026-12-26",
+        to: "2026-12-26",
+        total: 0,
+        points: [],
+      },
+    );
+    await expectReport(
+      emptyUser.token,
+      "spending",
+      "groupBy=day&period=all",
+      "empty all-time daily trend",
+      {
+        groupBy: "day",
+        from: "2026-12-26",
+        to: "2026-12-26",
+        total: 0,
+        points: [],
+      },
+    );
+    await expectReport(
+      emptyUser.token,
+      "spending",
+      "groupBy=week&period=all",
+      "empty all-time weekly trend",
+      {
+        groupBy: "week",
+        from: "2026-12-26",
+        to: "2026-12-26",
+        total: 0,
+        points: [],
+      },
+    );
+    await expectReport(
+      emptyUser.token,
+      "spending",
+      "groupBy=month&period=all",
+      "empty all-time monthly trend",
+      {
+        groupBy: "month",
+        from: "2026-12-26",
+        to: "2026-12-26",
+        total: 0,
+        points: [],
+      },
+    );
+    await expectReport(
+      emptyUser.token,
+      "income",
+      "groupBy=month&period=all",
+      "empty all-time monthly income trend",
+      {
+        groupBy: "month",
+        from: "2026-12-26",
+        to: "2026-12-26",
+        total: 0,
+        points: [],
+      },
+    );
+    await expectReport(
+      emptyUser.token,
       "income",
       "groupBy=category",
       "empty income category report",
@@ -1168,6 +1630,9 @@ async function main(): Promise<void> {
       "from=2026-12-01&to=2026-12-02",
       "groupBy=",
       "groupBy=year",
+      "groupBy=category&period=year",
+      "groupBy=category&period=all&from=2026-12-01&to=2026-12-31",
+      "groupBy=category&period=month&to=2026-12-31",
       "groupBy=day&from=2026-12-01",
       "groupBy=day&to=2026-12-02",
       "groupBy=day&from=2026-1-01&to=2026-12-02",
@@ -1288,23 +1753,25 @@ async function main(): Promise<void> {
       );
       expectEqual(
         operation.parameters?.length,
-        4,
+        5,
         `${item.id} parameter count mismatch`,
       );
       expectJsonEqual(
         operation.parameters?.map((parameter) => parameter.name).sort(),
-        ["currency", "from", "groupBy", "to"],
+        ["currency", "from", "groupBy", "period", "to"],
         `${item.id} parameter names mismatch`,
       );
       const findParameter = (name: string): ParameterDetail | undefined =>
         operation.parameters?.find((parameter) => parameter.name === name);
       const groupByParameter = findParameter("groupBy");
       const currencyParameter = findParameter("currency");
+      const periodParameter = findParameter("period");
       const fromParameter = findParameter("from");
       const toParameter = findParameter("to");
       for (const parameter of [
         groupByParameter,
         currencyParameter,
+        periodParameter,
         fromParameter,
         toParameter,
       ]) {
@@ -1339,6 +1806,16 @@ async function main(): Promise<void> {
         currencyParameter?.schema?.default,
         "IDR",
         `${item.id} currency default mismatch`,
+      );
+      expectEqual(
+        periodParameter?.required,
+        false,
+        `${item.id} period required mismatch`,
+      );
+      expectJsonEqual(
+        periodParameter?.schema?.enum,
+        ["all", "today", "week", "month"],
+        `${item.id} period enum mismatch`,
       );
       for (const parameter of [fromParameter, toParameter]) {
         expectEqual(

@@ -9,6 +9,7 @@ export type Report = ReportData["report"];
 
 export type ReportQuery = {
   groupBy: "day" | "week" | "month" | "category";
+  period?: "all";
   from?: string;
   to?: string;
 };
@@ -21,6 +22,7 @@ export const analyticsKeys = {
       "income",
       timezone,
       query.groupBy,
+      query.period ?? null,
       query.from ?? null,
       query.to ?? null,
     ] as const,
@@ -31,6 +33,7 @@ export const analyticsKeys = {
       "spending",
       timezone,
       query.groupBy,
+      query.period ?? null,
       query.from ?? null,
       query.to ?? null,
     ] as const,
@@ -41,6 +44,7 @@ function reportSearch(query: ReportQuery): string {
     groupBy: query.groupBy,
     currency: "IDR",
   });
+  if (query.period !== undefined) search.set("period", query.period);
   if (query.from !== undefined) search.set("from", query.from);
   if (query.to !== undefined) search.set("to", query.to);
   return search.toString();

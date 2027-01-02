@@ -10,7 +10,9 @@ const currencyQuerySchema = z.preprocess(
   z.string().regex(/^[A-Z]{3}$/),
 );
 
+export const cashflowPeriodSchema = z.enum(["all", "today", "week", "month"]);
+
 export const cashflowSummaryQuerySchema = z.object({
-  period: z.enum(["all", "today", "week", "month"]),
+  period: cashflowPeriodSchema,
   currency: currencyQuerySchema,
 });

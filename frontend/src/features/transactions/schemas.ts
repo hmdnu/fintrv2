@@ -46,14 +46,11 @@ export const transactionFormSchema = z
         path: ["merchant"],
       });
     }
-    if (values.kind === "transfer" && values.categoryId !== null) {
-      context.addIssue({
-        code: "custom",
-        message: "Transfer rows cannot have a category",
-        path: ["categoryId"],
-      });
-    }
-  });
+  })
+  .transform((values) => ({
+    ...values,
+    categoryId: values.kind === "transfer" ? null : values.categoryId,
+  }));
 
 export type TransactionFormValues = z.infer<typeof transactionFormSchema>;
 
@@ -65,7 +62,8 @@ export function getTransactionFormDefaults(
     return {
       kind: transaction.kind,
       amount: String(transaction.amount),
-      categoryId: transaction.categoryId,
+      categoryId:
+        transaction.kind === "transfer" ? null : transaction.categoryId,
       merchant: transaction.merchant ?? "",
       postedAt: toLocalDateTime(transaction.postedAt, timezone),
     };

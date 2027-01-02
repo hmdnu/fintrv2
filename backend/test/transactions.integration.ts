@@ -974,6 +974,9 @@ async function main(): Promise<void> {
       "date=2026-1-01",
       "date=bogus",
       "date=",
+      "order=ascending",
+      "order=",
+      "order=DESC",
     ]) {
       await expectValidation("GET", `/transactions?${query}`);
     }
@@ -2011,19 +2014,31 @@ async function main(): Promise<void> {
     );
 
     const gmailExpenseAfterAmount = await transactionRow(gmailExpenseId);
-    await expectTransactionError(
+    const gmailExpenseTransfer = await request<TransactionData>(
       "PATCH",
       `/transactions/${gmailExpenseId}`,
       tokenA,
       { kind: "transfer" },
-      400,
-      "Category kind does not match transaction kind",
-      "category_kind_mismatch",
     );
-    expectJsonEqual(
-      await transactionRow(gmailExpenseId),
-      gmailExpenseAfterAmount,
-      "Transfer kind with a category wrote a row",
+    expectEqual(
+      gmailExpenseTransfer.response.status,
+      200,
+      `${stage} automatic transfer category normalization status`,
+    );
+    expectEqual(
+      gmailExpenseTransfer.body.data.transaction.kind,
+      "transfer",
+      `${stage} automatic transfer kind`,
+    );
+    expectEqual(
+      gmailExpenseTransfer.body.data.transaction.categoryId,
+      null,
+      `${stage} automatic transfer category`,
+    );
+    expectEqual(
+      (await transactionRow(gmailExpenseId)).category_id,
+      null,
+      `${stage} persisted automatic transfer category`,
     );
 
     const gmailTransitions = [
@@ -2124,20 +2139,103 @@ async function main(): Promise<void> {
       );
     }
 
+    await env.DB.prepare(
+      "UPDATE transactions SET category_id = ? WHERE id = ?",
+    )
+      .bind(expenseCategory, gmailTransferId)
+      .run();
+    const legacyTransferRead = await request<TransactionData>(
+      "GET",
+      `/transactions/${gmailTransferId}`,
+      tokenA,
+    );
+    expectEqual(
+      legacyTransferRead.response.status,
+      200,
+      `${stage} legacy transfer read status`,
+    );
+    expectEqual(
+      legacyTransferRead.body.data.transaction.categoryId,
+      null,
+      `${stage} legacy transfer read category normalization`,
+    );
+
+    const legacyTransferList = await request<TransactionListData>(
+      "GET",
+      "/transactions?limit=100",
+      tokenA,
+    );
+    expectEqual(
+      legacyTransferList.response.status,
+      200,
+      `${stage} legacy transfer list status`,
+    );
+    const legacyListedTransfer =
+      legacyTransferList.body.data.transactions.find(
+        (transaction) => transaction.id === gmailTransferId,
+      );
+    assert(legacyListedTransfer, `${stage} legacy transfer missing from list`);
+    expectEqual(
+      legacyListedTransfer.categoryId,
+      null,
+      `${stage} legacy transfer list category normalization`,
+    );
+
+    const legacyTransferSearch = async (
+      search: string,
+    ): Promise<string[]> => {
+      const { response, body } = await request<TransactionListData>(
+        "GET",
+        `/transactions?limit=100&search=${encodeURIComponent(search)}`,
+        tokenA,
+      );
+      expectEqual(
+        response.status,
+        200,
+        `${stage} legacy transfer search status`,
+      );
+      return body.data.transactions.map((transaction) => transaction.id);
+    };
+    assert(
+      (await legacyTransferSearch("Uncategorized")).includes(gmailTransferId),
+      `${stage} legacy transfer not presented as Uncategorized`,
+    );
+    assert(
+      !(await legacyTransferSearch("Expense A")).includes(gmailTransferId),
+      `${stage} legacy transfer stale category leaked into search`,
+    );
+
     const gmailTransferBeforeUpdate = await transactionRow(gmailTransferId);
-    await expectTransactionError(
+    const gmailTransferCategoryUpdate = await request<TransactionData>(
       "PATCH",
       `/transactions/${gmailTransferId}`,
       tokenA,
       { categoryId: expenseCategory },
-      400,
-      "Category kind does not match transaction kind",
-      "category_kind_mismatch",
     );
-    expectJsonEqual(
-      await transactionRow(gmailTransferId),
-      gmailTransferBeforeUpdate,
-      "Transfer category rejection wrote a row",
+    expectEqual(
+      gmailTransferCategoryUpdate.response.status,
+      200,
+      `${stage} explicit transfer category normalization status`,
+    );
+    expectEqual(
+      gmailTransferCategoryUpdate.body.data.transaction.categoryId,
+      null,
+      `${stage} explicit transfer category normalization`,
+    );
+    expectEqual(
+      gmailTransferCategoryUpdate.body.data.transaction.kind,
+      "transfer",
+      `${stage} explicit transfer category changed kind`,
+    );
+    expectEqual(
+      gmailTransferCategoryUpdate.body.data.transaction.amount,
+      gmailTransferBeforeUpdate.amount,
+      `${stage} explicit transfer category changed amount`,
+    );
+    expectEqual(
+      (await transactionRow(gmailTransferId)).category_id,
+      null,
+      `${stage} persisted explicit transfer category normalization`,
     );
 
     await Bun.sleep(5);
@@ -2714,6 +2812,22 @@ async function main(): Promise<void> {
       "date-jan-transfer",
       "date-jan-start",
     ]);
+    await expectDateList("/transactions?month=2026-01&limit=100&order=asc", [
+      "date-jan-start",
+      "date-jan-transfer",
+      "date-jan-end",
+    ]);
+    await expectDateList(
+      "/transactions?month=2026-01&limit=1&offset=1&order=asc",
+      ["date-jan-transfer"],
+      1,
+      1,
+    );
+    await expectDateList("/transactions?month=2026-01&limit=100&order=desc", [
+      "date-jan-end",
+      "date-jan-transfer",
+      "date-jan-start",
+    ]);
     await expectDateList("/transactions?date=2026-01-01&limit=100", [
       "date-jan-start",
     ]);
@@ -3132,6 +3246,11 @@ async function main(): Promise<void> {
       fixtureIds.rentJuly,
       fixtureIds.rentJune,
     ]);
+    await expectSearchIds(
+      "monthly rent",
+      [fixtureIds.rentJune, fixtureIds.rentJuly],
+      "&order=asc",
+    );
     await expectSearchIds("monthly rent", [fixtureIds.rentJune], "&month=2026-06");
     await expectSearchIds("monthly rent", [fixtureIds.rentJuly], "&month=2026-07");
     await expectSearchIds("monthly rent", [], "&month=2026-05");
@@ -3150,6 +3269,15 @@ async function main(): Promise<void> {
     await expectValidation(
       "GET",
       `/transactions?search=${"x".repeat(101)}`,
+    );
+    const filteredAscendingPage = await requestSearch(
+      "monthly rent",
+      "&limit=1&offset=1&order=asc",
+    );
+    expectJsonEqual(
+      filteredAscendingPage.transactions.map((transaction) => transaction.id),
+      [fixtureIds.rentJuly],
+      `${stage} ascending filtered offset mismatch`,
     );
     const filteredPage = await requestSearch("monthly rent", "&limit=1&offset=1");
     expectEqual(filteredPage.limit, 1, `${stage} filtered limit metadata`);
@@ -3265,10 +3393,12 @@ async function main(): Promise<void> {
     const requestKeysetPage = async (
       limit: number,
       offset: number,
+      order?: "asc" | "desc",
     ): Promise<TransactionJson[]> => {
+      const orderQuery = order === undefined ? "" : `&order=${order}`;
       const { response, body } = await request<TransactionListData>(
         "GET",
-        `/transactions?search=${encodeURIComponent(keysetSearch)}&date=2025-08-01&limit=${limit}&offset=${offset}`,
+        `/transactions?search=${encodeURIComponent(keysetSearch)}&date=2025-08-01&limit=${limit}&offset=${offset}${orderQuery}`,
         keysetToken,
       );
       expectEqual(response.status, 200, `${stage} status mismatch`);
@@ -3280,8 +3410,9 @@ async function main(): Promise<void> {
     const keysetPageIds = async (
       limit: number,
       offset: number,
+      order?: "asc" | "desc",
     ): Promise<string[]> =>
-      (await requestKeysetPage(limit, offset)).map(
+      (await requestKeysetPage(limit, offset, order)).map(
         (transaction) => transaction.id,
       );
 
@@ -3346,6 +3477,22 @@ async function main(): Promise<void> {
       await keysetPageIds(20, 260),
       [],
       `${stage} offset past the cursor did not exhaust results`,
+    );
+    const ascendingExpectedIds = [...keysetExpectedIds].reverse();
+    const ascendingPages = [
+      await requestKeysetPage(100, 0, "asc"),
+      await requestKeysetPage(100, 100, "asc"),
+      await requestKeysetPage(100, 200, "asc"),
+    ];
+    expectJsonEqual(
+      ascendingPages.flat().map((transaction) => transaction.id),
+      ascendingExpectedIds,
+      `${stage} ascending concatenated pages mismatch`,
+    );
+    expectJsonEqual(
+      await keysetPageIds(20, 240, "asc"),
+      ascendingExpectedIds.slice(240),
+      `${stage} ascending boundary page mismatch`,
     );
     for (const excludedId of keysetExcludedIds) {
       assert(
@@ -3610,6 +3757,24 @@ async function main(): Promise<void> {
           "Single calendar day in the authenticated user's IANA timezone, YYYY-MM-DD format. Combines with month when both are provided.",
           "Date parameter description",
         );
+        const orderParameter = parameters.find(
+          (parameter) => parameter.name === "order",
+        );
+        assert(orderParameter, "List docs missing order parameter");
+        expectEqual(orderParameter.in, "query", "Order parameter location");
+        expectEqual(orderParameter.required, false, "Order parameter required");
+        expectEqual(orderParameter.schema?.type, "string", "Order parameter type");
+        expectJsonEqual(
+          orderParameter.schema?.enum,
+          ["asc", "desc"],
+          "Order parameter enum",
+        );
+        expectEqual(orderParameter.schema?.default, "desc", "Order parameter default");
+        expectEqual(
+          orderParameter.description,
+          "Transaction date ordering. asc returns oldest first; desc returns newest first. Ties use transaction ID in the same direction. Defaults to desc.",
+          "Order parameter description",
+        );
         const searchQueryParameter = parameters.find(
           (parameter) => parameter.name === "search",
         );
@@ -3714,8 +3879,9 @@ async function main(): Promise<void> {
       "Update docs kind enum mismatch",
     );
     assert(
-      updateRequestSchema?.description?.includes("null category"),
-      "Update docs must document that transfer requires a null category",
+      updateRequestSchema?.description?.includes("normalized to a null category") &&
+        updateRequestSchema.description.includes("Uncategorized"),
+      "Update docs must document transfer category normalization and fallback",
     );
     expectJsonEqual(
       Object.keys(updateRequestSchema?.properties ?? {}).sort(),

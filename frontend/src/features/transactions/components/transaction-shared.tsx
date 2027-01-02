@@ -53,7 +53,9 @@ export function getTransactionCategoryName(
   transaction: Transaction,
   categoryNames: ReadonlyMap<string, string>,
 ): string {
-  if (transaction.categoryId === null) return "Uncategorized";
+  if (transaction.kind === "transfer" || transaction.categoryId === null) {
+    return "Uncategorized";
+  }
   return categoryNames.get(transaction.categoryId) ?? "Uncategorized";
 }
 

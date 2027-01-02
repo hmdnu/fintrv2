@@ -1,5 +1,6 @@
 import type { paths } from "@/lib/api-types";
 import { apiFetch } from "@/lib/api-client";
+import type { TransactionDateOrder } from "@/app/filter-search";
 
 type CreateTransactionBody = NonNullable<
   paths["/transactions"]["post"]["requestBody"]
@@ -45,6 +46,7 @@ export type FetchTransactionsParams = {
   readonly month?: string;
   readonly date?: string;
   readonly search?: string;
+  readonly order?: TransactionDateOrder;
 };
 
 export const TRANSACTION_PAGE_SIZE = 20;
@@ -55,6 +57,7 @@ export const transactionsKeys = {
     month: string | null,
     date: string | null,
     search = "",
+    order: TransactionDateOrder = "desc",
   ) =>
     [
       "transactions",
@@ -64,6 +67,7 @@ export const transactionsKeys = {
       month,
       date,
       search.trim(),
+      order,
     ] as const,
 };
 
@@ -96,6 +100,7 @@ export async function fetchTransactions(
   if (params.date !== undefined) search.set("date", params.date);
   const normalizedSearch = params.search?.trim() ?? "";
   if (normalizedSearch) search.set("search", normalizedSearch);
+  if (params.order !== undefined) search.set("order", params.order);
 
   const data = await apiFetch<{
     transactions: Transaction[];

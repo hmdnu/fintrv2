@@ -222,6 +222,12 @@ function listRequests(
   );
 }
 
+async function selectDateOrder(name: string): Promise<void> {
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("combobox", { name: "Date order" }));
+  await user.click(await screen.findByRole("option", { name }));
+}
+
 const KIND_LABELS = {
   income: "Income",
   expense: "Expense",
@@ -293,6 +299,80 @@ describe("TransactionsPage filters", () => {
       expect(
         screen.queryByRole("button", { name: "Back to today" }),
       ).toBeNull();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("switches between descending and ascending date order", async () => {
+    const now = vi
+      .spyOn(Date, "now")
+      .mockReturnValue(Date.parse("2026-11-30T17:30:00Z"));
+    try {
+      const { calls } = installFetch({
+        transactions: [transaction("tx-1")],
+      });
+      const { router } = renderPage(
+        "/transactions?date=2026-11-15&search=Coffee",
+      );
+      await screen.findAllByText("Merchant tx-1");
+
+      const trigger = screen.getByRole("combobox", { name: "Date order" });
+      expect(trigger).toHaveTextContent("Descending (newest first)");
+      await selectDateOrder("Ascending (oldest first)");
+
+      await waitFor(() => {
+        expect(router.state.location.search.order).toBe("asc");
+        expect(listRequests(calls).at(-1)?.url).toBe(
+          "/transactions?limit=20&offset=0&date=2026-11-15&search=Coffee&order=asc",
+        );
+      });
+      expect(trigger).toHaveTextContent("Ascending (oldest first)");
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "View all transactions" }),
+      );
+      await waitFor(() => {
+        expect(listRequests(calls).at(-1)?.url).toBe(
+          "/transactions?limit=20&offset=0&order=asc",
+        );
+      });
+      expect(router.state.location.search.order).toBe("asc");
+
+      await selectDateOrder("Descending (newest first)");
+      await waitFor(() => {
+        expect(router.state.location.search.order).toBeUndefined();
+        expect(listRequests(calls).at(-1)?.url).toBe(
+          "/transactions?limit=20&offset=0",
+        );
+      });
+      expect(trigger).toHaveTextContent("Descending (newest first)");
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("keeps ascending order when returning to today", async () => {
+    const now = vi
+      .spyOn(Date, "now")
+      .mockReturnValue(Date.parse("2026-11-30T17:30:00Z"));
+    try {
+      const { calls } = installFetch({
+        transactions: [transaction("tx-1")],
+      });
+      renderPage("/transactions?date=2026-11-15&order=asc");
+      await screen.findAllByText("Merchant tx-1");
+
+      fireEvent.click(screen.getByRole("button", { name: "Back to today" }));
+
+      await waitFor(() => {
+        expect(listRequests(calls).at(-1)?.url).toBe(
+          "/transactions?limit=20&offset=0&date=2026-12-01&order=asc",
+        );
+      });
+      expect(
+        screen.getByRole("combobox", { name: "Date order" }),
+      ).toHaveTextContent("Ascending (oldest first)");
     } finally {
       now.mockRestore();
     }
@@ -852,6 +932,58 @@ describe("TransactionsPage URL state", () => {
     ]);
   });
 
+  it("restores ascending order and keeps it on later pages", async () => {
+    const now = vi
+      .spyOn(Date, "now")
+      .mockReturnValue(Date.parse("2026-11-30T17:30:00Z"));
+    try {
+      const firstPage = Array.from({ length: 20 }, (_, index) =>
+        transaction(`tx-${index}`),
+      );
+      const { calls } = installFetch({
+        pages: { 0: firstPage, 20: [transaction("tx-extra")] },
+      });
+      const user = userEvent.setup();
+      renderPage("/transactions?order=asc");
+
+      await screen.findAllByText("Merchant tx-0");
+      expect(
+        screen.getByRole("combobox", { name: "Date order" }),
+      ).toHaveTextContent("Ascending (oldest first)");
+      await user.click(screen.getByRole("button", { name: "Load more" }));
+      await screen.findAllByText("Merchant tx-extra");
+
+      expect(listRequests(calls).map((call) => call.url)).toEqual([
+        "/transactions?limit=20&offset=0&date=2026-12-01&order=asc",
+        "/transactions?limit=20&offset=20&date=2026-12-01&order=asc",
+      ]);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("treats an explicit descending order as the default", async () => {
+    const now = vi
+      .spyOn(Date, "now")
+      .mockReturnValue(Date.parse("2026-11-30T17:30:00Z"));
+    try {
+      const { calls } = installFetch({
+        transactions: [transaction("tx-1")],
+      });
+      renderPage("/transactions?order=desc");
+
+      await screen.findAllByText("Merchant tx-1");
+      expect(
+        screen.getByRole("combobox", { name: "Date order" }),
+      ).toHaveTextContent("Descending (newest first)");
+      expect(listRequests(calls).map((call) => call.url)).toEqual([
+        "/transactions?limit=20&offset=0&date=2026-12-01",
+      ]);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it("drops a malformed date and restores the local default with replace", async () => {
     const { calls } = installFetch({ transactions: [transaction("tx-1")] });
     const { router } = renderPage("/transactions?date=2026-02-31&search=");
@@ -1137,6 +1269,24 @@ describe("TransactionsPage list", () => {
     expect(
       screen.queryByRole("button", { name: "Load more" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("labels transfers as Uncategorized even with a legacy category", async () => {
+    installFetch({
+      transactions: [
+        transaction("tx-transfer", {
+          kind: "transfer",
+          categoryId: "cat-food",
+        }),
+      ],
+    });
+    renderPage();
+
+    await screen.findAllByText("Merchant tx-transfer");
+    for (const row of rowsFor("Merchant tx-transfer")) {
+      expect(within(row).getByText("Uncategorized")).toBeVisible();
+      expect(within(row).queryByText("Food")).toBeNull();
+    }
   });
 
   it("falls back to Uncategorized without blanking the list", async () => {

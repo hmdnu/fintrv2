@@ -20,8 +20,8 @@ export type SpendingReportPoint = SpendingReport["points"][number];
 export const dashboardKeys = {
   cashflow: (period: CashflowPeriod, timezone: string) =>
     ["cashflow", period, timezone] as const,
-  spendingByCategory: (timezone: string) =>
-    ["reports", "spending", "category", timezone] as const,
+  spendingByCategory: (period: CashflowPeriod, timezone: string) =>
+    ["reports", "spending", "category", period, timezone] as const,
   recentTransactions: (timezone: string) =>
     ["transactions", "list", "recent", timezone] as const,
 };
@@ -35,9 +35,11 @@ export async function fetchCashflow(
   return data.summary;
 }
 
-export async function fetchSpendingByCategory(): Promise<SpendingReport> {
+export async function fetchSpendingByCategory(
+  period: CashflowPeriod,
+): Promise<SpendingReport> {
   const data = await apiFetch<{ report: SpendingReport }>(
-    "/reports/spending?groupBy=category&currency=IDR",
+    `/reports/spending?groupBy=category&currency=IDR&period=${period}`,
   );
   return data.report;
 }
@@ -59,10 +61,13 @@ export function cashflowQueryOptions(
   });
 }
 
-export function spendingByCategoryQueryOptions(timezone: string) {
+export function spendingByCategoryQueryOptions(
+  period: CashflowPeriod,
+  timezone: string,
+) {
   return queryOptions({
-    queryKey: dashboardKeys.spendingByCategory(timezone),
-    queryFn: fetchSpendingByCategory,
+    queryKey: dashboardKeys.spendingByCategory(period, timezone),
+    queryFn: () => fetchSpendingByCategory(period),
   });
 }
 

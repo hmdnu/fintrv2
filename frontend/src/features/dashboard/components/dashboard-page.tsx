@@ -131,6 +131,7 @@ export default function DashboardPage() {
       <Suspense fallback={<ChartSkeleton />}>
         <SpendingCategoryChart
           timezone={timezone}
+          period={period}
           onAddTransaction={() => setFormOpen(true)}
         />
       </Suspense>

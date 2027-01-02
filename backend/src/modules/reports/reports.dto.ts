@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { Temporal } from "../../libs/temporal.lib";
+import { cashflowPeriodSchema } from "../cashflow/cashflow.dto";
 
 const reportDateSchema = z.iso.date();
 
@@ -21,9 +22,24 @@ const reportGroupBySchema = z.enum([
 ]);
 
 function validateReportRange(
-  value: { readonly from?: string; readonly to?: string },
+  value: {
+    readonly from?: string;
+    readonly to?: string;
+    readonly period?: string;
+  },
   ctx: z.RefinementCtx,
 ): void {
+  if (
+    value.period !== undefined &&
+    (value.from !== undefined || value.to !== undefined)
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      message: "period cannot be combined with from or to",
+      path: ["period"],
+    });
+    return;
+  }
   if (value.from === undefined && value.to !== undefined) {
     ctx.addIssue({
       code: "custom",
@@ -74,6 +90,7 @@ export const reportsQuerySchema = z
   .object({
     groupBy: reportGroupBySchema,
     currency: currencyQuerySchema,
+    period: cashflowPeriodSchema.optional(),
     from: reportDateSchema.optional(),
     to: reportDateSchema.optional(),
   })

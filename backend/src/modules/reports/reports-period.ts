@@ -3,10 +3,15 @@ import {
   addZonedMonths,
   zonedDateKey,
   zonedDayRange,
+  zonedDayStart,
   zonedMonthStart,
   zonedWeekStart,
   type ZonedDateRange,
 } from "../../libs/zoned-date.lib";
+import {
+  getCashflowPeriodRange,
+  type CashflowPeriodFilter,
+} from "../cashflow/cashflow-period";
 
 export interface ResolvedReportRange extends ZonedDateRange {
   readonly from: string;
@@ -37,6 +42,41 @@ export function resolveReportRange(
     to: zonedDateKey(addZonedDays(endEpochMs, -1, timeZone), timeZone),
     startEpochMs,
     endEpochMs,
+  };
+}
+
+export function resolvePeriodRange(
+  period: Exclude<CashflowPeriodFilter, "all">,
+  nowEpochMs: number,
+  timeZone: string,
+): ResolvedReportRange {
+  const range = getCashflowPeriodRange(period, nowEpochMs, timeZone);
+  return {
+    startEpochMs: range.startEpochMs,
+    endEpochMs: range.endEpochMs,
+    from: zonedDateKey(range.startEpochMs, timeZone),
+    to: zonedDateKey(addZonedDays(range.endEpochMs, -1, timeZone), timeZone),
+  };
+}
+
+export function resolveAllReportRange(
+  earliestPostedAt: string | undefined,
+  nowEpochMs: number,
+  timeZone: string,
+): ResolvedReportRange {
+  const currentDayStart = zonedDayStart(nowEpochMs, timeZone);
+  const startEpochMs = zonedDayStart(
+    earliestPostedAt === undefined
+      ? nowEpochMs
+      : Date.parse(earliestPostedAt),
+    timeZone,
+  );
+  const endEpochMs = addZonedDays(currentDayStart, 1, timeZone);
+  return {
+    startEpochMs,
+    endEpochMs,
+    from: zonedDateKey(startEpochMs, timeZone),
+    to: zonedDateKey(nowEpochMs, timeZone),
   };
 }
 

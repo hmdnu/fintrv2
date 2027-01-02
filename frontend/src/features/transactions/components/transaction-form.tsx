@@ -382,7 +382,7 @@ export function TransactionForm({
                 id="transaction-category-help"
                 className="text-sm text-muted-foreground"
               >
-                Transfer rows cannot have a category.
+                Transfer rows default to Uncategorized.
               </p>
               {errors.categoryId?.message ? (
                 <p

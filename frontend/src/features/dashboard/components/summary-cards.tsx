@@ -21,24 +21,11 @@ import { formatIDR } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { balancesQueryOptions } from "@/features/balances/api";
 import { cashflowQueryOptions, type CashflowPeriod } from "../api";
-
-const PERIODS: { readonly value: CashflowPeriod; readonly label: string }[] = [
-  { value: "all", label: "All" },
-  { value: "today", label: "Today" },
-  { value: "week", label: "Week" },
-  { value: "month", label: "Month" },
-];
-
-const PERIOD_DESCRIPTIONS: Record<CashflowPeriod, string> = {
-  all: "All through now",
-  today: "Today",
-  week: "This week",
-  month: "This month",
-};
-
-function isCashflowPeriod(value: string): value is CashflowPeriod {
-  return PERIODS.some((option) => option.value === value);
-}
+import {
+  isCashflowPeriod,
+  PERIODS,
+  PERIOD_DESCRIPTIONS,
+} from "../period";
 
 type SummaryCardsProps = {
   timezone: string;

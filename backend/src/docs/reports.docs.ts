@@ -28,6 +28,8 @@ const reportPointSchema = {
 
 const reportSchema = {
   type: "object",
+  description:
+    "Report for the resolved range in the authenticated user's timezone. Finite ranges and the default current month include one zero-filled bucket per day, week, or month. An All-time period returns only day, week, and month buckets that contain matching transactions, in chronological order; an empty All-time trend returns no points and sets from and to to the current local date. Category points are ordered by amount descending.",
   required: [
     "currency",
     "groupBy",
@@ -97,6 +99,18 @@ const currencyParameter = {
   description: "Case-insensitive three-letter currency code. Defaults to IDR.",
 } satisfies ParameterObject;
 
+const periodParameter = {
+  in: "query",
+  name: "period",
+  required: false,
+  schema: {
+    type: "string",
+    enum: ["all", "today", "week", "month"],
+  },
+  description:
+    "Optional period in the authenticated user's timezone. Cannot be combined with from or to. all includes matching history through now; other periods exclude future-dated rows.",
+} satisfies ParameterObject;
+
 const fromParameter = {
   in: "query",
   name: "from",
@@ -107,7 +121,7 @@ const fromParameter = {
     pattern: "^\\d{4}-\\d{2}-\\d{2}$",
   },
   description:
-    "Inclusive start date in the authenticated user's IANA timezone. Provide both from and to, or neither for the current month in that timezone.",
+    "Inclusive start date in the authenticated user's IANA timezone. Provide both from and to, or neither for the current month when period is omitted.",
 } satisfies ParameterObject;
 
 const toParameter = {
@@ -126,6 +140,7 @@ const toParameter = {
 const parameters = [
   groupByParameter,
   currencyParameter,
+  periodParameter,
   fromParameter,
   toParameter,
 ];

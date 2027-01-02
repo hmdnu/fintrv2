@@ -19,7 +19,6 @@ const validValues: TransactionFormValues = {
 };
 
 const MERCHANT_ERROR = "Merchant must be 500 characters or fewer";
-const TRANSFER_CATEGORY_ERROR = "Transfer rows cannot have a category";
 const CREATE_TRANSFER_ERROR =
   "Transfer kind is not valid for manual transactions";
 
@@ -302,6 +301,22 @@ describe("toUpdateTransactionInput", () => {
     ).toEqual({ amount: 250000, kind: "transfer", categoryId: null });
   });
 
+  it("clears a legacy category when saving a transfer", () => {
+    const transaction = makeTransaction({
+      kind: "transfer",
+      categoryId: "cat-legacy",
+      origin: "gmail",
+    });
+
+    expect(
+      toUpdateTransactionInput(
+        getTransactionFormDefaults(TIMEZONE, transaction),
+        TIMEZONE,
+        transaction,
+      ),
+    ).toEqual({ amount: 250000, categoryId: null });
+  });
+
   it("sets a category when a transfer becomes an expense", () => {
     const transaction = makeTransaction({ kind: "transfer", categoryId: null });
 
@@ -404,15 +419,15 @@ describe("transactionFormSchema", () => {
     }
   });
 
-  it("rejects a transfer with a category at the categoryId path", () => {
-    const issues = formIssues({
+  it("nullifies a transfer category during validation", () => {
+    const result = transactionFormSchema.safeParse({
       ...validValues,
       kind: "transfer",
       categoryId: "cat-food",
     });
 
-    expect(issues[0]?.message).toBe(TRANSFER_CATEGORY_ERROR);
-    expect(issues[0]?.path).toEqual(["categoryId"]);
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.data.categoryId).toBeNull();
   });
 
   it("accepts a transfer without a category", () => {
@@ -453,6 +468,19 @@ describe("getTransactionFormDefaults", () => {
       merchant: "",
       postedAt: "2026-12-27T09:30",
     });
+  });
+
+  it("defaults a legacy Gmail transfer category to null", () => {
+    const defaults = getTransactionFormDefaults(
+      TIMEZONE,
+      makeTransaction({
+        kind: "transfer",
+        categoryId: "cat-legacy",
+        origin: "gmail",
+      }),
+    );
+
+    expect(defaults.categoryId).toBeNull();
   });
 
   it("maps a Gmail transfer into local edit defaults", () => {

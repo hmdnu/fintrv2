@@ -591,31 +591,37 @@ async function patchTimezone(
   expectEqual(body.data.user.timezone, expected, `${input} PATCH timezone`);
 }
 
+/** D1 rejects a statement with more than 100 bound variables. */
+const SEED_INSERT_CHUNK = 5;
+
 async function seedExpenses(
   context: AppContext,
   rows: readonly SeedExpense[],
 ): Promise<void> {
   const createdAt = nowIso();
-  await context.db.insert(transactions).values(
-    rows.map((row) => ({
-      id: row.id,
-      userId: row.userId,
-      categoryId: null,
-      rawEventId: null,
-      incomeScheduleId: null,
-      kind: "expense" as const,
-      amount: row.amount ?? 1_000,
-      currency: "IDR",
-      merchant: row.merchant ?? null,
-      postedAt: row.postedAt,
-      origin: "manual" as const,
-      externalRef: null,
-      scheduledFor: null,
-      createdAt,
-      updatedAt: createdAt,
-      deletedAt: null,
-    })),
-  );
+  const values = rows.map((row) => ({
+    id: row.id,
+    userId: row.userId,
+    categoryId: null,
+    rawEventId: null,
+    incomeScheduleId: null,
+    kind: "expense" as const,
+    amount: row.amount ?? 1_000,
+    currency: "IDR",
+    merchant: row.merchant ?? null,
+    postedAt: row.postedAt,
+    origin: "manual" as const,
+    externalRef: null,
+    scheduledFor: null,
+    createdAt,
+    updatedAt: createdAt,
+    deletedAt: null,
+  }));
+  for (let index = 0; index < values.length; index += SEED_INSERT_CHUNK) {
+    await context.db
+      .insert(transactions)
+      .values(values.slice(index, index + SEED_INSERT_CHUNK));
+  }
 }
 
 async function expectTransactionIds(
@@ -948,6 +954,106 @@ async function runDstReportTest(): Promise<void> {
   });
 }
 
+async function runAllTimeDstReportTest(): Promise<void> {
+  await withApp(Date.parse("2026-12-10T12:00:00.000Z"), async (context) => {
+    const pair = await createUserPair(context);
+    await patchTimezone(
+      context,
+      pair.newYork.token,
+      "america/new_york",
+      newYork,
+    );
+    await seedExpenses(context, [
+      {
+        id: "ny-all-dst-1",
+        userId: pair.newYork.id,
+        postedAt: "2026-03-08T06:30:00.000Z",
+        amount: 100,
+      },
+      {
+        id: "ny-all-dst-2",
+        userId: pair.newYork.id,
+        postedAt: "2026-03-08T07:30:00.000Z",
+        amount: 200,
+      },
+      {
+        id: "ny-all-dst-3",
+        userId: pair.newYork.id,
+        postedAt: "2026-11-01T05:30:00.000Z",
+        amount: 300,
+      },
+      {
+        id: "ny-all-dst-4",
+        userId: pair.newYork.id,
+        postedAt: "2026-11-01T06:30:00.000Z",
+        amount: 400,
+      },
+      {
+        id: "ny-all-dst-5",
+        userId: pair.newYork.id,
+        postedAt: "2026-11-02T04:30:00.000Z",
+        amount: 500,
+      },
+      {
+        id: "ny-all-dst-6",
+        userId: pair.newYork.id,
+        postedAt: "2026-11-02T05:00:00.000Z",
+        amount: 600,
+      },
+      {
+        id: "ny-all-dst-future",
+        userId: pair.newYork.id,
+        postedAt: "2026-12-11T05:00:00.000Z",
+        amount: 9_000,
+      },
+    ]);
+    await expectReport(
+      context,
+      pair.newYork.token,
+      "/reports/spending?groupBy=day&period=all&currency=IDR",
+      {
+        from: "2026-03-08",
+        to: "2026-12-10",
+        total: 2_100,
+        points: [
+          { key: "2026-03-08", amount: 300 },
+          { key: "2026-11-01", amount: 1_200 },
+          { key: "2026-11-02", amount: 600 },
+        ],
+      },
+    );
+    await expectReport(
+      context,
+      pair.newYork.token,
+      "/reports/spending?groupBy=week&period=all&currency=IDR",
+      {
+        from: "2026-03-08",
+        to: "2026-12-10",
+        total: 2_100,
+        points: [
+          { key: "2026-03-02", amount: 300 },
+          { key: "2026-10-26", amount: 1_200 },
+          { key: "2026-11-02", amount: 600 },
+        ],
+      },
+    );
+    await expectReport(
+      context,
+      pair.newYork.token,
+      "/reports/spending?groupBy=month&period=all&currency=IDR",
+      {
+        from: "2026-03-08",
+        to: "2026-12-10",
+        total: 2_100,
+        points: [
+          { key: "2026-03", amount: 300 },
+          { key: "2026-11", amount: 1_800 },
+        ],
+      },
+    );
+  });
+}
+
 async function runTimezoneCatalogTest(): Promise<void> {
   type CatalogData = {
     readonly timezones: readonly string[];
@@ -1145,5 +1251,6 @@ await runLegacyMigrationTest();
 await runTransactionFilterTest();
 await runReportAndCashflowTest();
 await runDstReportTest();
+await runAllTimeDstReportTest();
 await runTimezoneCatalogTest();
 console.log("timezone integration passed");

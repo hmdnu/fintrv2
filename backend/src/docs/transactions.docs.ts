@@ -99,7 +99,7 @@ const updateTransactionRequestSchema = {
   type: "object",
   minProperties: 1,
   description:
-    "Manual rows accept income/expense only. Gmail rows also accept transfer; transfer requires a null category.",
+    "Manual rows accept income/expense only. Gmail rows also accept transfer; transfer category is normalized to a null category, and unknown transfer categories default to Uncategorized.",
   properties: {
     categoryId: categoryIdSchema,
     kind: transactionKindSchema,
@@ -225,6 +225,15 @@ const dateParameter = {
     "Single calendar day in the authenticated user's IANA timezone, YYYY-MM-DD format. Combines with month when both are provided.",
 } satisfies ParameterObject;
 
+const orderParameter = {
+  in: "query",
+  name: "order",
+  required: false,
+  schema: { type: "string", enum: ["asc", "desc"], default: "desc" },
+  description:
+    "Transaction date ordering. asc returns oldest first; desc returns newest first. Ties use transaction ID in the same direction. Defaults to desc.",
+} satisfies ParameterObject;
+
 const searchParameter = {
   in: "query",
   name: "search",
@@ -279,6 +288,7 @@ export const transactionsDocs = {
           offsetParameter,
           monthParameter,
           dateParameter,
+          orderParameter,
           searchParameter,
         ],
         responses: {

@@ -59,6 +59,7 @@ const RANGE_PRESETS = [
   { value: "this-month", label: "This month" },
   { value: "last-month", label: "Last month" },
   { value: "last-3-months", label: "Last 3 months" },
+  { value: "all", label: "All time" },
   { value: "custom", label: "Custom range" },
 ] as const;
 
@@ -89,11 +90,13 @@ function getRangeErrorDescriptionIds(
 function getReportRangeState(
   hasUser: boolean,
   presetDatesMatch: boolean,
+  ignoresDates: boolean,
   from: string,
   to: string,
   errors: ReportRangeErrors | null,
 ): ReportRangeState {
   if (!hasUser || !presetDatesMatch) return { status: "waiting" };
+  if (ignoresDates) return { status: "ready" };
   if (from === "" && to === "") {
     return {
       status: "idle",
@@ -117,6 +120,20 @@ function rangeForPreset(
   if (preset === "last-month") return getCalendarMonthRange(timeZone, -1);
   if (preset === "last-3-months") return getCalendarMonthRange(timeZone, -2, 0);
   return getCalendarMonthRange(timeZone, 0);
+}
+
+function reportQueryFor(
+  groupBy: ReportQuery["groupBy"],
+  preset: RangePreset,
+  from: string,
+  to: string,
+): ReportQuery {
+  if (preset === "all") return { groupBy, period: "all" };
+  return {
+    groupBy,
+    ...(from === "" ? {} : { from }),
+    ...(to === "" ? {} : { to }),
+  };
 }
 
 function UpdatingNotice() {
@@ -402,12 +419,25 @@ export default function AnalyticsPage() {
 
   const timezone = user?.timezone ?? "UTC";
   const canonicalRange =
-    user && rangePreset !== "custom"
+    user && rangePreset !== "custom" && rangePreset !== "all"
       ? rangeForPreset(rangePreset, user.timezone)
       : null;
 
   useEffect(() => {
     if (!user || rangePreset === "custom") return;
+    if (rangePreset === "all") {
+      if (from === "" && to === "") return;
+      void navigate({
+        replace: true,
+        search: (previous) => ({
+          ...previous,
+          range: "all",
+          from: undefined,
+          to: undefined,
+        }),
+      });
+      return;
+    }
     const expected = rangeForPreset(rangePreset, user.timezone);
     if (from === expected.from && to === expected.to) return;
     void navigate({
@@ -425,13 +455,29 @@ export default function AnalyticsPage() {
     if (!isRangePreset(value) || value === rangePreset) return;
 
     if (value === "custom") {
-      const current = rangeForPreset(rangePreset, timezone);
+      const current =
+        rangePreset === "all"
+          ? rangeForPreset("this-month", timezone)
+          : rangeForPreset(rangePreset, timezone);
+      const keepDates = rangePreset !== "all";
       void navigate({
         search: (previous) => ({
           ...previous,
           range: "custom",
-          from: from === "" ? current.from : from,
-          to: to === "" ? current.to : to,
+          from: keepDates && from !== "" ? from : current.from,
+          to: keepDates && to !== "" ? to : current.to,
+        }),
+      });
+      return;
+    }
+
+    if (value === "all") {
+      void navigate({
+        search: (previous) => ({
+          ...previous,
+          range: "all",
+          from: undefined,
+          to: undefined,
         }),
       });
       return;
@@ -474,22 +520,15 @@ export default function AnalyticsPage() {
     Boolean(user),
     canonicalRange === null ||
       (from === canonicalRange.from && to === canonicalRange.to),
+    rangePreset === "all",
     from,
     to,
     rangeErrors,
   );
   const isRangeValid = rangeState.status === "ready";
 
-  const trendQuery: ReportQuery = {
-    groupBy,
-    ...(from !== "" ? { from } : {}),
-    ...(to !== "" ? { to } : {}),
-  };
-  const categoryQuery: ReportQuery = {
-    groupBy: "category",
-    ...(from !== "" ? { from } : {}),
-    ...(to !== "" ? { to } : {}),
-  };
+  const trendQuery = reportQueryFor(groupBy, rangePreset, from, to);
+  const categoryQuery = reportQueryFor("category", rangePreset, from, to);
 
   const incomeQuery = useQuery({
     ...incomeReportQueryOptions(timezone, trendQuery),

@@ -50,6 +50,7 @@ export const listTransactionsQuerySchema = z.object({
     .regex(/^\d{4}-(0[1-9]|1[0-2])$/)
     .optional(),
   date: z.iso.date().optional(),
+  order: z.enum(["asc", "desc"]).default("desc"),
   search: z.string().trim().max(100).default(""),
 });
 

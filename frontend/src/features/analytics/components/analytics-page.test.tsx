@@ -18,6 +18,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { validateAnalyticsSearch } from "@/app/filter-search";
+import { analyticsKeys } from "../api";
 import AnalyticsPage from "./analytics-page";
 
 const USER = {
@@ -220,6 +221,12 @@ const DEC_QUERIES = [
   "/reports/income?groupBy=month&currency=IDR&from=2026-12-01&to=2026-12-31",
   "/reports/spending?groupBy=month&currency=IDR&from=2026-12-01&to=2026-12-31",
   "/reports/spending?groupBy=category&currency=IDR&from=2026-12-01&to=2026-12-31",
+];
+
+const ALL_QUERIES = [
+  "/reports/income?groupBy=month&currency=IDR&period=all",
+  "/reports/spending?groupBy=month&currency=IDR&period=all",
+  "/reports/spending?groupBy=category&currency=IDR&period=all",
 ];
 
 beforeEach(() => {
@@ -938,5 +945,230 @@ describe("AnalyticsPage", () => {
     expect(
       screen.getByText("No category spending in this range."),
     ).toBeVisible();
+  });
+
+  it("offers All time and requests every report with period=all", async () => {
+    const { urls } = installFetch();
+    const { router } = renderPage();
+
+    await waitFor(() => {
+      expect(reportUrls(urls)).toHaveLength(3);
+    });
+
+    await selectRange("All time");
+
+    await waitFor(() => {
+      expect(reportUrls(urls)).toHaveLength(6);
+    });
+    expect(reportUrls(urls).slice(3).sort()).toEqual([...ALL_QUERIES].sort());
+    expect(
+      reportUrls(urls).filter((url) => url.includes("period=all")),
+    ).toHaveLength(3);
+    expect(
+      reportUrls(urls).filter(
+        (url) => url.includes("from=") || url.includes("to="),
+      ),
+    ).toEqual([...DEC_QUERIES]);
+
+    expect(screen.getByRole("combobox", { name: "Range" })).toHaveTextContent(
+      "All time",
+    );
+    expect(screen.queryByLabelText("From")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("To")).not.toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(currentParams(router).get("range")).toBe("all");
+    });
+    expect(currentParams(router).has("from")).toBe(false);
+    expect(currentParams(router).has("to")).toBe(false);
+  });
+
+  it("restores an All time URL and drops stale dates without a wrong request", async () => {
+    const { urls } = installFetch();
+    const { router } = renderPage(
+      "/analytics?range=all&from=2026-12-01&to=2026-12-31",
+    );
+
+    await waitFor(() => {
+      expect(reportUrls(urls)).toHaveLength(3);
+    });
+    expect(reportUrls(urls).sort()).toEqual([...ALL_QUERIES].sort());
+    expect(screen.getByRole("combobox", { name: "Range" })).toHaveTextContent(
+      "All time",
+    );
+    expect(screen.queryByLabelText("From")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("To")).not.toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(currentParams(router).has("from")).toBe(false);
+    });
+    expect(currentParams(router).get("range")).toBe("all");
+    expect(currentParams(router).has("to")).toBe(false);
+    expect(reportUrls(urls)).toHaveLength(3);
+  });
+
+  it("sends All time reports with the selected grouping", async () => {
+    const { urls, calls } = installFetch();
+    const user = userEvent.setup();
+    const { router } = renderPage("/analytics?range=all");
+
+    await waitFor(() => {
+      expect(reportUrls(urls)).toHaveLength(3);
+    });
+    expect(reportUrls(urls).sort()).toEqual([...ALL_QUERIES].sort());
+
+    await user.click(screen.getByRole("combobox", { name: "Group by" }));
+    await user.click(await screen.findByRole("option", { name: "Week" }));
+
+    await waitFor(() => {
+      expect(
+        reportUrls(urls).filter(
+          (url) => url.includes("groupBy=week") && url.includes("period=all"),
+        ),
+      ).toHaveLength(2);
+    });
+    expect(calls.category).toBe(1);
+    expect(currentParams(router).get("groupBy")).toBe("week");
+    expect(currentParams(router).get("range")).toBe("all");
+    expect(
+      await screen.findByRole("heading", {
+        name: "Income trend by week",
+        level: 2,
+      }),
+    ).toBeVisible();
+  });
+
+  it("uses current-month dates when switching from All time to Custom range", async () => {
+    const { urls } = installFetch();
+    const { router } = renderPage("/analytics?range=all");
+
+    await waitFor(() => {
+      expect(reportUrls(urls)).toHaveLength(3);
+    });
+
+    await selectRange("Custom range");
+
+    expect(screen.getByLabelText("From")).toHaveValue("2026-12-01");
+    expect(screen.getByLabelText("To")).toHaveValue("2026-12-31");
+    expect(currentParams(router).get("range")).toBe("custom");
+    expect(currentParams(router).get("from")).toBe("2026-12-01");
+    expect(currentParams(router).get("to")).toBe("2026-12-31");
+
+    await waitFor(() => {
+      expect(
+        reportUrls(urls).filter(
+          (url) => url.includes("from=2026-12-01&to=2026-12-31"),
+        ),
+      ).toHaveLength(3);
+    });
+  });
+
+  it("restores canonical preset dates after All time", async () => {
+    const { urls } = installFetch();
+    const { router } = renderPage("/analytics?range=all");
+
+    await waitFor(() => {
+      expect(reportUrls(urls)).toHaveLength(3);
+    });
+
+    await selectRange("Last month");
+
+    await waitFor(() => {
+      expect(
+        reportUrls(urls).filter(
+          (url) => url.includes("from=2026-11-01&to=2026-11-30"),
+        ),
+      ).toHaveLength(3);
+    });
+    expect(
+      reportUrls(urls).filter((url) => url.includes("period=all")),
+    ).toHaveLength(3);
+    expect(screen.getByRole("combobox", { name: "Range" })).toHaveTextContent(
+      "Last month",
+    );
+    expect(screen.queryByLabelText("From")).not.toBeInTheDocument();
+    expect(currentParams(router).get("range")).toBe("last-month");
+    expect(currentParams(router).get("from")).toBe("2026-11-01");
+    expect(currentParams(router).get("to")).toBe("2026-11-30");
+  });
+
+  it("restores All time and the preset range on back and forward", async () => {
+    const { urls } = installFetch();
+    const { router } = renderPage();
+
+    await waitFor(() => {
+      expect(reportUrls(urls)).toHaveLength(3);
+    });
+    await waitFor(() => {
+      expect(currentParams(router).get("from")).toBe("2026-12-01");
+    });
+
+    await selectRange("All time");
+
+    await waitFor(() => {
+      expect(currentParams(router).get("range")).toBe("all");
+    });
+    expect(currentParams(router).has("from")).toBe(false);
+    expect(currentParams(router).has("to")).toBe(false);
+
+    act(() => {
+      router.history.back();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole("combobox", { name: "Range" })).toHaveTextContent(
+        "This month",
+      );
+    });
+    await waitFor(() => {
+      expect(currentParams(router).get("from")).toBe("2026-12-01");
+    });
+    expect(currentParams(router).get("to")).toBe("2026-12-31");
+    expect(currentParams(router).has("range")).toBe(false);
+
+    act(() => {
+      router.history.forward();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole("combobox", { name: "Range" })).toHaveTextContent(
+        "All time",
+      );
+    });
+    await waitFor(() => {
+      expect(currentParams(router).get("range")).toBe("all");
+    });
+    expect(currentParams(router).has("from")).toBe(false);
+    expect(currentParams(router).has("to")).toBe(false);
+  });
+
+  it("keys All time reports by period", () => {
+    expect(
+      analyticsKeys.income("Asia/Jakarta", { groupBy: "month", period: "all" }),
+    ).toEqual([
+      "reports",
+      "analytics",
+      "income",
+      "Asia/Jakarta",
+      "month",
+      "all",
+      null,
+      null,
+    ]);
+    expect(
+      analyticsKeys.spending("Asia/Jakarta", {
+        groupBy: "category",
+        period: "all",
+      }),
+    ).toEqual([
+      "reports",
+      "analytics",
+      "spending",
+      "Asia/Jakarta",
+      "category",
+      "all",
+      null,
+      null,
+    ]);
   });
 });

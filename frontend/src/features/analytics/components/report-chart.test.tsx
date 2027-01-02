@@ -176,6 +176,147 @@ describe("ReportChart", () => {
     expect(rows.getByRole("rowheader", { name: "Total" })).toBeVisible();
   });
 
+  it("switches trend charts between line and bar without changing the data", async () => {
+    mockChartSize();
+    const user = userEvent.setup();
+    render(
+      <ReportChart
+        title="Income trend by month"
+        kind="income"
+        variant="trend"
+        report={TREND_REPORT}
+      />,
+    );
+
+    const trigger = screen.getByRole("combobox", {
+      name: "Income trend by month chart type",
+    });
+    expect(trigger).toHaveTextContent("Line chart");
+    expect(
+      screen.getByRole("img", { name: "Income trend by month chart" }),
+    ).toHaveAttribute("data-chart-type", "line");
+
+    await user.click(trigger);
+    await user.click(await screen.findByRole("option", { name: "Bar chart" }));
+
+    const barChart = screen.getByRole("img", {
+      name: "Income trend by month chart",
+    });
+    expect(barChart).toHaveAttribute("data-chart-type", "bar");
+    expect(barChart.querySelector(".recharts-bar")).not.toBeNull();
+    expect(within(barChart).getByText("Dec 1")).toBeVisible();
+    expect(within(barChart).getByText("Dec 5")).toBeVisible();
+
+    await user.click(trigger);
+    await user.click(await screen.findByRole("option", { name: "Line chart" }));
+    expect(
+      screen.getByRole("img", { name: "Income trend by month chart" }),
+    ).toHaveAttribute("data-chart-type", "line");
+  });
+
+  it("renders a single-point trend when bar chart is selected", async () => {
+    mockChartSize();
+    const user = userEvent.setup();
+    render(
+      <ReportChart
+        title="Income trend by month"
+        kind="income"
+        variant="trend"
+        report={ONE_POINT_REPORT}
+      />,
+    );
+
+    expect(
+      screen.queryByRole("img", { name: "Income trend by month chart" }),
+    ).not.toBeInTheDocument();
+    const trigger = screen.getByRole("combobox", {
+      name: "Income trend by month chart type",
+    });
+    await user.click(trigger);
+    await user.click(await screen.findByRole("option", { name: "Bar chart" }));
+
+    expect(
+      screen.getByRole("img", { name: "Income trend by month chart" }),
+    ).toHaveAttribute("data-chart-type", "bar");
+  });
+
+  it("switches category charts to pie and donut with a text legend", async () => {
+    mockChartSize();
+    const user = userEvent.setup();
+    render(
+      <ReportChart
+        title="Spending by category"
+        kind="spending"
+        variant="category"
+        report={{
+          ...CATEGORY_REPORT,
+          points: [
+            {
+              key: "cat-food",
+              label: "Food",
+              amount: 100_000,
+              amountFormatted: "Rp 100.000",
+            },
+            {
+              key: "cat-transport",
+              label: "Transport",
+              amount: 50_000,
+              amountFormatted: "Rp 50.000",
+            },
+          ],
+        }}
+      />,
+    );
+
+    const trigger = screen.getByRole("combobox", {
+      name: "Spending by category chart type",
+    });
+    await user.click(trigger);
+    await user.click(await screen.findByRole("option", { name: "Pie chart" }));
+
+    const pieChart = screen.getByRole("img", {
+      name: "Spending by category chart",
+    });
+    expect(pieChart).toHaveAttribute("data-chart-type", "pie");
+    expect(pieChart.querySelector(".recharts-pie")).not.toBeNull();
+    const pieGeometry = Array.from(
+      pieChart.querySelectorAll(".recharts-pie-sector path"),
+      (path) => path.getAttribute("d"),
+    );
+    expect(pieGeometry.length).toBeGreaterThan(0);
+    const legend = screen.getByRole("list", {
+      name: "Spending by category legend",
+    });
+    expect(within(legend).getByText("Food")).toBeVisible();
+    expect(within(legend).getByText("Transport")).toBeVisible();
+    expect(within(legend).getByText("Rp 100.000")).toBeVisible();
+    expect(within(legend).getByText("Rp 50.000")).toBeVisible();
+
+    await user.click(trigger);
+    await user.click(
+      await screen.findByRole("option", { name: "Donut chart" }),
+    );
+    const donutChart = screen.getByRole("img", {
+      name: "Spending by category chart",
+    });
+    expect(donutChart).toHaveAttribute("data-chart-type", "donut");
+    const donutGeometry = Array.from(
+      donutChart.querySelectorAll(".recharts-pie-sector path"),
+      (path) => path.getAttribute("d"),
+    );
+    expect(donutGeometry.length).toBe(pieGeometry.length);
+    expect(donutGeometry).not.toEqual(pieGeometry);
+
+    await user.click(trigger);
+    await user.click(await screen.findByRole("option", { name: "Bar chart" }));
+    expect(
+      screen.getByRole("img", { name: "Spending by category chart" }),
+    ).toHaveAttribute("data-chart-type", "bar");
+    expect(
+      screen.queryByRole("list", { name: "Spending by category legend" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("treats a zero total with nonempty buckets as empty", () => {
     render(
       <ReportChart

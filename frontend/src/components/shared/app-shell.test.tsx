@@ -168,6 +168,7 @@ describe("AppShell", () => {
       "Categories",
       "Scheduled income",
       "Analytics",
+      "Settings",
     ]);
     expect(links.map((link) => link.getAttribute("href"))).toEqual([
       "/",
@@ -175,6 +176,7 @@ describe("AppShell", () => {
       "/categories",
       "/income-schedules",
       "/analytics",
+      "/settings",
     ]);
     expect(links.every((link) => !link.classList.contains("border-l-2"))).toBe(
       true,
@@ -199,6 +201,24 @@ describe("AppShell", () => {
     );
     await user.click(screen.getByRole("menuitem", { name: "Settings" }));
 
+    expect(await screen.findByText("Settings route")).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/settings");
+  });
+
+  it("navigates to Settings from the desktop sidebar", async () => {
+    mockMatchMedia(true);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(unauthorizedResponse()));
+    const user = userEvent.setup();
+    const { router } = renderShell(["/settings"]);
+
+    await screen.findByText("Settings route");
+    const nav = screen.getByRole("navigation", { name: "Main navigation" });
+    const settingsLink = within(nav).getByRole("link", { name: "Settings" });
+    expect(settingsLink).toHaveAttribute("aria-current", "page");
+
+    await user.click(within(nav).getByRole("link", { name: "Dashboard" }));
+    expect(await screen.findByText("Dashboard route")).toBeInTheDocument();
+    await user.click(settingsLink);
     expect(await screen.findByText("Settings route")).toBeInTheDocument();
     expect(router.state.location.pathname).toBe("/settings");
   });

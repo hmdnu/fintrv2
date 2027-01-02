@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -8,13 +8,13 @@ import {
   Outlet,
   RouterProvider,
 } from "@tanstack/react-router";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { validateDashboardSearch } from "@/app/filter-search";
 import { AppToaster } from "@/components/shared/app-toaster";
 import { ThemeProvider } from "@/components/shared/theme-provider";
 import type { GmailAccount } from "@/features/gmail/api";
-import { formatDate, formatTime } from "@/lib/format";
+import { formatDate, formatDateOnly, formatTime } from "@/lib/format";
 import DashboardPage from "./dashboard-page";
 
 const USER = {
@@ -100,6 +100,10 @@ function endpointOf(url: string): Endpoint {
   throw new Error(`Unexpected request: ${url}`);
 }
 
+function reportUrls(urls: readonly string[]): string[] {
+  return urls.filter((url) => url.startsWith("/reports/spending"));
+}
+
 function payloadFor(
   endpoint: Endpoint,
   gmailAccounts: readonly GmailAccount[],
@@ -174,10 +178,11 @@ function jsonResponse(body: unknown, status: number): Response {
   });
 }
 
-function installFetch(
-  failures: Partial<Record<Endpoint, boolean>> = {},
-  gmailAccounts: readonly GmailAccount[] = [],
-) {
+ function installFetch(
+   failures: Partial<Record<Endpoint, boolean>> = {},
+   gmailAccounts: readonly GmailAccount[] = [],
+   reportFactory?: (url: string) => unknown,
+ ) {
   const calls: Record<Endpoint, number> = {
     auth: 0,
     balances: 0,
@@ -218,11 +223,15 @@ function installFetch(
           500,
         );
       }
+      const payload =
+        endpoint === "reports" && reportFactory
+          ? reportFactory(url)
+          : payloadFor(endpoint, gmailAccounts);
       return jsonResponse(
         {
           code: 200,
           message: "OK",
-          data: payloadFor(endpoint, gmailAccounts),
+          data: payload,
         },
         200,
       );
@@ -287,6 +296,73 @@ function renderDashboard(initialEntries: readonly string[] = ["/"]) {
   return { queryClient, router };
 }
 
+function emptyReport(url: string) {
+  const period = new URL(url, "http://localhost").searchParams.get("period");
+  const [from, to] =
+    period === "today"
+      ? ["2026-12-26", "2026-12-26"]
+      : period === "week"
+        ? ["2026-12-21", "2026-12-27"]
+        : period === "all"
+          ? ["2025-12-01", "2026-12-27"]
+          : ["2026-12-01", "2026-12-31"];
+  return {
+    report: {
+      currency: "IDR",
+      groupBy: "category",
+      from,
+      to,
+      total: 0,
+      totalFormatted: "Rp 0",
+      points: [],
+    },
+  };
+}
+
+function mixedReport(url: string) {
+  const period = new URL(url, "http://localhost").searchParams.get("period");
+  if (period !== "month") return emptyReport(url);
+  return {
+    report: {
+      currency: "IDR",
+      groupBy: "category",
+      from: "2026-12-01",
+      to: "2026-12-31",
+      total: 1500,
+      totalFormatted: "Rp 1.500",
+      points: [
+        {
+          key: "cat-1",
+          label: "Food",
+          amount: 1000,
+          amountFormatted: "Rp 1.000",
+        },
+        {
+          key: "cat-2",
+          label: "Transport",
+          amount: 500,
+          amountFormatted: "Rp 500",
+        },
+      ],
+    },
+  };
+}
+
+async function waitForReports(count: number, urls: readonly string[]) {
+  await waitFor(() => {
+    expect(reportUrls(urls)).toHaveLength(count);
+  });
+}
+
+async function chooseOption(
+  user: UserEvent,
+  trigger: string,
+  option: string,
+) {
+  await user.click(screen.getByRole("combobox", { name: trigger }));
+  await user.click(await screen.findByRole("option", { name: option }));
+}
+
 describe("DashboardPage", () => {
   it("keeps other widgets when the balance endpoint fails", async () => {
     installFetch({ balances: true });
@@ -309,40 +385,40 @@ describe("DashboardPage", () => {
     ).toBeGreaterThan(0);
   });
 
-  it("refetches only cashflow when the period changes", async () => {
+  it("refetches cashflow and the category report when the period changes", async () => {
     const { calls, urls } = installFetch();
     renderDashboard();
 
     await screen.findAllByText("Seed 01");
-    await waitFor(() => {
-      expect(calls.cashflow).toBe(1);
-    });
+    await waitForReports(1, urls);
+    expect(calls.cashflow).toBe(1);
 
     const user = userEvent.setup();
-    await user.click(
-      screen.getByRole("combobox", { name: "Income & spending period" }),
-    );
-    await user.click(await screen.findByRole("option", { name: "Week" }));
+    await chooseOption(user, "Income & spending period", "Week");
 
+    await waitForReports(2, urls);
     await waitFor(() => {
       expect(calls.cashflow).toBe(2);
     });
     expect(calls.balances).toBe(1);
-    expect(calls.reports).toBe(1);
+    expect(calls.reports).toBe(2);
     expect(calls.transactions).toBe(1);
 
     const cashflowUrls = urls.filter((url) => url.startsWith("/cashflow"));
     expect(cashflowUrls[1]).toContain("period=week");
+    expect(reportUrls(urls)).toEqual([
+      "/reports/spending?groupBy=category&currency=IDR&period=month",
+      "/reports/spending?groupBy=category&currency=IDR&period=week",
+    ]);
   });
 
-  it("offers All and refetches only cashflow", async () => {
+  it("offers All and refetches cashflow and the category report", async () => {
     const { calls, urls } = installFetch();
     renderDashboard();
 
     await screen.findAllByText("Seed 01");
-    await waitFor(() => {
-      expect(calls.cashflow).toBe(1);
-    });
+    await waitForReports(1, urls);
+    expect(calls.cashflow).toBe(1);
 
     const user = userEvent.setup();
     const trigger = screen.getByRole("combobox", {
@@ -357,16 +433,21 @@ describe("DashboardPage", () => {
     }
     await user.click(await screen.findByRole("option", { name: "All" }));
 
+    await waitForReports(2, urls);
     await waitFor(() => {
       expect(calls.cashflow).toBe(2);
     });
     expect(calls.balances).toBe(1);
-    expect(calls.reports).toBe(1);
+    expect(calls.reports).toBe(2);
     expect(calls.transactions).toBe(1);
 
     const cashflowUrls = urls.filter((url) => url.startsWith("/cashflow"));
     expect(cashflowUrls[0]).toContain("period=month");
     expect(cashflowUrls[1]).toContain("period=all");
+    expect(reportUrls(urls)).toEqual([
+      "/reports/spending?groupBy=category&currency=IDR&period=month",
+      "/reports/spending?groupBy=category&currency=IDR&period=all",
+    ]);
     expect(await screen.findAllByText("All through now")).toHaveLength(2);
   });
 
@@ -386,6 +467,9 @@ describe("DashboardPage", () => {
     expect(urls.filter((url) => url.startsWith("/cashflow"))).toEqual([
       "/cashflow?period=all&currency=IDR",
     ]);
+    expect(reportUrls(urls)).toEqual([
+      "/reports/spending?groupBy=category&currency=IDR&period=all",
+    ]);
   });
 
   it("defaults to month without writing the period to the URL", async () => {
@@ -399,6 +483,9 @@ describe("DashboardPage", () => {
     expect(urls.filter((url) => url.startsWith("/cashflow"))).toEqual([
       "/cashflow?period=month&currency=IDR",
     ]);
+    expect(reportUrls(urls)).toEqual([
+      "/reports/spending?groupBy=category&currency=IDR&period=month",
+    ]);
   });
 
   it("falls back to month for an invalid period", async () => {
@@ -411,6 +498,9 @@ describe("DashboardPage", () => {
     expect(calls.cashflow).toBe(1);
     expect(urls.filter((url) => url.startsWith("/cashflow"))).toEqual([
       "/cashflow?period=month&currency=IDR",
+    ]);
+    expect(reportUrls(urls)).toEqual([
+      "/reports/spending?groupBy=category&currency=IDR&period=month",
     ]);
     expect(router.state.location.pathname).toBe("/");
   });
@@ -433,9 +523,14 @@ describe("DashboardPage", () => {
     await waitFor(() => {
       expect(router.state.location.searchStr).toBe("");
     });
+    await waitForReports(2, urls);
     expect(urls.filter((url) => url.startsWith("/cashflow"))).toEqual([
       "/cashflow?period=today&currency=IDR",
       "/cashflow?period=month&currency=IDR",
+    ]);
+    expect(reportUrls(urls)).toEqual([
+      "/reports/spending?groupBy=category&currency=IDR&period=today",
+      "/reports/spending?groupBy=category&currency=IDR&period=month",
     ]);
   });
 
@@ -480,6 +575,11 @@ describe("DashboardPage", () => {
       screen.getByRole("combobox", { name: "Income & spending period" }),
     ).toHaveTextContent("Week");
 
+    await waitFor(() => {
+      expect(reportUrls(urls).at(-1)).toBe(
+        "/reports/spending?groupBy=category&currency=IDR&period=week",
+      );
+    });
     const cashflowUrls = urls.filter((url) => url.startsWith("/cashflow"));
     expect(cashflowUrls.at(-1)).toBe("/cashflow?period=week&currency=IDR");
   });
@@ -535,6 +635,167 @@ describe("DashboardPage", () => {
         JSON.stringify(["reports"]),
       ]),
     );
+  });
+
+  it("changes category chart type without refetching the report", async () => {
+    const { calls, urls } = installFetch();
+    renderDashboard();
+    const user = userEvent.setup();
+
+    await waitForReports(1, urls);
+    const trigger = await screen.findByRole("combobox", {
+      name: "Spending by category chart type",
+    });
+    expect(trigger).toHaveTextContent("Bar chart");
+    await user.click(trigger);
+    await user.click(await screen.findByRole("option", { name: "Pie chart" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("img", { name: "Spending by category chart" }),
+      ).toHaveAttribute("data-chart-type", "pie");
+    });
+    expect(calls.reports).toBe(1);
+    expect(
+      screen.getByRole("list", { name: "Spending by category legend" }),
+    ).toBeVisible();
+  });
+
+  it("updates category empty copy with the selected period", async () => {
+    const { urls } = installFetch({}, [], emptyReport);
+    renderDashboard(["/?period=today"]);
+
+    await waitForReports(1, urls);
+    expect(await screen.findByText("No spending today")).toBeVisible();
+    expect(
+      screen.getByText("Spending you record today shows up here by category."),
+    ).toBeVisible();
+
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("combobox", { name: "Income & spending period" }),
+    );
+    await user.click(await screen.findByRole("option", { name: "Week" }));
+
+    expect(await screen.findByText("No spending this week")).toBeVisible();
+    expect(
+      screen.getByText("Spending you record this week shows up here by category."),
+    ).toBeVisible();
+    await waitForReports(2, urls);
+    expect(reportUrls(urls)).toEqual([
+      "/reports/spending?groupBy=category&currency=IDR&period=today",
+      "/reports/spending?groupBy=category&currency=IDR&period=week",
+    ]);
+  });
+
+  it("shows All and Month empty copy without a chart type control", async () => {
+    const { urls } = installFetch({}, [], emptyReport);
+    renderDashboard(["/?period=all"]);
+    const user = userEvent.setup();
+
+    expect(await screen.findByText("No spending in this period")).toBeVisible();
+    expect(
+      screen.getByText("Spending you record shows up here by category."),
+    ).toBeVisible();
+    await waitForReports(1, urls);
+
+    await chooseOption(user, "Income & spending period", "Month");
+
+    expect(
+      await screen.findByText("No spending in the current month"),
+    ).toBeVisible();
+    expect(
+      screen.getByText("Spending you record this month shows up here by category."),
+    ).toBeVisible();
+    await waitForReports(2, urls);
+    expect(reportUrls(urls)).toEqual([
+      "/reports/spending?groupBy=category&currency=IDR&period=all",
+      "/reports/spending?groupBy=category&currency=IDR&period=month",
+    ]);
+    expect(
+      screen.queryByRole("combobox", {
+        name: "Spending by category chart type",
+      }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps the selected chart type across empty and nonempty periods", async () => {
+    const { calls, urls } = installFetch({}, [], mixedReport);
+    renderDashboard();
+    const user = userEvent.setup();
+
+    await waitForReports(1, urls);
+    expect(
+      await screen.findByRole("img", { name: "Spending by category chart" }),
+    ).toHaveAttribute("data-chart-type", "bar");
+
+    await chooseOption(user, "Spending by category chart type", "Pie chart");
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("img", { name: "Spending by category chart" }),
+      ).toHaveAttribute("data-chart-type", "pie");
+    });
+    expect(calls.reports).toBe(1);
+
+    await chooseOption(user, "Income & spending period", "Week");
+    expect(await screen.findByText("No spending this week")).toBeVisible();
+    await waitForReports(2, urls);
+    expect(
+      screen.queryByRole("combobox", {
+        name: "Spending by category chart type",
+      }),
+    ).not.toBeInTheDocument();
+
+    await chooseOption(user, "Income & spending period", "Month");
+    await waitForReports(3, urls);
+    expect(
+      await screen.findByRole("combobox", {
+        name: "Spending by category chart type",
+      }),
+    ).toHaveTextContent("Pie chart");
+    expect(
+      screen.getByRole("img", { name: "Spending by category chart" }),
+    ).toHaveAttribute("data-chart-type", "pie");
+
+    await chooseOption(user, "Spending by category chart type", "Donut chart");
+    await waitFor(() => {
+      expect(
+        screen.getByRole("img", { name: "Spending by category chart" }),
+      ).toHaveAttribute("data-chart-type", "donut");
+    });
+
+    await chooseOption(user, "Income & spending period", "Week");
+    expect(await screen.findByText("No spending this week")).toBeVisible();
+    await waitForReports(4, urls);
+
+    await chooseOption(user, "Income & spending period", "Month");
+    await waitForReports(5, urls);
+    expect(
+      await screen.findByRole("combobox", {
+        name: "Spending by category chart type",
+      }),
+    ).toHaveTextContent("Donut chart");
+    expect(
+      screen.getByRole("img", { name: "Spending by category chart" }),
+    ).toHaveAttribute("data-chart-type", "donut");
+    expect(
+      screen.getByRole("list", { name: "Spending by category legend" }),
+    ).toBeVisible();
+  });
+
+  it("exposes the category report as a captioned screen-reader table", async () => {
+    const { urls } = installFetch();
+    renderDashboard();
+
+    await waitForReports(1, urls);
+    const caption = `Spending by category for this month, ${formatDateOnly("2026-12-01")} – ${formatDateOnly("2026-12-31")}`;
+    const table = await screen.findByRole("table", { name: caption });
+    const view = within(table);
+    expect(view.getByRole("columnheader", { name: "Category" })).toBeVisible();
+    expect(view.getByRole("columnheader", { name: "Amount" })).toBeVisible();
+    expect(view.getByRole("rowheader", { name: "Food" })).toBeVisible();
+    expect(view.getByRole("cell", { name: "Rp 1.000" })).toBeVisible();
   });
 
   it("names the cashflow scope and marks the balance all-time", async () => {

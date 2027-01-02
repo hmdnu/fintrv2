@@ -85,8 +85,9 @@ The `w-60` sidebar contains the KAS brand, main navigation, theme control, and a
 - Categories
 - Scheduled income
 - Analytics
+- Settings
 
-Settings is available from the account menu. The active destination uses a full border and sidebar accent rather than a side-tab marker. The account menu shows the signed-in email, app version, Settings, and a Logout action with a pending label while the request is running.
+Settings is available in the desktop main navigation, the account menu, and the mobile More sheet. The active destination uses a full border and sidebar accent rather than a side-tab marker. The account menu shows the signed-in email, app version, Settings, and a Logout action with a pending label while the request is running.
 
 ### Mobile
 
@@ -144,29 +145,29 @@ The Dashboard header includes an **Add transaction** action. Its content is comp
 
 1. `SummaryCards` with the **Income & spending period** dropdown and cards for **Current balance**, **Income**, and **Spending**. Current balance is labeled **All-time IDR balance**. Each card handles loading, request failure, and empty data independently.
 2. `GmailImportSummary` with automatic-check timing, current-address import totals, failed-message totals, and the latest successful sync.
-3. `SpendingCategoryChart` for the independent current-month category breakdown, with its own loading and empty presentation.
+3. `SpendingCategoryChart` for the category breakdown using the same **All**, **Today**, **Week**, and **Month** period filter as the cashflow summary. A **Chart type** select offers **Bar chart** (default), **Pie chart**, and **Donut chart**, and appears only when the report has categories to draw. The card description shows the period copy (**All through now**, **Today**, **This week**, **This month**) plus the report date range, the body shows the report total, and empty-state copy follows the selected period with an **Add transaction** action. Categories with zero spending are dropped. Pie and donut views add a text legend with category amounts, and every chart type keeps a screen-reader category table.
 4. `RecentTransactions` for a compact view of latest activity and a path into the full transaction page.
 
-The period dropdown offers **All**, **Today**, **Week**, and **Month**, with **Month** as the default. **All** includes matching activity through now and excludes future-dated rows. The period control changes only the summary query; it does not alter the category chart or recent transactions. Gmail evidence uses all-time counts for currently connected addresses, labeled **For this address** or **For connected addresses**. It does not claim per-run imports or inherit counts after a mailbox change. Add transaction opens the shared transaction form.
+The period dropdown offers **All**, **Today**, **Week**, and **Month**, with **Month** as the default. The selected period lives in the URL `period` search parameter and is restored on reload and back/forward navigation; **Month** omits the parameter, and an unknown value falls back to **Month**. **All** includes matching activity through now and excludes future-dated rows. The period control changes the summary and category-report queries; it does not alter recent transactions. Dashboard chart type is component state: it survives a period change but is not stored in the URL and resets on reload. Gmail evidence uses all-time counts for currently connected addresses, labeled **For this address** or **For connected addresses**. It does not claim per-run imports or inherit counts after a mailbox change. Add transaction opens the shared transaction form.
 
 ### `/transactions`
 
 The page header contains **Add transaction**.
 
-- **Filter transactions** toolbar inside the results card: single-date and optional search controls, scope chips, **View all transactions**, and **Back to today** when applicable.
+- **Filter transactions** toolbar inside the results card: single-date, optional search, and **Date order** controls, scope chips, **View all transactions**, and **Back to today** when applicable.
 
-Date defaults to the user's current local date. Search uses a 300 ms debounce and a 100-character limit. Search combines with Date using AND and is sent to the existing transaction list endpoint as the optional `search` query parameter. Filters are stored in the URL and restored on reload and back/forward navigation. **View all transactions** writes the intentional empty `date=` parameter and clears search. **Back to today** removes the date parameter, restores the current local date, and preserves search. The transaction page's category lookup remains unfiltered so row category names stay available while search is active.
+Date defaults to the user's current local date. Search uses a 300 ms debounce and a 100-character limit. Search combines with Date using AND and is sent to the existing transaction list endpoint as the optional `search` query parameter. Date order defaults to **Descending (newest first)**. **Ascending (oldest first)** uses the optional `order=asc` transaction query parameter; descending omits it. Ordering applies to date and ID tie-breaks across search and **Load more** pagination. Filters and date order are stored in the URL and restored on reload and back/forward navigation. **View all transactions** writes the intentional empty `date=` parameter and clears search. **Back to today** removes the date parameter, restores the current local date, and preserves search and date order. The transaction page's category lookup remains unfiltered so row category names stay available while search is active.
 
 The shared transaction collection has two presentations:
 
 - Desktop: a table with **Date**, **Merchant**, **Category**, **Origin**, **Amount**, and optional **Actions** columns.
 - Mobile: stacked cards with merchant, formatted date/time, category, origin badge, amount, and eligible actions.
 
-Missing values use **No merchant** and **Uncategorized**. Amounts use the shared IDR formatter and signed income/expense presentation. Edit and delete controls follow the transaction eligibility rules rather than appearing indiscriminately for every origin.
+Missing values use **No merchant** and **Uncategorized**. Transfers always use **Uncategorized**, including legacy rows with unknown category IDs. Amounts use the shared IDR formatter and signed income/expense presentation. Edit and delete controls follow the transaction eligibility rules rather than appearing indiscriminately for every origin.
 
 The collection supports **Load more** pagination. Empty states distinguish **No transactions on <date>**, **No transactions match**, and **No transactions yet**. Onboarding with **Add transaction** appears only when both date and search filters are clear. Search empty states offer **Clear filters**, and date-only empty states offer **View all transactions**. Request failures retain a retry path.
 
-The transaction form uses a responsive Dialog/Sheet and includes **Kind**, **Amount**, **Category**, **Merchant**, and **Date and time**. Manual kind choices are income and expense; Gmail rows can also be transfers. Manual transfer creation remains prohibited. Category uses a searchable combobox with Arrow Up/Down, Home, End, Enter, and Escape support. Validation requires a positive whole IDR amount and a valid date/time. Submit copy reflects the operation and kind, such as **Save expense** or **Save income**.
+The transaction form uses a responsive Dialog/Sheet and includes **Kind**, **Amount**, **Category**, **Merchant**, and **Date and time**. Manual kind choices are income and expense; Gmail rows can also be transfers. Manual transfer creation remains prohibited. Selecting Transfer clears the category and submits `categoryId: null`; transfer rows default to **Uncategorized**. Category uses a searchable combobox with Arrow Up/Down, Home, End, Enter, and Escape support. Validation requires a positive whole IDR amount and a valid date/time. Submit copy reflects the operation and kind, such as **Save expense** or **Save income**.
 
 ### `/categories`
 
@@ -194,11 +195,11 @@ The Add/Edit schedule form uses a responsive Dialog/Sheet with **Description**, 
 
 The Analytics header explains that the report covers the selected range. Controls include:
 
-- **Range**, with **This month**, **Last month**, **Last 3 months**, and **Custom range**. This month is the default. Last 3 months includes the current calendar month and previous two in the user's timezone.
-- **Group by**, with Day, Week, and Month trend grouping.
+- **Range**, with **This month**, **Last month**, **Last 3 months**, **All time**, and **Custom range**. This month is the default. Last 3 months includes the current calendar month and previous two in the user's timezone. **All time** writes `range=all`, removes custom dates from the URL, and requests `period=all` instead of `from`/`to` for every report. It includes matching transactions through now and excludes future-dated and deleted rows for the signed-in user and the IDR currency.
+- **Group by**, with Day, Week, and Month trend grouping. Month is the default; the chosen grouping is stored in the URL `groupBy` parameter and restored on reload.
 - **From** and **To** date inputs, shown only for **Custom range**. Custom preserves the current dates.
 
-Invalid or incomplete ranges disable all report queries and show field-level errors without skeletons or report requests. Missing bounds name the required start/end input; invalid complete ranges read **Fix the dates to view this report**. The range schema requires valid dates, a valid ordering, and a maximum range of 366 days. Range and grouping state are stored in the URL and restored on reload and back/forward navigation.
+Invalid or incomplete custom ranges disable all report queries and show field-level errors without skeletons or report requests. Missing bounds name the required start/end input; invalid complete ranges read **Fix the dates to view this report**. The custom range schema requires valid dates, a valid ordering, and a maximum range of 366 days. All time needs no dates and is ready as soon as the user timezone is available. Range and grouping state are stored in the URL and restored on reload and back/forward navigation. Switching from All time to Custom range starts with the current month.
 
 Report content is organized into:
 
@@ -206,7 +207,9 @@ Report content is organized into:
 - **Income trend by …** and **Spending trend by …** charts using the selected grouping.
 - A **Spending by category** breakdown.
 
-Widgets reserve skeletons for initial loading, keep previous reports mounted with **Updating results…** during fetches, and offer inline Retry after refresh failures. Placeholder chart titles follow the grouping of the displayed data until the next report arrives. Empty copy includes **No income in this range.** Multi-point trends show a compact IDR axis and no redundant legend; one-point trends show a labeled numeric summary. Charts include accessible names and tabular/text alternatives for their values.
+Widgets reserve skeletons for initial loading, keep previous reports mounted with **Updating results…** during fetches, and offer inline Retry after refresh failures. Placeholder chart titles follow the grouping of the displayed data until the next report arrives. Empty copy reads **No income in this range.**, **No spending in this range.**, or **No category spending in this range.**, so an empty **All time** report shows copy instead of a chart. Trend charts offer **Line chart** (default) and **Bar chart**; category charts offer **Bar chart** (default), **Pie chart**, and **Donut chart**. Pie and donut views include a text legend with category amounts. Multi-point trends show a compact IDR axis and no redundant legend; one-point line trends show a labeled numeric summary, while the bar option renders the point. Chart type and the **Chart**/**Table** view are local component state, not URL state. The table view lists each period or category amount with a total row and a screen-reader caption; chart containers expose `role="img"` with an accessible name, and trend values keep the tooltip.
+
+Trend buckets differ by range. Finite ranges keep the full set of day, week, or month buckets for the range, including zero-amount buckets. **All time** trends return only buckets that contain activity, sorted chronologically. Their reported `from` is the local date of the earliest matching row and `to` is the current local date. An empty **All time** trend returns `points: []` with `from` and `to` both set to the current local date.
 
 ### `/settings`
 
@@ -233,7 +236,7 @@ The Connect/Reconnect Gmail account form uses a responsive Dialog/Sheet. It cont
 - Give icon-only buttons an `aria-label`; add a `title` when a tooltip is useful.
 - Use `aria-invalid` and associated error IDs for invalid fields.
 - Use semantic tables, lists, headings, and navigation landmarks.
-- Provide chart names and text/table alternatives; do not make color the only way to understand a series.
+- Provide chart names and text/table alternatives; do not make color the only way to understand a series. Dashboard category charts keep a screen-reader table, and Analytics report charts offer a **Chart**/**Table** toggle.
 - Maintain mobile touch targets and safe-area spacing.
 - Close mobile navigation after selecting a destination and restore focus appropriately after overlays close.
 - Invalidate or update TanStack Query data after mutations so the displayed financial state remains current.

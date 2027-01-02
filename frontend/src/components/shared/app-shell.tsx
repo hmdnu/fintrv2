@@ -41,6 +41,7 @@ const desktopNavItems = [
   { to: "/categories", label: "Categories", icon: Tags },
   { to: "/income-schedules", label: "Scheduled income", icon: CalendarClock },
   { to: "/analytics", label: "Analytics", icon: ChartPie },
+  { to: "/settings", label: "Settings", icon: Settings },
 ] as const;
 
 const mobileNavItems = [

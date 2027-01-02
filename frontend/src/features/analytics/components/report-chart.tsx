@@ -3,7 +3,6 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
-  LabelList,
   Line,
   LineChart,
   XAxis,
@@ -23,6 +22,15 @@ import {
   type ChartConfig,
 } from "@/components/ui/chart";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { CategoryChart } from "@/components/shared/category-chart";
+import { ChartTypeSelect } from "@/components/shared/chart-type-select";
+import {
+  CATEGORY_CHART_TYPE_OPTIONS,
+  TREND_CHART_TYPE_OPTIONS,
+  type CategoryChartType,
+  type ChartType,
+  type TrendChartType,
+} from "@/components/shared/chart-type-options";
 import { formatCompactIDR, formatDateOnly, formatIDR } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { Report } from "../api";
@@ -88,7 +96,15 @@ export default function ReportChart({
   report,
 }: ReportChartProps) {
   const [view, setView] = useState<ChartView>("chart");
+  const [trendChartType, setTrendChartType] = useState<TrendChartType>("line");
+  const [categoryChartType, setCategoryChartType] =
+    useState<CategoryChartType>("bar");
   const label = kind === "income" ? "Income" : "Spending";
+  const chartType = variant === "trend" ? trendChartType : categoryChartType;
+  const chartTypeOptions =
+    variant === "trend"
+      ? TREND_CHART_TYPE_OPTIONS
+      : CATEGORY_CHART_TYPE_OPTIONS;
   const singlePoint = report.points.length === 1 ? report.points[0] : undefined;
 
   const chartConfig = {
@@ -110,18 +126,36 @@ export default function ReportChart({
             </CardTitle>
             <CardDescription>{period}</CardDescription>
           </div>
-          <ToggleGroup
-            type="single"
-            size="sm"
-            value={view}
-            aria-label={`${title} view`}
-            onValueChange={(value) => {
-              if (value === "chart" || value === "table") setView(value);
-            }}
-          >
-            <ToggleGroupItem value="chart">Chart</ToggleGroupItem>
-            <ToggleGroupItem value="table">Table</ToggleGroupItem>
-          </ToggleGroup>
+          <div className="flex flex-wrap items-center gap-2">
+            <ChartTypeSelect
+              title={title}
+              value={chartType}
+              options={chartTypeOptions}
+              onValueChange={(value: ChartType) => {
+                if (variant === "trend") {
+                  if (value === "line" || value === "bar") {
+                    setTrendChartType(value);
+                  }
+                  return;
+                }
+                if (value === "bar" || value === "pie" || value === "donut") {
+                  setCategoryChartType(value);
+                }
+              }}
+            />
+            <ToggleGroup
+              type="single"
+              size="sm"
+              value={view}
+              aria-label={`${title} view`}
+              onValueChange={(value) => {
+                if (value === "chart" || value === "table") setView(value);
+              }}
+            >
+              <ToggleGroupItem value="chart">Chart</ToggleGroupItem>
+              <ToggleGroupItem value="table">Table</ToggleGroupItem>
+            </ToggleGroup>
+          </div>
         </div>
       </CardHeader>
       <CardContent>
@@ -131,7 +165,7 @@ export default function ReportChart({
           </p>
         ) : view === "table" ? (
           <ReportTable title={title} report={report} />
-        ) : variant === "trend" && singlePoint ? (
+        ) : variant === "trend" && singlePoint && trendChartType === "line" ? (
           <dl className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
             <dt className="text-sm text-muted-foreground">{singlePoint.label}</dt>
             <dd
@@ -144,30 +178,42 @@ export default function ReportChart({
             </dd>
           </dl>
         ) : variant === "category" ? (
+          <CategoryChart
+            title={title}
+            label={label}
+            color={kind === "income" ? "var(--income)" : "var(--negative)"}
+            points={report.points}
+            chartType={categoryChartType}
+          />
+        ) : trendChartType === "bar" ? (
           <ChartContainer
             config={chartConfig}
             role="img"
             aria-label={`${title} chart`}
-            className="aspect-auto w-full"
-            style={{ height: Math.max(220, report.points.length * 40 + 32) }}
+            data-chart-type="bar"
+            className="aspect-auto h-64 w-full"
           >
             <BarChart
               data={report.points}
-              layout="vertical"
-              margin={{ top: 4, right: 88, bottom: 4, left: 4 }}
+              margin={{ top: 8, right: 16, bottom: 4, left: 4 }}
             >
-              <XAxis type="number" hide domain={[0, "dataMax"]} />
-              <YAxis
+              <CartesianGrid vertical={false} />
+              <XAxis
                 dataKey="label"
-                type="category"
-                width={132}
-                interval={0}
                 tickLine={false}
                 axisLine={false}
                 tick={{ fontSize: 12 }}
                 tickFormatter={(value: string) =>
                   value.length > 18 ? `${value.slice(0, 17)}…` : value
                 }
+              />
+              <YAxis
+                width={96}
+                domain={[0, "dataMax"]}
+                tickLine={false}
+                axisLine={false}
+                tick={{ fontSize: 12 }}
+                tickFormatter={(value: number) => formatCompactIDR(value)}
               />
               <ChartTooltip
                 content={
@@ -179,17 +225,9 @@ export default function ReportChart({
               <Bar
                 dataKey="amount"
                 fill="var(--color-amount)"
-                radius={4}
+                radius={[4, 4, 0, 0]}
                 isAnimationActive={false}
-              >
-                <LabelList
-                  dataKey="amount"
-                  position="right"
-                  fontSize={12}
-                  className="fill-foreground"
-                  formatter={(value) => formatIDR(Number(value))}
-                />
-              </Bar>
+              />
             </BarChart>
           </ChartContainer>
         ) : (
@@ -197,6 +235,7 @@ export default function ReportChart({
             config={chartConfig}
             role="img"
             aria-label={`${title} chart`}
+            data-chart-type="line"
             className="aspect-auto h-64 w-full"
           >
             <LineChart

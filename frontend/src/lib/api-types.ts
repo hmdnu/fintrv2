@@ -3328,6 +3328,8 @@ export interface operations {
                 month?: string;
                 /** @description Single calendar day in the authenticated user's IANA timezone, YYYY-MM-DD format. Combines with month when both are provided. */
                 date?: string;
+                /** @description Transaction date ordering. asc returns oldest first; desc returns newest first. Ties use transaction ID in the same direction. Defaults to desc. */
+                order?: "asc" | "desc";
                 /** @description Case-insensitive literal substring matched against visible transaction values: merchant, category, kind, origin, formatted amount, and timezone-formatted date/time. Combines with month and date using AND. */
                 search?: string;
             };
@@ -3940,7 +3942,9 @@ export interface operations {
                 groupBy: "day" | "week" | "month" | "category";
                 /** @description Case-insensitive three-letter currency code. Defaults to IDR. */
                 currency?: string;
-                /** @description Inclusive start date in the authenticated user's IANA timezone. Provide both from and to, or neither for the current month in that timezone. */
+                /** @description Optional period in the authenticated user's timezone. Cannot be combined with from or to. all includes matching history through now; other periods exclude future-dated rows. */
+                period?: "all" | "today" | "week" | "month";
+                /** @description Inclusive start date in the authenticated user's IANA timezone. Provide both from and to, or neither for the current month when period is omitted. */
                 from?: string;
                 /** @description Inclusive end date in the authenticated user's IANA timezone. Maximum range is 366 calendar days. */
                 to?: string;
@@ -3961,6 +3965,7 @@ export interface operations {
                         code: number;
                         message: string;
                         data: {
+                            /** @description Report for the resolved range in the authenticated user's timezone. Finite ranges and the default current month include one zero-filled bucket per day, week, or month. An All-time period returns only day, week, and month buckets that contain matching transactions, in chronological order; an empty All-time trend returns no points and sets from and to to the current local date. Category points are ordered by amount descending. */
                             report: {
                                 currency: string;
                                 /** @enum {string} */
@@ -4068,7 +4073,9 @@ export interface operations {
                 groupBy: "day" | "week" | "month" | "category";
                 /** @description Case-insensitive three-letter currency code. Defaults to IDR. */
                 currency?: string;
-                /** @description Inclusive start date in the authenticated user's IANA timezone. Provide both from and to, or neither for the current month in that timezone. */
+                /** @description Optional period in the authenticated user's timezone. Cannot be combined with from or to. all includes matching history through now; other periods exclude future-dated rows. */
+                period?: "all" | "today" | "week" | "month";
+                /** @description Inclusive start date in the authenticated user's IANA timezone. Provide both from and to, or neither for the current month when period is omitted. */
                 from?: string;
                 /** @description Inclusive end date in the authenticated user's IANA timezone. Maximum range is 366 calendar days. */
                 to?: string;
@@ -4089,6 +4096,7 @@ export interface operations {
                         code: number;
                         message: string;
                         data: {
+                            /** @description Report for the resolved range in the authenticated user's timezone. Finite ranges and the default current month include one zero-filled bucket per day, week, or month. An All-time period returns only day, week, and month buckets that contain matching transactions, in chronological order; an empty All-time trend returns no points and sets from and to to the current local date. Category points are ordered by amount descending. */
                             report: {
                                 currency: string;
                                 /** @enum {string} */

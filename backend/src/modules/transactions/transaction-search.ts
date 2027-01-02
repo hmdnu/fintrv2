@@ -54,7 +54,9 @@ export function getTransactionSearchValues(
   const formattedAmount = formatMoney(transaction.amount, transaction.currency);
   const values = [
     transaction.merchant ?? "No merchant",
-    categoryName ?? "Uncategorized",
+    transaction.kind === "transfer"
+      ? "Uncategorized"
+      : (categoryName ?? "Uncategorized"),
     KIND_LABELS[transaction.kind],
     ORIGIN_LABELS[transaction.origin],
     formattedAmount,

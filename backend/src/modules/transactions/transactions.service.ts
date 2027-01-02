@@ -1,4 +1,15 @@
-import { and, desc, eq, gte, inArray, isNull, lt, or } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  gte,
+  inArray,
+  isNull,
+  lt,
+  or,
+} from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import { createDatabase } from "../../../database/client";
 import { categories } from "../../../database/schema/categories.schema";
@@ -87,10 +98,11 @@ export class TransactionsService {
   }
 
   private toTransaction(row: TransactionRow): Transaction {
+    const kind = transactionKindSchema.parse(row.kind);
     return {
       id: row.id,
-      categoryId: row.categoryId,
-      kind: transactionKindSchema.parse(row.kind),
+      categoryId: kind === "transfer" ? null : row.categoryId,
+      kind,
       amount: row.amount,
       currency: row.currency,
       merchant: row.merchant,
@@ -214,13 +226,17 @@ export class TransactionsService {
         lt(transactions.postedAt, isoFromEpoch(range.endEpochMs)),
       );
     }
+    const orderBy =
+      query.order === "asc"
+        ? [asc(transactions.postedAt), asc(transactions.id)]
+        : [desc(transactions.postedAt), desc(transactions.id)];
     const normalizedSearch = normalizeSearch(query.search);
     if (normalizedSearch.length === 0) {
       const rows = await this.db(bindings)
         .select()
         .from(transactions)
         .where(and(...conditions))
-        .orderBy(desc(transactions.postedAt), desc(transactions.id))
+        .orderBy(...orderBy)
         .limit(query.limit)
         .offset(query.offset);
       return rows.map((row) => this.toTransaction(row));
@@ -245,13 +261,22 @@ export class TransactionsService {
     while (matches.length < query.limit) {
       const batchConditions = [...conditions];
       if (cursor) {
-        const cursorCondition = or(
-          lt(transactions.postedAt, cursor.postedAt),
-          and(
-            eq(transactions.postedAt, cursor.postedAt),
-            lt(transactions.id, cursor.id),
-          ),
-        );
+        const cursorCondition =
+          query.order === "asc"
+            ? or(
+                gt(transactions.postedAt, cursor.postedAt),
+                and(
+                  eq(transactions.postedAt, cursor.postedAt),
+                  gt(transactions.id, cursor.id),
+                ),
+              )
+            : or(
+                lt(transactions.postedAt, cursor.postedAt),
+                and(
+                  eq(transactions.postedAt, cursor.postedAt),
+                  lt(transactions.id, cursor.id),
+                ),
+              );
         if (cursorCondition) {
           batchConditions.push(cursorCondition);
         }
@@ -260,7 +285,7 @@ export class TransactionsService {
         .select()
         .from(transactions)
         .where(and(...batchConditions))
-        .orderBy(desc(transactions.postedAt), desc(transactions.id))
+        .orderBy(...orderBy)
         .limit(SEARCH_BATCH_SIZE);
       if (rows.length === 0) {
         break;
@@ -329,21 +354,22 @@ export class TransactionsService {
 
     const existingKind = transactionKindSchema.parse(existing.kind);
     const effectiveKind = input.kind ?? existingKind;
+    const existingCategoryId =
+      existingKind === "transfer" ? null : existing.categoryId;
     const effectiveCategoryId =
-      input.categoryId !== undefined
-        ? input.categoryId
-        : existing.categoryId;
+      effectiveKind === "transfer"
+        ? null
+        : input.categoryId !== undefined
+          ? input.categoryId
+          : existingCategoryId;
     if (existing.origin === "manual" && effectiveKind === "transfer") {
       throw new TransactionError("invalid_transaction_kind");
     }
     if (existing.origin === "scheduled" && effectiveKind !== "income") {
       throw new TransactionError("invalid_transaction_kind");
     }
-    if (effectiveKind === "transfer") {
-      if (effectiveCategoryId !== null) {
-        throw new TransactionError("category_kind_mismatch");
-      }
-    } else if (
+    if (
+      effectiveKind !== "transfer" &&
       (input.kind !== undefined || input.categoryId !== undefined) &&
       effectiveCategoryId !== null
     ) {
@@ -360,8 +386,12 @@ export class TransactionsService {
     if (existing.origin === "gmail") {
       changes.localModifiedAt = now;
     }
-    if (input.categoryId !== undefined) {
-      changes.categoryId = input.categoryId;
+    if (
+      effectiveKind === "transfer" ||
+      existingKind === "transfer" ||
+      input.categoryId !== undefined
+    ) {
+      changes.categoryId = effectiveCategoryId;
     }
     if (input.kind !== undefined) {
       changes.kind = input.kind;

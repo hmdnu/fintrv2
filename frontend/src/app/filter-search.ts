@@ -5,13 +5,16 @@ const RANGE_PRESETS = [
   "this-month",
   "last-month",
   "last-3-months",
+  "all",
   "custom",
 ] as const;
 const TREND_GROUPINGS = ["day", "week", "month"] as const;
+const TRANSACTION_DATE_ORDERS = ["asc", "desc"] as const;
 
 export type DashboardPeriod = (typeof CASHFLOW_PERIODS)[number];
 export type AnalyticsRange = (typeof RANGE_PRESETS)[number];
 export type AnalyticsGroupBy = (typeof TREND_GROUPINGS)[number];
+export type TransactionDateOrder = (typeof TRANSACTION_DATE_ORDERS)[number];
 
 export interface DashboardSearch {
   period?: DashboardPeriod;
@@ -19,6 +22,7 @@ export interface DashboardSearch {
 
 export interface TransactionsSearch {
   date?: string;
+  order?: TransactionDateOrder;
   search?: string;
 }
 
@@ -74,6 +78,9 @@ export function validateTransactionsSearch(
       search.date === "" || isDateOnly(search.date)
         ? (search.date as string)
         : undefined,
+    order: isOneOf(search.order, TRANSACTION_DATE_ORDERS)
+      ? (search.order as TransactionDateOrder)
+      : undefined,
     search: optionalSearch(search.search),
   };
 }
