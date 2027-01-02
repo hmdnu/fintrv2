@@ -15,16 +15,7 @@ K.A.S does not move money or connect directly to a bank account. It records fina
 - **Gmail import:** connect, reconnect, disconnect, and check the status of Gmail accounts.
 - **Appearance:** responsive layouts with light, dark, and system themes.
 
-The current email parser supports **BCA notification emails**. Other senders are ignored until a parser plugin is registered for them.
-
-## Latest release: v1.2.0
-
-[Read the `v1.2.0` release notes on GitHub](https://github.com/hmdnu/kas/releases/tag/v1.2.0).
-
-- Added All time analytics, transaction date ordering, and selectable trend and category chart types.
-- Applied the Dashboard period filter to **Spending by category** and restored the desktop **Settings** link.
-- Added `period` (`all`, `today`, `week`, `month`) to `GET /reports/income` and `GET /reports/spending`, and `order` (`asc` or `desc`) to `GET /transactions`.
-- Normalized transfer `categoryId` values to `null` and displayed transfers as **Uncategorized**.
+Supported email platforms: **BCA** and **Shopee**.
 
 ## How it works
 
@@ -39,7 +30,7 @@ flowchart LR
 
 1. **Sign in:** the Worker starts Google OAuth at `/auth/google`. The callback creates a user and a session, then redirects to the frontend at `/auth/callback`. `/auth/me` restores the session when the SPA loads. Sessions use HTTP-only cookies and renew near expiry.
 2. **Record activity:** manual forms send validated JSON to the Worker. Gmail sync uses an email address and Google app password, opens the inbox with IMAP `EXAMINE`, searches by sender and UID, and fetches messages with `BODY.PEEK[]`. It does not use the Google login scope for Gmail.
-3. **Normalize email:** parser plugins convert supported raw emails into transaction data. The Gmail engine handles encryption, cursors, raw-event storage, replay, and deduplication. Only the BCA parser is registered currently.
+3. **Normalize email:** parser plugins convert supported raw emails into transaction data. The Gmail engine handles encryption, cursors, raw-event storage, replay, and deduplication. BCA and Shopee parser plugins are registered currently.
 4. **Calculate finances:** balances, cash flow, and reports read the D1 data. The user's timezone controls local dates and reporting periods. Scheduled income uses the same transaction data.
 5. **Run background work:** the Worker cron runs Gmail synchronization, expired raw-email cleanup, and due income posting. The current schedule is every minute.
 6. **Render the app:** React Query caches server state and invalidates affected queries after mutations. In production, the same Worker serves the API, the built frontend, and the SPA fallback.
